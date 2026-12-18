@@ -1,0 +1,14 @@
+{
+  "payload": {
+    "default_timeout_ms": 30000,
+    "max_frame_bytes": 1048576,
+    "max_timeout_ms": 600000,
+    "protocol_version": 1,
+    "server_version": "0.1.0",
+    "session_id": "11111111-2222-4333-8444-555555555555"
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "auth.ok"
+}

@@ -1,0 +1,32 @@
+{
+  "payload": {
+    "model": {
+      "architecture": {
+        "architecture": "gemma4",
+        "hidden_size": 3840,
+        "key_dim": 256,
+        "kv_heads": 8,
+        "kv_layers": 48,
+        "layers": 48,
+        "native_context_length": 131072,
+        "value_dim": 256,
+        "vocab_size": 262144
+      },
+      "available": true,
+      "display_name": "Gemma 4 12B IT (Q5_K_M)",
+      "engine": "llama_cpp",
+      "family": "gemma-4-12b",
+      "format": "gguf",
+      "id": "gguf-3f2a9c1d7e5b4a60",
+      "note": null,
+      "path": "/Users/me/Library/Application Support/LocalAIAssistant/models/gemma-4-12b-it-Q5_K_M.gguf",
+      "quantization": "Q5_K_M",
+      "size_bytes": 8410000000,
+      "source": "custom"
+    }
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "model.registered"
+}

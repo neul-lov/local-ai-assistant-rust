@@ -1,0 +1,515 @@
+import AppKit
+import LAIAssistantKit
+import LAICoreClient
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Settings window. Every value lives in the core's settings store (`settings.get` /
+/// `settings.update`), so the core validates it and it survives app restarts.
+struct SettingsView: View {
+    @Bindable var state: AppState
+
+    var body: some View {
+        TabView {
+            ModelSettingsTab(state: state).tabItem { Label("Model", systemImage: "cpu") }
+            ScreenPrivacyTab(state: state).tabItem { Label("Screen privacy", systemImage: "eye.slash") }
+            AccountsTab(state: state).tabItem { Label("Accounts", systemImage: "person.crop.circle") }
+            PermissionsTab(state: state).tabItem { Label("Permissions", systemImage: "hand.raised") }
+            ResourcesTab(state: state).tabItem { Label("Resources", systemImage: "memorychip") }
+            MemoryTab(state: state).tabItem { Label("Memory", systemImage: "brain") }
+            ScheduledTasksTab(state: state).tabItem { Label("Scheduled", systemImage: "calendar.badge.clock") }
+            StartupTab(state: state).tabItem { Label("Startup", systemImage: "power") }
+        }
+        .frame(width: 620, height: 520)
+        .overlay(alignment: .bottom) {
+            if let error = state.lastError {
+                ErrorBanner(message: error) { state.clearError() }
+            }
+        }
+        .disabled(!state.phase.isConnected)
+        .task { await state.refreshAll() }
+    }
+}
+
+// MARK: - setting controls
+
+private struct SettingHelp: View {
+    let state: AppState
+    let key: String
+    var body: some View {
+        if let text = state.settingDefinitions[key]?.description {
+            Text(text).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct SettingToggle: View {
+    let state: AppState
+    let key: String
+    let title: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle(title, isOn: Binding(
+                get: { state.setting(key)?.boolValue ?? false },
+                set: { value in Task { await state.updateSettings([key: .bool(value)]) } }
+            ))
+            SettingHelp(state: state, key: key)
+        }
+    }
+}
+
+struct SettingInt: View {
+    let state: AppState
+    let key: String
+    let title: String
+    let range: ClosedRange<Int>
+    var step: Int = 1
+    var unit: String = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Stepper(value: Binding(
+                get: { state.setting(key)?.intValue ?? range.lowerBound },
+                set: { value in Task { await state.updateSettings([key: .number(Double(value))]) } }
+            ), in: range, step: step) {
+                LabeledContent(title, value: "\(state.setting(key)?.intValue ?? range.lowerBound)\(unit)")
+            }
+            SettingHelp(state: state, key: key)
+        }
+    }
+}
+
+struct SettingDouble: View {
+    let state: AppState
+    let key: String
+    let title: String
+    let range: ClosedRange<Double>
+    let step: Double
+    @State private var draft: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            LabeledContent(title, value: String(format: "%.2f", draft ?? state.setting(key)?.doubleValue ?? range.lowerBound))
+            Slider(value: Binding(
+                get: { draft ?? state.setting(key)?.doubleValue ?? range.lowerBound },
+                set: { draft = ($0 / step).rounded() * step }
+            ), in: range, step: step) { editing in
+                if !editing, let value = draft {
+                    Task {
+                        await state.updateSettings([key: .number(value)])
+                        draft = nil
+                    }
+                }
+            }
+            SettingHelp(state: state, key: key)
+        }
+    }
+}
+
+struct SettingChoice: View {
+    let state: AppState
+    let key: String
+    let title: String
+    let options: [(value: String, label: String)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Picker(title, selection: Binding(
+                get: { state.setting(key)?.stringValue ?? options.first?.value ?? "" },
+                set: { value in Task { await state.updateSettings([key: .string(value)]) } }
+            )) {
+                ForEach(options, id: \.value) { Text($0.label).tag($0.value) }
+            }
+            SettingHelp(state: state, key: key)
+        }
+    }
+}
+
+// MARK: - tabs
+
+struct ModelSettingsTab: View {
+    @Bindable var state: AppState
+    @State private var estimate: MemoryEstimate?
+    @State private var estimateFor: String?
+
+    var body: some View {
+        Form {
+            Section("Models") {
+                ForEach(state.models) { model in
+                    ModelRow(state: state, model: model, isLoaded: model.id == state.modelStatus?.model?.id) {
+                        estimateFor = model.id
+                        Task { estimate = await state.estimate(modelID: model.id, params: state.inferenceParamsFromSettings()) }
+                    }
+                }
+                if let id = estimateFor, let estimate {
+                    VStack(alignment: .leading) {
+                        Text("Memory estimate for \(state.models.first { $0.id == id }?.displayName ?? id) with the settings below")
+                            .font(.caption).foregroundStyle(.secondary)
+                        EstimateBreakdown(estimate: estimate)
+                    }
+                }
+                HStack {
+                    Button("Add model file or folder…", action: pickCustom)
+                    Button("Rescan") { Task { await rescan() } }
+                    Spacer()
+                    if let dir = state.modelsDir {
+                        Button("Open models folder") { NSWorkspace.shared.open(URL(fileURLWithPath: dir)) }
+                    }
+                }
+            }
+            Section("Inference (context length applies on the next load; sampling applies to the next reply)") {
+                SettingDouble(state: state, key: "inference.temperature", title: "Temperature", range: 0...2, step: 0.05)
+                SettingDouble(state: state, key: "inference.top_p", title: "Top-p", range: 0.05...1, step: 0.05)
+                SettingInt(state: state, key: "inference.top_k", title: "Top-k", range: 0...1000, step: 5)
+                SettingInt(state: state, key: "inference.context_length", title: "Context length", range: 256...262_144, step: 1024, unit: " tokens")
+                SettingInt(state: state, key: "inference.max_response_length", title: "Max tokens per reply", range: 1...32_768, step: 128)
+            }
+            Section("Startup model") {
+                SettingToggle(state: state, key: "model.load_on_startup", title: "Load a model when the core starts")
+                SettingChoice(state: state, key: "model.default_id", title: "Model",
+                              options: [("", "None")] + state.models.filter(\.available).map { ($0.id, $0.displayName) })
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func rescan() async {
+        _ = try? await state.connection.call(CoreRequests.ModelList.self, ModelListPayload(refresh: true))
+        await state.refreshModels()
+    }
+
+    private func pickCustom() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose a .gguf file or an MLX model folder (with config.json and .safetensors)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await state.registerCustomModel(path: url.path) }
+    }
+}
+
+struct ModelRow: View {
+    let state: AppState
+    let model: ModelDescriptor
+    let isLoaded: Bool
+    let showEstimate: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(model.displayName).bold()
+                    if isLoaded { Text(state.modelStatus?.state.rawValue ?? "").font(.caption).foregroundStyle(.green) }
+                }
+                Text([
+                    model.engine == .mlx ? "MLX" : "llama.cpp",
+                    model.format.rawValue.uppercased(),
+                    model.quantization,
+                    model.available ? Bytes.format(model.sizeBytes) : "not installed",
+                    model.architecture.map { "ctx \($0.nativeContextLength)" },
+                    model.source.rawValue,
+                ].compactMap { $0 }.joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary)
+                if let note = model.note { Text(note).font(.caption2).foregroundStyle(.secondary) }
+                if let path = model.path { Text(path).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle) }
+            }
+            Spacer()
+            if model.available {
+                Button("Estimate", action: showEstimate)
+                if isLoaded {
+                    Button("Unload") { Task { await state.unloadModel() } }
+                } else {
+                    Button(state.modelStatus?.model == nil ? "Load" : "Switch") {
+                        Task { await state.activate(modelID: model.id, params: state.inferenceParamsFromSettings()) }
+                    }
+                    .disabled(state.modelBusy)
+                }
+            }
+            if model.source == .custom {
+                Button(role: .destructive) { Task { await state.unregisterCustomModel(id: model.id) } } label: {
+                    Image(systemName: "trash")
+                }
+                .help("Remove from the list (the file is not deleted)")
+                .disabled(isLoaded)
+            }
+        }
+    }
+}
+
+struct ScreenPrivacyTab: View {
+    @Bindable var state: AppState
+    @State private var newApp = ""
+
+    var body: some View {
+        Form {
+            Section {
+                SettingToggle(state: state, key: "screen.capture_enabled", title: "Allow screen capture")
+                SettingToggle(state: state, key: "screen.redact_secure_fields", title: "Black out password fields")
+                SettingInt(state: state, key: "screen.retention_hours", title: "Keep captures for", range: 0...168, unit: " h")
+            } footer: {
+                Text("Screen capture itself arrives with the Screen Engine; these rules are stored now and enforced by it.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Never capture these apps (bundle identifiers)") {
+                let apps = excluded
+                ForEach(apps, id: \.self) { app in
+                    HStack {
+                        Text(app)
+                        Spacer()
+                        Button(role: .destructive) { save(apps.filter { $0 != app }) } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                HStack {
+                    TextField("com.example.App", text: $newApp)
+                    Button("Add") {
+                        let id = newApp.trimmingCharacters(in: .whitespaces)
+                        guard !id.isEmpty, !apps.contains(id) else { return }
+                        save(apps + [id])
+                        newApp = ""
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var excluded: [String] {
+        if case .array(let values)? = state.setting("screen.excluded_apps") { return values.compactMap(\.stringValue) }
+        return []
+    }
+
+    private func save(_ apps: [String]) {
+        Task { await state.updateSettings(["screen.excluded_apps": .array(apps.map { .string($0) })]) }
+    }
+}
+
+struct AccountsTab: View {
+    @Bindable var state: AppState
+
+    var body: some View {
+        Form {
+            Section {
+                SettingToggle(state: state, key: "accounts.read_only", title: "Read-only access to linked accounts")
+                SettingToggle(state: state, key: "accounts.require_send_approval", title: "Ask before sending mail or invites")
+            } footer: {
+                Text("No accounts are linked yet: account connectors come in a later phase. Account secrets are kept in the macOS Keychain, never in the database.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct PermissionsTab: View {
+    @Bindable var state: AppState
+
+    var body: some View {
+        Form {
+            Section {
+                SettingInt(state: state, key: "permissions.approval_timeout_seconds", title: "Deny unanswered requests after", range: 10...3600, step: 10, unit: " s")
+                SettingInt(state: state, key: "ui.approval_disconnect_grace_seconds", title: "Deny at once when the app is closed, after", range: 0...600, step: 5, unit: " s")
+            } header: { Text("Approvals") } footer: {
+                Text("Approvals are shown in this app. While it is not running, agent tasks cannot be approved: their requests are denied.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                SettingToggle(state: state, key: "browser.enabled", title: "Let agent tasks use the browser")
+                SettingInt(state: state, key: "browser.max_sessions", title: "Open sessions at most", range: 1...8, unit: "")
+                SettingInt(state: state, key: "browser.memory_limit_mb", title: "Browser memory limit", range: 256...8192, step: 256, unit: " MB")
+                SettingInt(state: state, key: "browser.idle_close_seconds", title: "Close idle sessions after", range: 60...86_400, step: 60, unit: " s")
+            } header: { Text("Browser") } footer: {
+                Text("Agent tasks open sites only after you approve each new site. Submitting forms, signing in and uploading files always need your confirmation, every time. Downloads are blocked. Browser memory is separate from the model budget.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Sites agents may open without asking") {
+                StringListSetting(state: state, key: "browser.allowed_origins", placeholder: "example.com, *.example.com or https://example.com")
+            }
+            Section("Sites agents may never open") {
+                StringListSetting(state: state, key: "browser.blocked_origins", placeholder: "ads.example.com")
+            }
+            Section("Granted permissions") {
+                if state.grants.isEmpty { Text("None").foregroundStyle(.secondary) }
+                ForEach(state.grants) { grant in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(grant.capability).bold()
+                            Text("\(grant.scope.rawValue) · \(grant.requester)\(grant.resource.map { " · \($0)" } ?? "")")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                        Spacer()
+                        Button("Revoke", role: .destructive) { Task { await state.revoke(grant) } }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .task { await state.refreshGrants() }
+    }
+}
+
+struct ResourcesTab: View {
+    @Bindable var state: AppState
+    private let gb = 1_000_000_000
+
+    var body: some View {
+        Form {
+            Section {
+                let budget = state.setting("resources.model_memory_budget_bytes")?.intValue ?? 15 * gb
+                Stepper(value: Binding(
+                    get: { budget / gb },
+                    set: { value in Task { await state.updateSettings(["resources.model_memory_budget_bytes": .number(Double(value * gb))]) } }
+                ), in: 1...15) {
+                    LabeledContent("Model memory budget", value: Bytes.format(budget))
+                }
+                Text("Covers weights, KV cache, engine overhead and running generations together. It can be lowered but never raised above the 15 GB hard cap; a model that would not fit is refused before it loads, and an engine that grows past it is stopped.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let resources = state.dashboard?.resources {
+                Section("Now") {
+                    MemoryCard(resources: resources, model: state.dashboard!.model)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct MemoryTab: View {
+    @Bindable var state: AppState
+    @State private var confirmClear = false
+
+    var body: some View {
+        Form {
+            Section("Chat history") {
+                SettingToggle(state: state, key: "memory.persist_chat", title: "Save chat history on this Mac")
+                SettingInt(state: state, key: "memory.retention_days", title: "Delete messages older than", range: 0...3650, unit: " days (0 = keep)")
+            }
+            Section("Context and long-term memory") {
+                SettingInt(state: state, key: "memory.context_token_budget", title: "Active context limit", range: 4_000...100_000, step: 1_000, unit: " tokens")
+                SettingToggle(state: state, key: "memory.auto_consolidate", title: "Consolidate into long-term memory automatically")
+                SettingInt(state: state, key: "memory.retrieval_max_items", title: "Memories recalled per message", range: 0...50, unit: "")
+                SettingToggle(state: state, key: "memory.agent_can_read_sensitive", title: "Let agent tasks read sensitive memories")
+            }
+            Section("Agent tasks") {
+                SettingInt(state: state, key: "agent.max_steps", title: "Steps per task", range: 1...100, unit: "")
+                SettingInt(state: state, key: "agent.max_tool_calls", title: "Tool calls per task", range: 1...200, unit: "")
+                SettingInt(state: state, key: "agent.tool_timeout_seconds", title: "Tool timeout", range: 1...120, unit: " s")
+            }
+            Section("Stored") {
+                if let stats = state.memoryStats {
+                    LabeledContent("Sessions", value: "\(stats.sessions)")
+                    LabeledContent("Messages", value: "\(stats.messages)")
+                    LabeledContent("Database size", value: Bytes.format(stats.databaseBytes))
+                    if let oldest = stats.oldestMessageAt { LabeledContent("Oldest message", value: oldest.formatted()) }
+                }
+                Button("Delete all chat history and memories…", role: .destructive) { confirmClear = true }
+            }
+        }
+        .formStyle(.grouped)
+        .task { await state.refreshMemoryStats() }
+        .confirmationDialog("Delete all chat history and memories?", isPresented: $confirmClear) {
+            Button("Delete", role: .destructive) { Task { await state.clearMemory() } }
+        } message: {
+            Text("This removes every chat session and message, every long-term memory, summary and agent task from this Mac. It cannot be undone.")
+        }
+    }
+}
+
+struct ScheduledTasksTab: View {
+    @Bindable var state: AppState
+
+    var body: some View {
+        Form {
+            Section {
+                SettingToggle(state: state, key: "scheduler.enabled", title: "Run scheduled tasks")
+                SettingInt(state: state, key: "scheduler.max_concurrent_tasks", title: "At the same time", range: 1...4)
+                SettingToggle(state: state, key: "scheduler.run_on_battery", title: "Run on battery power")
+            } footer: {
+                Text("The task scheduler arrives in a later phase; these limits are stored now and applied by it. Tasks running now are in the dashboard.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct StartupTab: View {
+    @Bindable var state: AppState
+    @State private var loginStatus = LoginItem.status
+    @State private var loginError: String?
+
+    var body: some View {
+        Form {
+            Section("App") {
+                Toggle("Open at login", isOn: Binding(
+                    get: { LoginItem.isEnabled },
+                    set: { enabled in
+                        do {
+                            try LoginItem.set(enabled: enabled)
+                            loginError = nil
+                        } catch {
+                            loginError = String(describing: error)
+                        }
+                        loginStatus = LoginItem.status
+                        Task { await state.updateSettings(["ui.launch_at_login": .bool(enabled)]) }
+                    }
+                ))
+                .disabled(!LoginItem.isBundled)
+                Text(loginStatus).font(.caption).foregroundStyle(.secondary)
+                if let loginError { Text(loginError).font(.caption).foregroundStyle(.red) }
+                SettingToggle(state: state, key: "ui.start_core_with_app", title: "Start the Agent Core with the app")
+                SettingToggle(state: state, key: "ui.show_notifications", title: "Show notifications")
+            }
+            Section("Appearance and shortcuts") {
+                SettingChoice(state: state, key: "ui.appearance", title: "Appearance",
+                              options: [("system", "Match system"), ("light", "Light"), ("dark", "Dark")])
+                SettingChoice(state: state, key: "ui.chat_hotkey", title: "Open chat",
+                              options: [("control+option+space", "⌃⌥Space"), ("option+space", "⌥Space"), ("command+shift+space", "⇧⌘Space"), ("off", "Off")])
+                SettingChoice(state: state, key: "ui.dashboard_hotkey", title: "Open dashboard",
+                              options: [("control+option+d", "⌃⌥D"), ("command+shift+d", "⇧⌘D"), ("off", "Off")])
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// Edits a setting that is a list of strings (validated by the core, which rejects bad entries).
+struct StringListSetting: View {
+    @Bindable var state: AppState
+    let key: String
+    let placeholder: String
+    @State private var draft = ""
+
+    private var values: [String] {
+        if case .array(let items)? = state.setting(key) { return items.compactMap(\.stringValue) }
+        return []
+    }
+
+    var body: some View {
+        if values.isEmpty { Text("None").foregroundStyle(.secondary) }
+        ForEach(values, id: \.self) { value in
+            HStack {
+                Text(value).font(.callout.monospaced()).textSelection(.enabled)
+                Spacer()
+                Button(role: .destructive) { save(values.filter { $0 != value }) } label: { Image(systemName: "minus.circle") }
+                    .buttonStyle(.borderless)
+            }
+        }
+        HStack {
+            TextField(placeholder, text: $draft)
+            Button("Add") {
+                let entry = draft.trimmingCharacters(in: .whitespaces)
+                guard !entry.isEmpty, !values.contains(entry) else { return }
+                save(values + [entry])
+                draft = ""
+            }
+        }
+    }
+
+    private func save(_ list: [String]) {
+        Task { await state.updateSettings([key: .array(list.map { .string($0) })]) }
+    }
+}

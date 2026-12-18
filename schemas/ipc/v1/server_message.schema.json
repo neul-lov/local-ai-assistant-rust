@@ -1,0 +1,5803 @@
+{
+  "$defs": {
+    "AgentDetailPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "detail": {
+          "$ref": "#/$defs/AgentTaskDetail"
+        }
+      },
+      "required": [
+        "detail"
+      ],
+      "title": "AgentDetailPayload",
+      "type": "object"
+    },
+    "AgentDetailResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AgentDetailPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "agent.detail",
+          "default": "agent.detail",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AgentDetailResponse",
+      "type": "object"
+    },
+    "AgentListResultPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "tasks": {
+          "items": {
+            "$ref": "#/$defs/AgentTaskRecord"
+          },
+          "title": "Tasks",
+          "type": "array"
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/ToolInfo"
+          },
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tasks",
+        "tools"
+      ],
+      "title": "AgentListResultPayload",
+      "type": "object"
+    },
+    "AgentListResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AgentListResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "agent.list_result",
+          "default": "agent.list_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AgentListResultResponse",
+      "type": "object"
+    },
+    "AgentPhase": {
+      "enum": [
+        "plan",
+        "execute",
+        "observe",
+        "evaluate"
+      ],
+      "title": "AgentPhase",
+      "type": "string"
+    },
+    "AgentResultPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "task": {
+          "$ref": "#/$defs/AgentTaskRecord"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "title": "AgentResultPayload",
+      "type": "object"
+    },
+    "AgentResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AgentResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "agent.result",
+          "default": "agent.result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AgentResultResponse",
+      "type": "object"
+    },
+    "AgentStartedPayload": {
+      "additionalProperties": false,
+      "description": "``agent.run`` / ``agent.resume`` answer at once; the task keeps running in the core. Progress\narrives as ``agent.step`` and ``agent.task`` events (to every connected client), and\n``agent.cancel`` stops it.",
+      "properties": {
+        "task": {
+          "$ref": "#/$defs/AgentTaskRecord"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "title": "AgentStartedPayload",
+      "type": "object"
+    },
+    "AgentStartedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AgentStartedPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "agent.started",
+          "default": "agent.started",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AgentStartedResponse",
+      "type": "object"
+    },
+    "AgentStepDetail": {
+      "additionalProperties": false,
+      "description": "What an ``agent.step`` event says about the step (the full record is in ``agent.get``).",
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "enum": [
+                "call_tool",
+                "final_answer"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Action"
+        },
+        "arguments": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arguments"
+        },
+        "continues": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Continues"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
+        },
+        "event_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Event Id"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "thought": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thought"
+        },
+        "tool": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool"
+        },
+        "untrusted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Untrusted"
+        }
+      },
+      "required": [
+        "thought",
+        "action",
+        "tool",
+        "arguments",
+        "error_code",
+        "error",
+        "event_id",
+        "untrusted",
+        "continues",
+        "reason"
+      ],
+      "title": "AgentStepDetail",
+      "type": "object"
+    },
+    "AgentStepEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AgentStepEventPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "agent.step",
+          "default": "agent.step",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AgentStepEvent",
+      "type": "object"
+    },
+    "AgentStepEventPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "detail": {
+          "$ref": "#/$defs/AgentStepDetail"
+        },
+        "phase": {
+          "$ref": "#/$defs/AgentPhase"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/StepStatus"
+        },
+        "task_id": {
+          "format": "uuid",
+          "title": "Task Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "seq",
+        "phase",
+        "status",
+        "detail"
+      ],
+      "title": "AgentStepEventPayload",
+      "type": "object"
+    },
+    "AgentStepRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Error Code"
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Finished At"
+        },
+        "output": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "phase": {
+          "$ref": "#/$defs/AgentPhase"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "started_at": {
+          "format": "date-time",
+          "title": "Started At",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/StepStatus"
+        },
+        "task_id": {
+          "format": "uuid",
+          "title": "Task Id",
+          "type": "string"
+        },
+        "tool": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Tool"
+        }
+      },
+      "required": [
+        "task_id",
+        "seq",
+        "phase",
+        "status",
+        "tool",
+        "arguments",
+        "output",
+        "error_code",
+        "started_at",
+        "finished_at"
+      ],
+      "title": "AgentStepRecord",
+      "type": "object"
+    },
+    "AgentTaskDetail": {
+      "additionalProperties": false,
+      "properties": {
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/AgentStepRecord"
+          },
+          "title": "Steps",
+          "type": "array"
+        },
+        "task": {
+          "$ref": "#/$defs/AgentTaskRecord"
+        }
+      },
+      "required": [
+        "task",
+        "steps"
+      ],
+      "title": "AgentTaskDetail",
+      "type": "object"
+    },
+    "AgentTaskEvent": {
+      "additionalProperties": false,
+      "description": "The task's record changed (running, waiting for approval, finished). Like ``agent.step`` it is\nsent to every connected client, also after the request that started the task has been answered.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AgentResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "agent.task",
+          "default": "agent.task",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AgentTaskEvent",
+      "type": "object"
+    },
+    "AgentTaskRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed_tools": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Tools",
+          "type": "array"
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Answer"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Error"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Error Code"
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Finished At"
+        },
+        "goal": {
+          "title": "Goal",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "max_steps": {
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "requested_by": {
+          "title": "Requested By",
+          "type": "string"
+        },
+        "resume_count": {
+          "title": "Resume Count",
+          "type": "integer"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Session Id"
+        },
+        "status": {
+          "$ref": "#/$defs/AgentTaskStatus"
+        },
+        "step_count": {
+          "title": "Step Count",
+          "type": "integer"
+        },
+        "tainted": {
+          "title": "Tainted",
+          "type": "boolean"
+        },
+        "tool_calls": {
+          "title": "Tool Calls",
+          "type": "integer"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "session_id",
+        "goal",
+        "status",
+        "allowed_tools",
+        "max_steps",
+        "step_count",
+        "tool_calls",
+        "tainted",
+        "answer",
+        "error_code",
+        "error",
+        "requested_by",
+        "resume_count",
+        "created_at",
+        "updated_at",
+        "finished_at"
+      ],
+      "title": "AgentTaskRecord",
+      "type": "object"
+    },
+    "AgentTaskStatus": {
+      "enum": [
+        "queued",
+        "running",
+        "waiting_approval",
+        "interrupted",
+        "cancelled",
+        "succeeded",
+        "failed"
+      ],
+      "title": "AgentTaskStatus",
+      "type": "string"
+    },
+    "ApprovalDecidedPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "title": "Allow",
+          "type": "boolean"
+        },
+        "approval_id": {
+          "format": "uuid",
+          "title": "Approval Id",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/GrantScope"
+        }
+      },
+      "required": [
+        "approval_id",
+        "allow",
+        "scope"
+      ],
+      "title": "ApprovalDecidedPayload",
+      "type": "object"
+    },
+    "ApprovalDecidedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ApprovalDecidedPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "approvals.decided",
+          "default": "approvals.decided",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ApprovalDecidedResponse",
+      "type": "object"
+    },
+    "ApprovalsListResultPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "approvals": {
+          "items": {
+            "$ref": "#/$defs/PendingApproval"
+          },
+          "title": "Approvals",
+          "type": "array"
+        }
+      },
+      "required": [
+        "approvals"
+      ],
+      "title": "ApprovalsListResultPayload",
+      "type": "object"
+    },
+    "ApprovalsListResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ApprovalsListResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "approvals.list_result",
+          "default": "approvals.list_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ApprovalsListResultResponse",
+      "type": "object"
+    },
+    "AuthOkPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "default_timeout_ms": {
+          "title": "Default Timeout Ms",
+          "type": "integer"
+        },
+        "max_frame_bytes": {
+          "title": "Max Frame Bytes",
+          "type": "integer"
+        },
+        "max_timeout_ms": {
+          "title": "Max Timeout Ms",
+          "type": "integer"
+        },
+        "protocol_version": {
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "server_version": {
+          "title": "Server Version",
+          "type": "string"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "server_version",
+        "protocol_version",
+        "max_frame_bytes",
+        "default_timeout_ms",
+        "max_timeout_ms"
+      ],
+      "title": "AuthOkPayload",
+      "type": "object"
+    },
+    "AuthOkResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AuthOkPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "auth.ok",
+          "default": "auth.ok",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AuthOkResponse",
+      "type": "object"
+    },
+    "BackupResultPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "backup_file": {
+          "title": "Backup File",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "size_bytes": {
+          "minimum": 0,
+          "title": "Size Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "backup_file",
+        "size_bytes",
+        "created_at"
+      ],
+      "title": "BackupResultPayload",
+      "type": "object"
+    },
+    "BackupResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/BackupResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "storage.backup_result",
+          "default": "storage.backup_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "BackupResultResponse",
+      "type": "object"
+    },
+    "BrowserMemory": {
+      "additionalProperties": false,
+      "description": "Browser memory, accounted separately from the model memory budget (never reserved in it).",
+      "properties": {
+        "counts_toward_model_budget": {
+          "const": false,
+          "default": false,
+          "title": "Counts Toward Model Budget",
+          "type": "boolean"
+        },
+        "limit_bytes": {
+          "exclusiveMinimum": 0,
+          "title": "Limit Bytes",
+          "type": "integer"
+        },
+        "measured_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Measured Bytes"
+        },
+        "processes": {
+          "minimum": 0,
+          "title": "Processes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "measured_bytes",
+        "limit_bytes",
+        "processes",
+        "counts_toward_model_budget"
+      ],
+      "title": "BrowserMemory",
+      "type": "object"
+    },
+    "BrowserSessionClosedPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "closed": {
+          "title": "Closed",
+          "type": "boolean"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "closed"
+      ],
+      "title": "BrowserSessionClosedPayload",
+      "type": "object"
+    },
+    "BrowserSessionClosedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/BrowserSessionClosedPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "browser.session_closed",
+          "default": "browser.session_closed",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "BrowserSessionClosedResponse",
+      "type": "object"
+    },
+    "BrowserSessionInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "approved_origins": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Approved Origins",
+          "type": "array"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "last_used_at": {
+          "format": "date-time",
+          "title": "Last Used At",
+          "type": "string"
+        },
+        "owner": {
+          "maxLength": 128,
+          "title": "Owner",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/BrowserSessionState"
+        },
+        "task_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Task Id"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        }
+      },
+      "required": [
+        "id",
+        "owner",
+        "task_id",
+        "state",
+        "url",
+        "title",
+        "approved_origins",
+        "created_at",
+        "last_used_at"
+      ],
+      "title": "BrowserSessionInfo",
+      "type": "object"
+    },
+    "BrowserSessionState": {
+      "enum": [
+        "ready",
+        "busy",
+        "closed"
+      ],
+      "title": "BrowserSessionState",
+      "type": "string"
+    },
+    "BrowserSessionsResultPayload": {
+      "additionalProperties": false,
+      "description": "``browser.sessions``: the browser's state. Its memory is outside the model memory budget.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/BrowserStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "BrowserSessionsResultPayload",
+      "type": "object"
+    },
+    "BrowserSessionsResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/BrowserSessionsResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "browser.sessions_result",
+          "default": "browser.sessions_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "BrowserSessionsResultResponse",
+      "type": "object"
+    },
+    "BrowserStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "title": "Available",
+          "type": "boolean"
+        },
+        "backend": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Backend"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "executable": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Executable"
+        },
+        "memory": {
+          "$ref": "#/$defs/BrowserMemory"
+        },
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/BrowserSessionInfo"
+          },
+          "title": "Sessions",
+          "type": "array"
+        },
+        "worker_pid": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Worker Pid"
+        }
+      },
+      "required": [
+        "enabled",
+        "available",
+        "backend",
+        "executable",
+        "worker_pid",
+        "sessions",
+        "memory"
+      ],
+      "title": "BrowserStatus",
+      "type": "object"
+    },
+    "CancelAckPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "cancelled": {
+          "title": "Cancelled",
+          "type": "boolean"
+        },
+        "target_request_id": {
+          "format": "uuid",
+          "title": "Target Request Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target_request_id",
+        "cancelled"
+      ],
+      "title": "CancelAckPayload",
+      "type": "object"
+    },
+    "CancelAckResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/CancelAckPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "request.cancel_ack",
+          "default": "request.cancel_ack",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "CancelAckResponse",
+      "type": "object"
+    },
+    "Capability": {
+      "enum": [
+        "screen.capture",
+        "browser.automation",
+        "mail.read",
+        "mail.send",
+        "calendar.read",
+        "calendar.write",
+        "app.control",
+        "file.read",
+        "file.write",
+        "network.fetch",
+        "scheduler.schedule",
+        "memory.write"
+      ],
+      "title": "Capability",
+      "type": "string"
+    },
+    "ChatDeltaEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ChatDeltaPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "chat.delta",
+          "default": "chat.delta",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ChatDeltaEvent",
+      "type": "object"
+    },
+    "ChatDeltaPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "index": {
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "index",
+        "text"
+      ],
+      "title": "ChatDeltaPayload",
+      "type": "object"
+    },
+    "ChatHistoryResultPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/ChatRecord"
+          },
+          "title": "Messages",
+          "type": "array"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatSessionInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "messages"
+      ],
+      "title": "ChatHistoryResultPayload",
+      "type": "object"
+    },
+    "ChatHistoryResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ChatHistoryResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "chat.history_result",
+          "default": "chat.history_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ChatHistoryResultResponse",
+      "type": "object"
+    },
+    "ChatRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "title": "Content",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "integer"
+        },
+        "role": {
+          "enum": [
+            "user",
+            "assistant"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "token_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Token Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "session_id",
+        "role",
+        "content",
+        "created_at",
+        "token_count"
+      ],
+      "title": "ChatRecord",
+      "type": "object"
+    },
+    "ChatReplyPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "completion_tokens": {
+          "title": "Completion Tokens",
+          "type": "integer"
+        },
+        "duration_ms": {
+          "title": "Duration Ms",
+          "type": "number"
+        },
+        "finish_reason": {
+          "enum": [
+            "stop",
+            "length",
+            "cancelled"
+          ],
+          "title": "Finish Reason",
+          "type": "string"
+        },
+        "message_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Message Id"
+        },
+        "model_id": {
+          "title": "Model Id",
+          "type": "string"
+        },
+        "prompt_tokens": {
+          "title": "Prompt Tokens",
+          "type": "integer"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "message_id",
+        "text",
+        "finish_reason",
+        "prompt_tokens",
+        "completion_tokens",
+        "model_id",
+        "duration_ms"
+      ],
+      "title": "ChatReplyPayload",
+      "type": "object"
+    },
+    "ChatReplyResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ChatReplyPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "chat.reply",
+          "default": "chat.reply",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ChatReplyResponse",
+      "type": "object"
+    },
+    "ChatSessionInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "message_count": {
+          "minimum": 0,
+          "title": "Message Count",
+          "type": "integer"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Title"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "created_at",
+        "updated_at",
+        "message_count"
+      ],
+      "title": "ChatSessionInfo",
+      "type": "object"
+    },
+    "ChatSessionPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/ChatSessionInfo"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "title": "ChatSessionPayload",
+      "type": "object"
+    },
+    "ChatSessionResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ChatSessionPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "chat.session",
+          "default": "chat.session",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ChatSessionResponse",
+      "type": "object"
+    },
+    "ChatSessionsResultPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/ChatSessionInfo"
+          },
+          "title": "Sessions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions"
+      ],
+      "title": "ChatSessionsResultPayload",
+      "type": "object"
+    },
+    "ChatSessionsResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ChatSessionsResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "chat.sessions_result",
+          "default": "chat.sessions_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ChatSessionsResultResponse",
+      "type": "object"
+    },
+    "ComponentHealth": {
+      "additionalProperties": false,
+      "description": "Health of a component as seen by the lifecycle manager.",
+      "properties": {
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail"
+        },
+        "healthy": {
+          "title": "Healthy",
+          "type": "boolean"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/ComponentState"
+        }
+      },
+      "required": [
+        "name",
+        "state",
+        "healthy",
+        "detail"
+      ],
+      "title": "ComponentHealth",
+      "type": "object"
+    },
+    "ComponentState": {
+      "enum": [
+        "created",
+        "starting",
+        "running",
+        "stopping",
+        "stopped",
+        "failed"
+      ],
+      "title": "ComponentState",
+      "type": "string"
+    },
+    "ConsolidationReport": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "fallback_summary": {
+          "title": "Fallback Summary",
+          "type": "boolean"
+        },
+        "generation_closed": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Generation Closed"
+        },
+        "generation_opened": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Generation Opened"
+        },
+        "memories_conflicting": {
+          "minimum": 0,
+          "title": "Memories Conflicting",
+          "type": "integer"
+        },
+        "memories_created": {
+          "minimum": 0,
+          "title": "Memories Created",
+          "type": "integer"
+        },
+        "memories_merged": {
+          "minimum": 0,
+          "title": "Memories Merged",
+          "type": "integer"
+        },
+        "memories_rejected": {
+          "minimum": 0,
+          "title": "Memories Rejected",
+          "type": "integer"
+        },
+        "resumed": {
+          "title": "Resumed",
+          "type": "boolean"
+        },
+        "retired_messages": {
+          "minimum": 0,
+          "title": "Retired Messages",
+          "type": "integer"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "stage": {
+          "$ref": "#/$defs/ConsolidationStage"
+        },
+        "tokens_after": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Tokens After"
+        },
+        "tokens_before": {
+          "minimum": 0,
+          "title": "Tokens Before",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run_id",
+        "session_id",
+        "stage",
+        "generation_closed",
+        "generation_opened",
+        "retired_messages",
+        "tokens_before",
+        "tokens_after",
+        "memories_created",
+        "memories_merged",
+        "memories_conflicting",
+        "memories_rejected",
+        "resumed",
+        "fallback_summary",
+        "error"
+      ],
+      "title": "ConsolidationReport",
+      "type": "object"
+    },
+    "ConsolidationRunInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "attempts": {
+          "title": "Attempts",
+          "type": "integer"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Error"
+        },
+        "generation": {
+          "title": "Generation",
+          "type": "integer"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "retire_to_item": {
+          "title": "Retire To Item",
+          "type": "integer"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "stage": {
+          "$ref": "#/$defs/ConsolidationStage"
+        },
+        "state": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "State",
+          "type": "object"
+        },
+        "tokens_after": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Tokens After"
+        },
+        "tokens_before": {
+          "title": "Tokens Before",
+          "type": "integer"
+        },
+        "trigger": {
+          "$ref": "#/$defs/ConsolidationTrigger"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "session_id",
+        "generation",
+        "trigger",
+        "stage",
+        "retire_to_item",
+        "tokens_before",
+        "tokens_after",
+        "state",
+        "attempts",
+        "error",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "ConsolidationRunInfo",
+      "type": "object"
+    },
+    "ConsolidationStage": {
+      "enum": [
+        "started",
+        "raw_preserved",
+        "task_snapshotted",
+        "extracted",
+        "validated",
+        "committed",
+        "context_verified",
+        "completed",
+        "failed"
+      ],
+      "title": "ConsolidationStage",
+      "type": "string"
+    },
+    "ConsolidationTrigger": {
+      "enum": [
+        "prepare",
+        "urgent",
+        "manual"
+      ],
+      "title": "ConsolidationTrigger",
+      "type": "string"
+    },
+    "ContextBreakdown": {
+      "additionalProperties": false,
+      "description": "Tokens per part of the prompt, measured with the loaded model's tokenizer.",
+      "properties": {
+        "handoff": {
+          "minimum": 0,
+          "title": "Handoff",
+          "type": "integer"
+        },
+        "history": {
+          "minimum": 0,
+          "title": "History",
+          "type": "integer"
+        },
+        "input": {
+          "minimum": 0,
+          "title": "Input",
+          "type": "integer"
+        },
+        "memories": {
+          "minimum": 0,
+          "title": "Memories",
+          "type": "integer"
+        },
+        "reserve": {
+          "minimum": 0,
+          "title": "Reserve",
+          "type": "integer"
+        },
+        "summary": {
+          "minimum": 0,
+          "title": "Summary",
+          "type": "integer"
+        },
+        "system": {
+          "minimum": 0,
+          "title": "System",
+          "type": "integer"
+        },
+        "tools": {
+          "minimum": 0,
+          "title": "Tools",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "system",
+        "summary",
+        "handoff",
+        "memories",
+        "tools",
+        "history",
+        "input",
+        "reserve"
+      ],
+      "title": "ContextBreakdown",
+      "type": "object"
+    },
+    "ContextConsolidatedPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "report": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConsolidationReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ContextStatus"
+        }
+      },
+      "required": [
+        "report",
+        "status"
+      ],
+      "title": "ContextConsolidatedPayload",
+      "type": "object"
+    },
+    "ContextConsolidatedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ContextConsolidatedPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "context.consolidated",
+          "default": "context.consolidated",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ContextConsolidatedResponse",
+      "type": "object"
+    },
+    "ContextLevel": {
+      "enum": [
+        "ok",
+        "prepare",
+        "urgent",
+        "over"
+      ],
+      "title": "ContextLevel",
+      "type": "string"
+    },
+    "ContextStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "breakdown": {
+          "$ref": "#/$defs/ContextBreakdown"
+        },
+        "generation": {
+          "minimum": 1,
+          "title": "Generation",
+          "type": "integer"
+        },
+        "growth_per_turn": {
+          "minimum": 0,
+          "title": "Growth Per Turn",
+          "type": "integer"
+        },
+        "level": {
+          "$ref": "#/$defs/ContextLevel"
+        },
+        "limit_tokens": {
+          "minimum": 0,
+          "title": "Limit Tokens",
+          "type": "integer"
+        },
+        "live_messages": {
+          "minimum": 0,
+          "title": "Live Messages",
+          "type": "integer"
+        },
+        "model_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Model Id"
+        },
+        "open_run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConsolidationRunInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "prepare_tokens": {
+          "minimum": 0,
+          "title": "Prepare Tokens",
+          "type": "integer"
+        },
+        "prompt_tokens": {
+          "minimum": 0,
+          "title": "Prompt Tokens",
+          "type": "integer"
+        },
+        "reserve_tokens": {
+          "minimum": 0,
+          "title": "Reserve Tokens",
+          "type": "integer"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "urgent_tokens": {
+          "minimum": 0,
+          "title": "Urgent Tokens",
+          "type": "integer"
+        },
+        "used_tokens": {
+          "minimum": 0,
+          "title": "Used Tokens",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "generation",
+        "model_id",
+        "prompt_tokens",
+        "reserve_tokens",
+        "used_tokens",
+        "limit_tokens",
+        "prepare_tokens",
+        "urgent_tokens",
+        "level",
+        "live_messages",
+        "breakdown",
+        "growth_per_turn",
+        "open_run"
+      ],
+      "title": "ContextStatus",
+      "type": "object"
+    },
+    "ContextStatusResultPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/ContextStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "ContextStatusResultPayload",
+      "type": "object"
+    },
+    "ContextStatusResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ContextStatusResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "context.status_result",
+          "default": "context.status_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ContextStatusResultResponse",
+      "type": "object"
+    },
+    "DashboardSnapshotPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "approvals": {
+          "items": {
+            "$ref": "#/$defs/PendingApproval"
+          },
+          "title": "Approvals",
+          "type": "array"
+        },
+        "generated_at": {
+          "format": "date-time",
+          "title": "Generated At",
+          "type": "string"
+        },
+        "health": {
+          "$ref": "#/$defs/OverallHealth"
+        },
+        "model": {
+          "$ref": "#/$defs/ModelStatus"
+        },
+        "resources": {
+          "$ref": "#/$defs/ResourceSnapshot"
+        },
+        "suspended": {
+          "title": "Suspended",
+          "type": "boolean"
+        },
+        "tasks": {
+          "items": {
+            "$ref": "#/$defs/TaskInfo"
+          },
+          "title": "Tasks",
+          "type": "array"
+        }
+      },
+      "required": [
+        "model",
+        "resources",
+        "tasks",
+        "approvals",
+        "health",
+        "suspended",
+        "generated_at"
+      ],
+      "title": "DashboardSnapshotPayload",
+      "type": "object"
+    },
+    "DashboardSnapshotResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/DashboardSnapshotPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "dashboard.snapshot_result",
+          "default": "dashboard.snapshot_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "DashboardSnapshotResultResponse",
+      "type": "object"
+    },
+    "ErasureReport": {
+      "additionalProperties": false,
+      "properties": {
+        "removed": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Removed",
+          "type": "object"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/ErasureTarget"
+        }
+      },
+      "required": [
+        "request_id",
+        "target",
+        "removed"
+      ],
+      "title": "ErasureReport",
+      "type": "object"
+    },
+    "ErasureTarget": {
+      "enum": [
+        "memory",
+        "session",
+        "event",
+        "task",
+        "all",
+        "retention"
+      ],
+      "title": "ErasureTarget",
+      "type": "string"
+    },
+    "ErrorCode": {
+      "description": "Stable, wire-visible error codes. Never rename or reuse a value.",
+      "enum": [
+        "BAD_FRAME",
+        "FRAME_TOO_LARGE",
+        "UNSUPPORTED_PROTOCOL_VERSION",
+        "VALIDATION_FAILED",
+        "UNKNOWN_MESSAGE_TYPE",
+        "PROTOCOL_VIOLATION",
+        "DUPLICATE_REQUEST_ID",
+        "AUTH_REQUIRED",
+        "AUTH_FAILED",
+        "PEER_REJECTED",
+        "TIMEOUT",
+        "CANCELLED",
+        "RESOURCE_EXHAUSTED",
+        "SHUTTING_DOWN",
+        "NOT_FOUND",
+        "PERMISSION_DENIED",
+        "CONFLICT",
+        "SUSPENDED",
+        "MODEL_NOT_LOADED",
+        "MODEL_LOAD_FAILED",
+        "MODEL_CRASHED",
+        "MODEL_ERROR",
+        "MEMORY_CAP_EXCEEDED",
+        "CONTEXT_OVERFLOW",
+        "BROWSER_UNAVAILABLE",
+        "BROWSER_ERROR",
+        "STORAGE_ERROR",
+        "DATABASE_CORRUPT",
+        "MIGRATION_FAILED",
+        "CONFIG_INVALID",
+        "LIFECYCLE_ERROR",
+        "INTERNAL_ERROR"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    },
+    "ErrorPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "details": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Details",
+          "type": "object"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "retryable": {
+          "title": "Retryable",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "retryable",
+        "details"
+      ],
+      "title": "ErrorPayload",
+      "type": "object"
+    },
+    "ErrorResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ErrorPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "error",
+          "default": "error",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ErrorResponse",
+      "type": "object"
+    },
+    "GrantScope": {
+      "enum": [
+        "once",
+        "session",
+        "persistent"
+      ],
+      "title": "GrantScope",
+      "type": "string"
+    },
+    "HealthReportPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "components": {
+          "items": {
+            "$ref": "#/$defs/ComponentHealth"
+          },
+          "title": "Components",
+          "type": "array"
+        },
+        "server_version": {
+          "title": "Server Version",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/OverallHealth"
+        },
+        "uptime_seconds": {
+          "minimum": 0,
+          "title": "Uptime Seconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "status",
+        "uptime_seconds",
+        "server_version",
+        "components"
+      ],
+      "title": "HealthReportPayload",
+      "type": "object"
+    },
+    "HealthReportResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/HealthReportPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "system.health_report",
+          "default": "system.health_report",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "HealthReportResponse",
+      "type": "object"
+    },
+    "InferenceParams": {
+      "additionalProperties": false,
+      "properties": {
+        "context_length": {
+          "default": 8192,
+          "maximum": 262144,
+          "minimum": 256,
+          "title": "Context Length",
+          "type": "integer"
+        },
+        "max_tokens": {
+          "default": 1024,
+          "maximum": 32768,
+          "minimum": 1,
+          "title": "Max Tokens",
+          "type": "integer"
+        },
+        "temperature": {
+          "default": 0.7,
+          "maximum": 2.0,
+          "minimum": 0.0,
+          "title": "Temperature",
+          "type": "number"
+        },
+        "top_k": {
+          "default": 40,
+          "maximum": 1000,
+          "minimum": 0,
+          "title": "Top K",
+          "type": "integer"
+        },
+        "top_p": {
+          "default": 0.95,
+          "exclusiveMinimum": 0.0,
+          "maximum": 1.0,
+          "title": "Top P",
+          "type": "number"
+        }
+      },
+      "required": [
+        "temperature",
+        "top_p",
+        "top_k",
+        "context_length",
+        "max_tokens"
+      ],
+      "title": "InferenceParams",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "LinkRelation": {
+      "enum": [
+        "related_to",
+        "supports",
+        "contradicts",
+        "derived_from",
+        "about",
+        "part_of",
+        "supersedes"
+      ],
+      "title": "LinkRelation",
+      "type": "string"
+    },
+    "MemoryClearedPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "messages_deleted": {
+          "title": "Messages Deleted",
+          "type": "integer"
+        },
+        "sessions_deleted": {
+          "title": "Sessions Deleted",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sessions_deleted",
+        "messages_deleted"
+      ],
+      "title": "MemoryClearedPayload",
+      "type": "object"
+    },
+    "MemoryClearedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/MemoryClearedPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "memory.cleared",
+          "default": "memory.cleared",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "MemoryClearedResponse",
+      "type": "object"
+    },
+    "MemoryDetail": {
+      "additionalProperties": false,
+      "properties": {
+        "links": {
+          "items": {
+            "$ref": "#/$defs/MemoryLink"
+          },
+          "title": "Links",
+          "type": "array"
+        },
+        "memory": {
+          "$ref": "#/$defs/MemoryRecord"
+        },
+        "versions": {
+          "items": {
+            "$ref": "#/$defs/MemoryVersion"
+          },
+          "title": "Versions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "memory",
+        "versions",
+        "links"
+      ],
+      "title": "MemoryDetail",
+      "type": "object"
+    },
+    "MemoryDetailPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "detail": {
+          "$ref": "#/$defs/MemoryDetail"
+        }
+      },
+      "required": [
+        "detail"
+      ],
+      "title": "MemoryDetailPayload",
+      "type": "object"
+    },
+    "MemoryDetailResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/MemoryDetailPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "memory.detail",
+          "default": "memory.detail",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "MemoryDetailResponse",
+      "type": "object"
+    },
+    "MemoryErasedPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "report": {
+          "$ref": "#/$defs/ErasureReport"
+        }
+      },
+      "required": [
+        "report"
+      ],
+      "title": "MemoryErasedPayload",
+      "type": "object"
+    },
+    "MemoryErasedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/MemoryErasedPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "memory.erased",
+          "default": "memory.erased",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "MemoryErasedResponse",
+      "type": "object"
+    },
+    "MemoryEstimate": {
+      "additionalProperties": false,
+      "properties": {
+        "budget_bytes": {
+          "minimum": 0,
+          "title": "Budget Bytes",
+          "type": "integer"
+        },
+        "fits": {
+          "title": "Fits",
+          "type": "boolean"
+        },
+        "inference_bytes": {
+          "minimum": 0,
+          "title": "Inference Bytes",
+          "type": "integer"
+        },
+        "kv_cache_bytes": {
+          "minimum": 0,
+          "title": "Kv Cache Bytes",
+          "type": "integer"
+        },
+        "overhead_bytes": {
+          "minimum": 0,
+          "title": "Overhead Bytes",
+          "type": "integer"
+        },
+        "parallel_generations": {
+          "minimum": 1,
+          "title": "Parallel Generations",
+          "type": "integer"
+        },
+        "total_bytes": {
+          "minimum": 0,
+          "title": "Total Bytes",
+          "type": "integer"
+        },
+        "weights_bytes": {
+          "minimum": 0,
+          "title": "Weights Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "weights_bytes",
+        "kv_cache_bytes",
+        "overhead_bytes",
+        "inference_bytes",
+        "parallel_generations",
+        "total_bytes",
+        "budget_bytes",
+        "fits"
+      ],
+      "title": "MemoryEstimate",
+      "type": "object"
+    },
+    "MemoryExportedPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "directory": {
+          "title": "Directory",
+          "type": "string"
+        },
+        "events": {
+          "minimum": 0,
+          "title": "Events",
+          "type": "integer"
+        },
+        "files": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Files",
+          "type": "array"
+        },
+        "memories": {
+          "minimum": 0,
+          "title": "Memories",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "directory",
+        "files",
+        "memories",
+        "events"
+      ],
+      "title": "MemoryExportedPayload",
+      "type": "object"
+    },
+    "MemoryExportedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/MemoryExportedPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "memory.exported",
+          "default": "memory.exported",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "MemoryExportedResponse",
+      "type": "object"
+    },
+    "MemoryHit": {
+      "additionalProperties": false,
+      "properties": {
+        "memory": {
+          "$ref": "#/$defs/MemoryRecord"
+        },
+        "method": {
+          "$ref": "#/$defs/RetrievalMethod"
+        },
+        "score": {
+          "title": "Score",
+          "type": "number"
+        },
+        "snippet": {
+          "title": "Snippet",
+          "type": "string"
+        }
+      },
+      "required": [
+        "memory",
+        "score",
+        "snippet",
+        "method"
+      ],
+      "title": "MemoryHit",
+      "type": "object"
+    },
+    "MemoryKind": {
+      "enum": [
+        "semantic",
+        "episodic",
+        "procedural",
+        "relational",
+        "working"
+      ],
+      "title": "MemoryKind",
+      "type": "string"
+    },
+    "MemoryLink": {
+      "additionalProperties": false,
+      "properties": {
+        "confidence": {
+          "title": "Confidence",
+          "type": "number"
+        },
+        "direction": {
+          "pattern": "^(out|in)$",
+          "title": "Direction",
+          "type": "string"
+        },
+        "other_uid": {
+          "format": "uuid",
+          "title": "Other Uid",
+          "type": "string"
+        },
+        "relation": {
+          "$ref": "#/$defs/LinkRelation"
+        }
+      },
+      "required": [
+        "other_uid",
+        "relation",
+        "direction",
+        "confidence"
+      ],
+      "title": "MemoryLink",
+      "type": "object"
+    },
+    "MemoryRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "access_count": {
+          "title": "Access Count",
+          "type": "integer"
+        },
+        "confidence": {
+          "title": "Confidence",
+          "type": "number"
+        },
+        "content": {
+          "title": "Content",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "created_by": {
+          "title": "Created By",
+          "type": "string"
+        },
+        "importance": {
+          "title": "Importance",
+          "type": "number"
+        },
+        "kind": {
+          "$ref": "#/$defs/MemoryKind"
+        },
+        "last_accessed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Last Accessed At"
+        },
+        "object": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Object"
+        },
+        "predicate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Predicate"
+        },
+        "sensitivity": {
+          "$ref": "#/$defs/Sensitivity"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Session Id"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/MemorySource"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/MemoryStatus"
+        },
+        "subject": {
+          "title": "Subject",
+          "type": "string"
+        },
+        "superseded_by": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Superseded By"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "task_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Task Id"
+        },
+        "uid": {
+          "format": "uuid",
+          "title": "Uid",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "valid_until": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Valid Until"
+        },
+        "verification": {
+          "$ref": "#/$defs/Verification"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "uid",
+        "kind",
+        "subject",
+        "predicate",
+        "object",
+        "content",
+        "status",
+        "verification",
+        "sensitivity",
+        "confidence",
+        "importance",
+        "version",
+        "tags",
+        "session_id",
+        "task_id",
+        "superseded_by",
+        "created_by",
+        "created_at",
+        "updated_at",
+        "valid_until",
+        "last_accessed_at",
+        "access_count",
+        "sources"
+      ],
+      "title": "MemoryRecord",
+      "type": "object"
+    },
+    "MemorySearchResultPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "hits": {
+          "items": {
+            "$ref": "#/$defs/MemoryHit"
+          },
+          "title": "Hits",
+          "type": "array"
+        }
+      },
+      "required": [
+        "hits"
+      ],
+      "title": "MemorySearchResultPayload",
+      "type": "object"
+    },
+    "MemorySearchResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/MemorySearchResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "memory.search_result",
+          "default": "memory.search_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "MemorySearchResultResponse",
+      "type": "object"
+    },
+    "MemorySource": {
+      "additionalProperties": false,
+      "properties": {
+        "added_at": {
+          "format": "date-time",
+          "title": "Added At",
+          "type": "string"
+        },
+        "added_by": {
+          "title": "Added By",
+          "type": "string"
+        },
+        "archive_event_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Archive Event Id"
+        },
+        "excerpt": {
+          "title": "Excerpt",
+          "type": "string"
+        },
+        "memory_uid": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Memory Uid"
+        },
+        "trust": {
+          "$ref": "#/$defs/Trust"
+        }
+      },
+      "required": [
+        "archive_event_id",
+        "memory_uid",
+        "excerpt",
+        "trust",
+        "added_by",
+        "added_at"
+      ],
+      "title": "MemorySource",
+      "type": "object"
+    },
+    "MemoryStats": {
+      "additionalProperties": false,
+      "properties": {
+        "database_bytes": {
+          "minimum": 0,
+          "title": "Database Bytes",
+          "type": "integer"
+        },
+        "messages": {
+          "minimum": 0,
+          "title": "Messages",
+          "type": "integer"
+        },
+        "oldest_message_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Oldest Message At"
+        },
+        "sessions": {
+          "minimum": 0,
+          "title": "Sessions",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sessions",
+        "messages",
+        "database_bytes",
+        "oldest_message_at"
+      ],
+      "title": "MemoryStats",
+      "type": "object"
+    },
+    "MemoryStatsPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "stats": {
+          "$ref": "#/$defs/MemoryStats"
+        }
+      },
+      "required": [
+        "stats"
+      ],
+      "title": "MemoryStatsPayload",
+      "type": "object"
+    },
+    "MemoryStatsResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/MemoryStatsPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "memory.stats_result",
+          "default": "memory.stats_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "MemoryStatsResultResponse",
+      "type": "object"
+    },
+    "MemoryStatus": {
+      "enum": [
+        "candidate",
+        "active",
+        "disputed",
+        "superseded",
+        "retracted"
+      ],
+      "title": "MemoryStatus",
+      "type": "string"
+    },
+    "MemoryVersion": {
+      "additionalProperties": false,
+      "properties": {
+        "change_reason": {
+          "title": "Change Reason",
+          "type": "string"
+        },
+        "changed_at": {
+          "format": "date-time",
+          "title": "Changed At",
+          "type": "string"
+        },
+        "changed_by": {
+          "title": "Changed By",
+          "type": "string"
+        },
+        "confidence": {
+          "title": "Confidence",
+          "type": "number"
+        },
+        "content": {
+          "title": "Content",
+          "type": "string"
+        },
+        "importance": {
+          "title": "Importance",
+          "type": "number"
+        },
+        "object": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Object"
+        },
+        "status": {
+          "$ref": "#/$defs/MemoryStatus"
+        },
+        "verification": {
+          "$ref": "#/$defs/Verification"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "content",
+        "object",
+        "status",
+        "verification",
+        "confidence",
+        "importance",
+        "changed_by",
+        "change_reason",
+        "changed_at"
+      ],
+      "title": "MemoryVersion",
+      "type": "object"
+    },
+    "MemoryWriteResult": {
+      "additionalProperties": false,
+      "properties": {
+        "memory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryRecord"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/WriteOutcome"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "related": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "Related",
+          "type": "array"
+        }
+      },
+      "required": [
+        "outcome",
+        "memory",
+        "related",
+        "reason"
+      ],
+      "title": "MemoryWriteResult",
+      "type": "object"
+    },
+    "MemoryWriteResultPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/MemoryWriteResult"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "MemoryWriteResultPayload",
+      "type": "object"
+    },
+    "MemoryWriteResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/MemoryWriteResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "memory.write_result",
+          "default": "memory.write_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "MemoryWriteResultResponse",
+      "type": "object"
+    },
+    "ModelArchitecture": {
+      "additionalProperties": false,
+      "description": "What the memory estimator needs, read from GGUF metadata or config.json.",
+      "properties": {
+        "architecture": {
+          "title": "Architecture",
+          "type": "string"
+        },
+        "hidden_size": {
+          "minimum": 1,
+          "title": "Hidden Size",
+          "type": "integer"
+        },
+        "key_dim": {
+          "minimum": 1,
+          "title": "Key Dim",
+          "type": "integer"
+        },
+        "kv_heads": {
+          "minimum": 1,
+          "title": "Kv Heads",
+          "type": "integer"
+        },
+        "kv_layers": {
+          "minimum": 0,
+          "title": "Kv Layers",
+          "type": "integer"
+        },
+        "layers": {
+          "minimum": 1,
+          "title": "Layers",
+          "type": "integer"
+        },
+        "native_context_length": {
+          "minimum": 1,
+          "title": "Native Context Length",
+          "type": "integer"
+        },
+        "value_dim": {
+          "minimum": 1,
+          "title": "Value Dim",
+          "type": "integer"
+        },
+        "vocab_size": {
+          "minimum": 1,
+          "title": "Vocab Size",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "architecture",
+        "layers",
+        "kv_layers",
+        "kv_heads",
+        "key_dim",
+        "value_dim",
+        "hidden_size",
+        "vocab_size",
+        "native_context_length"
+      ],
+      "title": "ModelArchitecture",
+      "type": "object"
+    },
+    "ModelDescriptor": {
+      "additionalProperties": false,
+      "properties": {
+        "architecture": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelArchitecture"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "available": {
+          "title": "Available",
+          "type": "boolean"
+        },
+        "display_name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Display Name",
+          "type": "string"
+        },
+        "engine": {
+          "$ref": "#/$defs/ModelEngine"
+        },
+        "family": {
+          "$ref": "#/$defs/ModelFamily"
+        },
+        "format": {
+          "$ref": "#/$defs/ModelFormat"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._:-]{2,95}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Path"
+        },
+        "quantization": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Quantization"
+        },
+        "size_bytes": {
+          "minimum": 0,
+          "title": "Size Bytes",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/ModelSource"
+        }
+      },
+      "required": [
+        "id",
+        "display_name",
+        "family",
+        "engine",
+        "format",
+        "source",
+        "available",
+        "path",
+        "size_bytes",
+        "quantization",
+        "architecture",
+        "note"
+      ],
+      "title": "ModelDescriptor",
+      "type": "object"
+    },
+    "ModelEngine": {
+      "enum": [
+        "mlx",
+        "llama_cpp"
+      ],
+      "title": "ModelEngine",
+      "type": "string"
+    },
+    "ModelEstimateResultPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "estimate": {
+          "$ref": "#/$defs/MemoryEstimate"
+        },
+        "model_id": {
+          "title": "Model Id",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/$defs/InferenceParams"
+        }
+      },
+      "required": [
+        "model_id",
+        "params",
+        "estimate"
+      ],
+      "title": "ModelEstimateResultPayload",
+      "type": "object"
+    },
+    "ModelEstimateResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ModelEstimateResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "model.estimate_result",
+          "default": "model.estimate_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ModelEstimateResultResponse",
+      "type": "object"
+    },
+    "ModelFamily": {
+      "enum": [
+        "qwen3.5-9b",
+        "gemma-4-12b",
+        "other"
+      ],
+      "title": "ModelFamily",
+      "type": "string"
+    },
+    "ModelFormat": {
+      "enum": [
+        "mlx",
+        "gguf"
+      ],
+      "title": "ModelFormat",
+      "type": "string"
+    },
+    "ModelListResultPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "budget_bytes": {
+          "title": "Budget Bytes",
+          "type": "integer"
+        },
+        "hard_cap_bytes": {
+          "title": "Hard Cap Bytes",
+          "type": "integer"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/ModelDescriptor"
+          },
+          "title": "Models",
+          "type": "array"
+        },
+        "models_dir": {
+          "title": "Models Dir",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ModelStatus"
+        }
+      },
+      "required": [
+        "models",
+        "status",
+        "budget_bytes",
+        "hard_cap_bytes",
+        "models_dir"
+      ],
+      "title": "ModelListResultPayload",
+      "type": "object"
+    },
+    "ModelListResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ModelListResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "model.list_result",
+          "default": "model.list_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ModelListResultResponse",
+      "type": "object"
+    },
+    "ModelRegisteredPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/ModelDescriptor"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "title": "ModelRegisteredPayload",
+      "type": "object"
+    },
+    "ModelRegisteredResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ModelRegisteredPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "model.registered",
+          "default": "model.registered",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ModelRegisteredResponse",
+      "type": "object"
+    },
+    "ModelSource": {
+      "enum": [
+        "managed",
+        "search_path",
+        "custom",
+        "catalog"
+      ],
+      "title": "ModelSource",
+      "type": "string"
+    },
+    "ModelState": {
+      "enum": [
+        "unloaded",
+        "loading",
+        "ready",
+        "generating",
+        "unloading",
+        "crashed",
+        "failed"
+      ],
+      "title": "ModelState",
+      "type": "string"
+    },
+    "ModelStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "active_generations": {
+          "minimum": 0,
+          "title": "Active Generations",
+          "type": "integer"
+        },
+        "crash_count": {
+          "minimum": 0,
+          "title": "Crash Count",
+          "type": "integer"
+        },
+        "estimate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryEstimate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Last Error"
+        },
+        "loaded_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Loaded At"
+        },
+        "measured_bytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Measured Bytes"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelDescriptor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "params": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InferenceParams"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "peak_measured_bytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Peak Measured Bytes"
+        },
+        "queued_generations": {
+          "minimum": 0,
+          "title": "Queued Generations",
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/ModelState"
+        },
+        "worker_pid": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Worker Pid"
+        }
+      },
+      "required": [
+        "state",
+        "model",
+        "params",
+        "estimate",
+        "measured_bytes",
+        "peak_measured_bytes",
+        "worker_pid",
+        "active_generations",
+        "queued_generations",
+        "loaded_at",
+        "last_error",
+        "crash_count"
+      ],
+      "title": "ModelStatus",
+      "type": "object"
+    },
+    "ModelStatusPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/ModelStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "ModelStatusPayload",
+      "type": "object"
+    },
+    "ModelStatusResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ModelStatusPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "model.status",
+          "default": "model.status",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ModelStatusResponse",
+      "type": "object"
+    },
+    "ModelUnregisteredResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/RemovedPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "model.unregistered",
+          "default": "model.unregistered",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ModelUnregisteredResponse",
+      "type": "object"
+    },
+    "NotificationLevel": {
+      "enum": [
+        "info",
+        "warning",
+        "error"
+      ],
+      "title": "NotificationLevel",
+      "type": "string"
+    },
+    "OverallHealth": {
+      "enum": [
+        "ok",
+        "degraded",
+        "failing"
+      ],
+      "title": "OverallHealth",
+      "type": "string"
+    },
+    "PendingApproval": {
+      "additionalProperties": false,
+      "properties": {
+        "capability": {
+          "$ref": "#/$defs/Capability"
+        },
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Goal"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "preview": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Preview"
+        },
+        "purpose": {
+          "title": "Purpose",
+          "type": "string"
+        },
+        "request_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Request Id"
+        },
+        "requester": {
+          "title": "Requester",
+          "type": "string"
+        },
+        "resource": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Resource"
+        },
+        "task_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Task Id"
+        }
+      },
+      "required": [
+        "id",
+        "capability",
+        "requester",
+        "purpose",
+        "resource",
+        "request_id",
+        "created_at",
+        "expires_at",
+        "task_id",
+        "goal",
+        "preview",
+        "confirm"
+      ],
+      "title": "PendingApproval",
+      "type": "object"
+    },
+    "PermissionGrant": {
+      "additionalProperties": false,
+      "properties": {
+        "capability": {
+          "$ref": "#/$defs/Capability"
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Expires At"
+        },
+        "granted_at": {
+          "format": "date-time",
+          "title": "Granted At",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "requester": {
+          "title": "Requester",
+          "type": "string"
+        },
+        "resource": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Resource"
+        },
+        "scope": {
+          "$ref": "#/$defs/GrantScope"
+        }
+      },
+      "required": [
+        "id",
+        "capability",
+        "scope",
+        "resource",
+        "requester",
+        "granted_at",
+        "expires_at"
+      ],
+      "title": "PermissionGrant",
+      "type": "object"
+    },
+    "PermissionRevokedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/RemovedPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "permissions.revoked",
+          "default": "permissions.revoked",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "PermissionRevokedResponse",
+      "type": "object"
+    },
+    "PermissionsListResultPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "grants": {
+          "items": {
+            "$ref": "#/$defs/PermissionGrant"
+          },
+          "title": "Grants",
+          "type": "array"
+        }
+      },
+      "required": [
+        "grants"
+      ],
+      "title": "PermissionsListResultPayload",
+      "type": "object"
+    },
+    "PermissionsListResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/PermissionsListResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "permissions.list_result",
+          "default": "permissions.list_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "PermissionsListResultResponse",
+      "type": "object"
+    },
+    "PongPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "nonce": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Nonce"
+        },
+        "server_time": {
+          "format": "date-time",
+          "title": "Server Time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nonce",
+        "server_time"
+      ],
+      "title": "PongPayload",
+      "type": "object"
+    },
+    "PongResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/PongPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "system.pong",
+          "default": "system.pong",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "PongResponse",
+      "type": "object"
+    },
+    "PowerAckPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "cancelled_generations": {
+          "title": "Cancelled Generations",
+          "type": "integer"
+        },
+        "event": {
+          "enum": [
+            "sleep",
+            "wake"
+          ],
+          "title": "Event",
+          "type": "string"
+        },
+        "model_state": {
+          "title": "Model State",
+          "type": "string"
+        },
+        "suspended": {
+          "title": "Suspended",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "event",
+        "suspended",
+        "cancelled_generations",
+        "model_state"
+      ],
+      "title": "PowerAckPayload",
+      "type": "object"
+    },
+    "PowerAckResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/PowerAckPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "system.power_ack",
+          "default": "system.power_ack",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "PowerAckResponse",
+      "type": "object"
+    },
+    "RemovedPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "removed": {
+          "title": "Removed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "removed"
+      ],
+      "title": "RemovedPayload",
+      "type": "object"
+    },
+    "ResourceKind": {
+      "enum": [
+        "model_weights",
+        "kv_cache",
+        "engine_overhead",
+        "inference",
+        "browser",
+        "screen_capture",
+        "other"
+      ],
+      "title": "ResourceKind",
+      "type": "string"
+    },
+    "ResourceLease": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ResourceKind"
+        },
+        "memory_bytes": {
+          "title": "Memory Bytes",
+          "type": "integer"
+        },
+        "owner": {
+          "title": "Owner",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "owner",
+        "kind",
+        "memory_bytes"
+      ],
+      "title": "ResourceLease",
+      "type": "object"
+    },
+    "ResourceSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "budget_bytes": {
+          "title": "Budget Bytes",
+          "type": "integer"
+        },
+        "hard_cap_bytes": {
+          "title": "Hard Cap Bytes",
+          "type": "integer"
+        },
+        "leases": {
+          "items": {
+            "$ref": "#/$defs/ResourceLease"
+          },
+          "title": "Leases",
+          "type": "array"
+        },
+        "measured_model_bytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Measured Model Bytes"
+        },
+        "reserved_bytes": {
+          "title": "Reserved Bytes",
+          "type": "integer"
+        },
+        "system_available_bytes": {
+          "title": "System Available Bytes",
+          "type": "integer"
+        },
+        "system_total_bytes": {
+          "title": "System Total Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "budget_bytes",
+        "hard_cap_bytes",
+        "reserved_bytes",
+        "measured_model_bytes",
+        "system_total_bytes",
+        "system_available_bytes",
+        "leases"
+      ],
+      "title": "ResourceSnapshot",
+      "type": "object"
+    },
+    "ResourcesSnapshotPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "snapshot": {
+          "$ref": "#/$defs/ResourceSnapshot"
+        }
+      },
+      "required": [
+        "snapshot"
+      ],
+      "title": "ResourcesSnapshotPayload",
+      "type": "object"
+    },
+    "ResourcesSnapshotResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ResourcesSnapshotPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "resources.snapshot_result",
+          "default": "resources.snapshot_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ResourcesSnapshotResultResponse",
+      "type": "object"
+    },
+    "RetrievalMethod": {
+      "enum": [
+        "fts",
+        "vector",
+        "hybrid"
+      ],
+      "title": "RetrievalMethod",
+      "type": "string"
+    },
+    "Sensitivity": {
+      "enum": [
+        "normal",
+        "personal",
+        "sensitive"
+      ],
+      "title": "Sensitivity",
+      "type": "string"
+    },
+    "SettingDescription": {
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "description",
+        "default"
+      ],
+      "title": "SettingDescription",
+      "type": "object"
+    },
+    "SettingsValuesPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "definitions": {
+          "items": {
+            "$ref": "#/$defs/SettingDescription"
+          },
+          "title": "Definitions",
+          "type": "array"
+        },
+        "values": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Values",
+          "type": "object"
+        }
+      },
+      "required": [
+        "values",
+        "definitions"
+      ],
+      "title": "SettingsValuesPayload",
+      "type": "object"
+    },
+    "SettingsValuesResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/SettingsValuesPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "settings.values",
+          "default": "settings.values",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "SettingsValuesResponse",
+      "type": "object"
+    },
+    "StepStatus": {
+      "enum": [
+        "started",
+        "completed",
+        "failed",
+        "unknown_outcome"
+      ],
+      "title": "StepStatus",
+      "type": "string"
+    },
+    "TaskCancelResultPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "cancelled": {
+          "title": "Cancelled",
+          "type": "boolean"
+        },
+        "task_id": {
+          "format": "uuid",
+          "title": "Task Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "cancelled"
+      ],
+      "title": "TaskCancelResultPayload",
+      "type": "object"
+    },
+    "TaskCancelResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/TaskCancelResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "tasks.cancel_result",
+          "default": "tasks.cancel_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "TaskCancelResultResponse",
+      "type": "object"
+    },
+    "TaskInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "cancellable": {
+          "title": "Cancellable",
+          "type": "boolean"
+        },
+        "client_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Client Name"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/TaskKind"
+        },
+        "request_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Request Id"
+        },
+        "started_at": {
+          "format": "date-time",
+          "title": "Started At",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/TaskState"
+        },
+        "title": {
+          "maxLength": 200,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "title",
+        "state",
+        "started_at",
+        "request_id",
+        "client_name",
+        "cancellable",
+        "detail"
+      ],
+      "title": "TaskInfo",
+      "type": "object"
+    },
+    "TaskKind": {
+      "enum": [
+        "model_load",
+        "model_unload",
+        "model_switch",
+        "generation",
+        "approval_wait",
+        "agent_task",
+        "consolidation"
+      ],
+      "title": "TaskKind",
+      "type": "string"
+    },
+    "TaskState": {
+      "enum": [
+        "queued",
+        "running",
+        "cancelling"
+      ],
+      "title": "TaskState",
+      "type": "string"
+    },
+    "TasksListResultPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "tasks": {
+          "items": {
+            "$ref": "#/$defs/TaskInfo"
+          },
+          "title": "Tasks",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tasks"
+      ],
+      "title": "TasksListResultPayload",
+      "type": "object"
+    },
+    "TasksListResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/TasksListResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "tasks.list_result",
+          "default": "tasks.list_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "TasksListResultResponse",
+      "type": "object"
+    },
+    "ToolInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "arguments_schema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Arguments Schema",
+          "type": "object"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "irreversible": {
+          "default": false,
+          "title": "Irreversible",
+          "type": "boolean"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "side_effect": {
+          "title": "Side Effect",
+          "type": "boolean"
+        },
+        "timeout_seconds": {
+          "title": "Timeout Seconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "side_effect",
+        "irreversible",
+        "timeout_seconds",
+        "arguments_schema"
+      ],
+      "title": "ToolInfo",
+      "type": "object"
+    },
+    "Trust": {
+      "enum": [
+        "user",
+        "system",
+        "model",
+        "tool",
+        "untrusted"
+      ],
+      "title": "Trust",
+      "type": "string"
+    },
+    "UIAckedPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "acked": {
+          "minimum": 0,
+          "title": "Acked",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "acked"
+      ],
+      "title": "UIAckedPayload",
+      "type": "object"
+    },
+    "UIAckedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/UIAckedPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "ui.acked",
+          "default": "ui.acked",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "UIAckedResponse",
+      "type": "object"
+    },
+    "UINotificationEvent": {
+      "additionalProperties": false,
+      "description": "A notification pushed by the core to a subscribed app (acknowledge it with ``ui.ack``).",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/UINotificationPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "ui.notification",
+          "default": "ui.notification",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "UINotificationEvent",
+      "type": "object"
+    },
+    "UINotificationKind": {
+      "enum": [
+        "approval_required",
+        "approval_resolved",
+        "task_update",
+        "browser",
+        "system"
+      ],
+      "title": "UINotificationKind",
+      "type": "string"
+    },
+    "UINotificationPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "notification": {
+          "$ref": "#/$defs/UIPushNotification"
+        }
+      },
+      "required": [
+        "notification"
+      ],
+      "title": "UINotificationPayload",
+      "type": "object"
+    },
+    "UIPushNotification": {
+      "additionalProperties": false,
+      "description": "One notification from the core's outbox. ``seq`` orders them and is what ``ui.ack`` takes.",
+      "properties": {
+        "approval_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approval Id"
+        },
+        "body": {
+          "maxLength": 4096,
+          "title": "Body",
+          "type": "string"
+        },
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/UINotificationKind"
+        },
+        "level": {
+          "$ref": "#/$defs/NotificationLevel"
+        },
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "show_system_notification": {
+          "title": "Show System Notification",
+          "type": "boolean"
+        },
+        "task_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Task Id"
+        },
+        "title": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "id",
+        "kind",
+        "level",
+        "title",
+        "body",
+        "approval_id",
+        "task_id",
+        "confirm",
+        "created_at",
+        "expires_at",
+        "show_system_notification"
+      ],
+      "title": "UIPushNotification",
+      "type": "object"
+    },
+    "UISubscribedPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "disconnect_grace_seconds": {
+          "minimum": 0,
+          "title": "Disconnect Grace Seconds",
+          "type": "integer"
+        },
+        "last_seq": {
+          "minimum": 0,
+          "title": "Last Seq",
+          "type": "integer"
+        },
+        "notifications": {
+          "items": {
+            "$ref": "#/$defs/UIPushNotification"
+          },
+          "maxItems": 500,
+          "title": "Notifications",
+          "type": "array"
+        }
+      },
+      "required": [
+        "last_seq",
+        "notifications",
+        "disconnect_grace_seconds"
+      ],
+      "title": "UISubscribedPayload",
+      "type": "object"
+    },
+    "UISubscribedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/UISubscribedPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "ui.subscribed",
+          "default": "ui.subscribed",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "UISubscribedResponse",
+      "type": "object"
+    },
+    "Verification": {
+      "enum": [
+        "user_stated",
+        "user_confirmed",
+        "tool_observed",
+        "model_inferred",
+        "untrusted_source"
+      ],
+      "title": "Verification",
+      "type": "string"
+    },
+    "WriteOutcome": {
+      "enum": [
+        "created",
+        "merged",
+        "updated",
+        "conflict",
+        "rejected"
+      ],
+      "title": "WriteOutcome",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "discriminator": {
+    "mapping": {
+      "agent.detail": "#/$defs/AgentDetailResponse",
+      "agent.list_result": "#/$defs/AgentListResultResponse",
+      "agent.result": "#/$defs/AgentResultResponse",
+      "agent.started": "#/$defs/AgentStartedResponse",
+      "agent.step": "#/$defs/AgentStepEvent",
+      "agent.task": "#/$defs/AgentTaskEvent",
+      "approvals.decided": "#/$defs/ApprovalDecidedResponse",
+      "approvals.list_result": "#/$defs/ApprovalsListResultResponse",
+      "auth.ok": "#/$defs/AuthOkResponse",
+      "browser.session_closed": "#/$defs/BrowserSessionClosedResponse",
+      "browser.sessions_result": "#/$defs/BrowserSessionsResultResponse",
+      "chat.delta": "#/$defs/ChatDeltaEvent",
+      "chat.history_result": "#/$defs/ChatHistoryResultResponse",
+      "chat.reply": "#/$defs/ChatReplyResponse",
+      "chat.session": "#/$defs/ChatSessionResponse",
+      "chat.sessions_result": "#/$defs/ChatSessionsResultResponse",
+      "context.consolidated": "#/$defs/ContextConsolidatedResponse",
+      "context.status_result": "#/$defs/ContextStatusResultResponse",
+      "dashboard.snapshot_result": "#/$defs/DashboardSnapshotResultResponse",
+      "error": "#/$defs/ErrorResponse",
+      "memory.cleared": "#/$defs/MemoryClearedResponse",
+      "memory.detail": "#/$defs/MemoryDetailResponse",
+      "memory.erased": "#/$defs/MemoryErasedResponse",
+      "memory.exported": "#/$defs/MemoryExportedResponse",
+      "memory.search_result": "#/$defs/MemorySearchResultResponse",
+      "memory.stats_result": "#/$defs/MemoryStatsResultResponse",
+      "memory.write_result": "#/$defs/MemoryWriteResultResponse",
+      "model.estimate_result": "#/$defs/ModelEstimateResultResponse",
+      "model.list_result": "#/$defs/ModelListResultResponse",
+      "model.registered": "#/$defs/ModelRegisteredResponse",
+      "model.status": "#/$defs/ModelStatusResponse",
+      "model.unregistered": "#/$defs/ModelUnregisteredResponse",
+      "permissions.list_result": "#/$defs/PermissionsListResultResponse",
+      "permissions.revoked": "#/$defs/PermissionRevokedResponse",
+      "request.cancel_ack": "#/$defs/CancelAckResponse",
+      "resources.snapshot_result": "#/$defs/ResourcesSnapshotResultResponse",
+      "settings.values": "#/$defs/SettingsValuesResponse",
+      "storage.backup_result": "#/$defs/BackupResultResponse",
+      "system.health_report": "#/$defs/HealthReportResponse",
+      "system.pong": "#/$defs/PongResponse",
+      "system.power_ack": "#/$defs/PowerAckResponse",
+      "tasks.cancel_result": "#/$defs/TaskCancelResultResponse",
+      "tasks.list_result": "#/$defs/TasksListResultResponse",
+      "ui.acked": "#/$defs/UIAckedResponse",
+      "ui.notification": "#/$defs/UINotificationEvent",
+      "ui.subscribed": "#/$defs/UISubscribedResponse"
+    },
+    "propertyName": "type"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/AuthOkResponse"
+    },
+    {
+      "$ref": "#/$defs/PongResponse"
+    },
+    {
+      "$ref": "#/$defs/HealthReportResponse"
+    },
+    {
+      "$ref": "#/$defs/CancelAckResponse"
+    },
+    {
+      "$ref": "#/$defs/BackupResultResponse"
+    },
+    {
+      "$ref": "#/$defs/ErrorResponse"
+    },
+    {
+      "$ref": "#/$defs/ModelListResultResponse"
+    },
+    {
+      "$ref": "#/$defs/ModelEstimateResultResponse"
+    },
+    {
+      "$ref": "#/$defs/ModelStatusResponse"
+    },
+    {
+      "$ref": "#/$defs/ModelRegisteredResponse"
+    },
+    {
+      "$ref": "#/$defs/ModelUnregisteredResponse"
+    },
+    {
+      "$ref": "#/$defs/ChatReplyResponse"
+    },
+    {
+      "$ref": "#/$defs/ChatHistoryResultResponse"
+    },
+    {
+      "$ref": "#/$defs/ChatSessionResponse"
+    },
+    {
+      "$ref": "#/$defs/ChatSessionsResultResponse"
+    },
+    {
+      "$ref": "#/$defs/SettingsValuesResponse"
+    },
+    {
+      "$ref": "#/$defs/TasksListResultResponse"
+    },
+    {
+      "$ref": "#/$defs/TaskCancelResultResponse"
+    },
+    {
+      "$ref": "#/$defs/ApprovalsListResultResponse"
+    },
+    {
+      "$ref": "#/$defs/ApprovalDecidedResponse"
+    },
+    {
+      "$ref": "#/$defs/PermissionsListResultResponse"
+    },
+    {
+      "$ref": "#/$defs/PermissionRevokedResponse"
+    },
+    {
+      "$ref": "#/$defs/ResourcesSnapshotResultResponse"
+    },
+    {
+      "$ref": "#/$defs/DashboardSnapshotResultResponse"
+    },
+    {
+      "$ref": "#/$defs/MemoryStatsResultResponse"
+    },
+    {
+      "$ref": "#/$defs/MemoryClearedResponse"
+    },
+    {
+      "$ref": "#/$defs/PowerAckResponse"
+    },
+    {
+      "$ref": "#/$defs/AgentStartedResponse"
+    },
+    {
+      "$ref": "#/$defs/AgentResultResponse"
+    },
+    {
+      "$ref": "#/$defs/AgentListResultResponse"
+    },
+    {
+      "$ref": "#/$defs/AgentDetailResponse"
+    },
+    {
+      "$ref": "#/$defs/MemoryWriteResultResponse"
+    },
+    {
+      "$ref": "#/$defs/MemorySearchResultResponse"
+    },
+    {
+      "$ref": "#/$defs/MemoryDetailResponse"
+    },
+    {
+      "$ref": "#/$defs/MemoryErasedResponse"
+    },
+    {
+      "$ref": "#/$defs/MemoryExportedResponse"
+    },
+    {
+      "$ref": "#/$defs/ContextStatusResultResponse"
+    },
+    {
+      "$ref": "#/$defs/ContextConsolidatedResponse"
+    },
+    {
+      "$ref": "#/$defs/BrowserSessionsResultResponse"
+    },
+    {
+      "$ref": "#/$defs/BrowserSessionClosedResponse"
+    },
+    {
+      "$ref": "#/$defs/UISubscribedResponse"
+    },
+    {
+      "$ref": "#/$defs/UIAckedResponse"
+    },
+    {
+      "$ref": "#/$defs/ChatDeltaEvent"
+    },
+    {
+      "$ref": "#/$defs/AgentStepEvent"
+    },
+    {
+      "$ref": "#/$defs/AgentTaskEvent"
+    },
+    {
+      "$ref": "#/$defs/UINotificationEvent"
+    }
+  ],
+  "title": "LocalAIAssistant IPC v1 server->client message"
+}

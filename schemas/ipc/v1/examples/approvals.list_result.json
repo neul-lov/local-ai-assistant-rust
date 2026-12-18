@@ -1,0 +1,38 @@
+{
+  "payload": {
+    "approvals": [
+      {
+        "capability": "file.read",
+        "confirm": false,
+        "created_at": "2026-12-18T09:30:15.123456Z",
+        "expires_at": "2026-12-18T09:32:15.123456Z",
+        "goal": null,
+        "id": "33333333-4444-4555-8666-777777777777",
+        "preview": null,
+        "purpose": "Read a local model from a folder outside the assistant's models folder",
+        "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+        "requester": "LocalAIAssistant",
+        "resource": "/Volumes/Models/qwen",
+        "task_id": null
+      },
+      {
+        "capability": "memory.write",
+        "confirm": true,
+        "created_at": "2026-12-18T09:30:15.123456Z",
+        "expires_at": "2026-12-18T09:32:15.123456Z",
+        "goal": "회의 메모를 정리해서 작업 메모에 남겨줘",
+        "id": "9a3f3c4e-6b1d-4b8e-9d0a-5d7c1f2e8b40",
+        "preview": "working_memory_set({\"key\": \"회의\", \"value\": \"금요일 3시 회고\"})",
+        "purpose": "An agent task wants to use working_memory_set, which cannot be undone.",
+        "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+        "requester": "LocalAIAssistant",
+        "resource": "working_memory_set",
+        "task_id": "5f0c2b9e-3a1d-4e7f-8c6b-2d9a0e4f1b73"
+      }
+    ]
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "approvals.list_result"
+}

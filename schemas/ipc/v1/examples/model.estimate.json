@@ -1,0 +1,17 @@
+{
+  "payload": {
+    "model_id": "gguf-3f2a9c1d7e5b4a60",
+    "params": {
+      "context_length": 8192,
+      "max_tokens": 1024,
+      "temperature": 0.7,
+      "top_k": 40,
+      "top_p": 0.95
+    }
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timeout_ms": null,
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "model.estimate"
+}

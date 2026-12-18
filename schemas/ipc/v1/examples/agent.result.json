@@ -1,0 +1,31 @@
+{
+  "payload": {
+    "task": {
+      "allowed_tools": [
+        "current_time",
+        "memory_remember",
+        "memory_search"
+      ],
+      "answer": "기억했어요. 지금은 오후 6시 30분이에요.",
+      "created_at": "2026-12-18T09:30:15.123456Z",
+      "error": null,
+      "error_code": null,
+      "finished_at": "2026-12-18T09:30:15.123456Z",
+      "goal": "내가 좋아하는 커피를 기억해 두고, 지금 시간을 알려줘",
+      "id": "66666666-7777-4888-8999-aaaaaaaaaaaa",
+      "max_steps": 12,
+      "requested_by": "LocalAIAssistant",
+      "resume_count": 0,
+      "session_id": "11111111-2222-4333-8444-555555555555",
+      "status": "succeeded",
+      "step_count": 3,
+      "tainted": false,
+      "tool_calls": 2,
+      "updated_at": "2026-12-18T09:30:15.123456Z"
+    }
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "agent.result"
+}

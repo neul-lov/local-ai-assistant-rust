@@ -1,0 +1,16 @@
+{
+  "payload": {
+    "directory": "/Users/me/Library/Application Support/LocalAIAssistant/data/exports/memory-export-20261218-093015-123456",
+    "events": 1204,
+    "files": [
+      "memories.jsonl",
+      "memories.md",
+      "archive.jsonl"
+    ],
+    "memories": 37
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "memory.exported"
+}

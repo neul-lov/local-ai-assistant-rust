@@ -1,0 +1,108 @@
+{
+  "payload": {
+    "approvals": [
+      {
+        "capability": "file.read",
+        "confirm": false,
+        "created_at": "2026-12-18T09:30:15.123456Z",
+        "expires_at": "2026-12-18T09:32:15.123456Z",
+        "goal": null,
+        "id": "33333333-4444-4555-8666-777777777777",
+        "preview": null,
+        "purpose": "Read a local model from a folder outside the assistant's models folder",
+        "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+        "requester": "LocalAIAssistant",
+        "resource": "/Volumes/Models/qwen",
+        "task_id": null
+      }
+    ],
+    "generated_at": "2026-12-18T09:30:15.123456Z",
+    "health": "ok",
+    "model": {
+      "active_generations": 0,
+      "crash_count": 0,
+      "estimate": {
+        "budget_bytes": 15000000000,
+        "fits": true,
+        "inference_bytes": 707788800,
+        "kv_cache_bytes": 3221225472,
+        "overhead_bytes": 965530624,
+        "parallel_generations": 1,
+        "total_bytes": 13304544896,
+        "weights_bytes": 8410000000
+      },
+      "last_error": null,
+      "loaded_at": "2026-12-18T09:30:15.123456Z",
+      "measured_bytes": 9123456789,
+      "model": {
+        "architecture": {
+          "architecture": "gemma4",
+          "hidden_size": 3840,
+          "key_dim": 256,
+          "kv_heads": 8,
+          "kv_layers": 48,
+          "layers": 48,
+          "native_context_length": 131072,
+          "value_dim": 256,
+          "vocab_size": 262144
+        },
+        "available": true,
+        "display_name": "Gemma 4 12B IT (Q5_K_M)",
+        "engine": "llama_cpp",
+        "family": "gemma-4-12b",
+        "format": "gguf",
+        "id": "gguf-3f2a9c1d7e5b4a60",
+        "note": null,
+        "path": "/Users/me/Library/Application Support/LocalAIAssistant/models/gemma-4-12b-it-Q5_K_M.gguf",
+        "quantization": "Q5_K_M",
+        "size_bytes": 8410000000,
+        "source": "managed"
+      },
+      "params": {
+        "context_length": 8192,
+        "max_tokens": 1024,
+        "temperature": 0.7,
+        "top_k": 40,
+        "top_p": 0.95
+      },
+      "peak_measured_bytes": 9876543210,
+      "queued_generations": 0,
+      "state": "ready",
+      "worker_pid": 4242
+    },
+    "resources": {
+      "budget_bytes": 15000000000,
+      "hard_cap_bytes": 15000000000,
+      "leases": [
+        {
+          "id": "55555555-6666-4777-8888-999999999999",
+          "kind": "model_weights",
+          "memory_bytes": 8410000000,
+          "owner": "model:gguf-3f2a9c1d7e5b4a60"
+        }
+      ],
+      "measured_model_bytes": 9123456789,
+      "reserved_bytes": 13304544896,
+      "system_available_bytes": 9581330432,
+      "system_total_bytes": 25769803776
+    },
+    "suspended": false,
+    "tasks": [
+      {
+        "cancellable": true,
+        "client_name": "LocalAIAssistant",
+        "detail": null,
+        "id": "22222222-3333-4444-8555-666666666666",
+        "kind": "generation",
+        "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+        "started_at": "2026-12-18T09:30:15.123456Z",
+        "state": "running",
+        "title": "Reply: Hello"
+      }
+    ]
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "dashboard.snapshot_result"
+}

@@ -1,0 +1,12 @@
+{
+  "payload": {
+    "cancelled_generations": 1,
+    "event": "sleep",
+    "model_state": "ready",
+    "suspended": true
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "system.power_ack"
+}

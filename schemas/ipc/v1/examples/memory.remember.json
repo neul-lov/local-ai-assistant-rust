@@ -1,0 +1,26 @@
+{
+  "payload": {
+    "proposal": {
+      "confidence": 1.0,
+      "content": "사용자는 플랫화이트를 좋아한다.",
+      "importance": 0.6,
+      "kind": "semantic",
+      "links": [],
+      "object": "플랫화이트",
+      "predicate": "favorite_coffee",
+      "session_id": null,
+      "sources": [],
+      "subject": "user",
+      "tags": [
+        "coffee"
+      ],
+      "task_id": null,
+      "valid_until": null
+    }
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timeout_ms": null,
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "memory.remember"
+}

@@ -1,0 +1,17 @@
+{
+  "payload": {
+    "overrides": {
+      "max_tokens": 256,
+      "temperature": 0.2,
+      "top_k": null,
+      "top_p": null
+    },
+    "session_id": "11111111-2222-4333-8444-555555555555",
+    "text": "Hello"
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timeout_ms": 600000,
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "chat.send"
+}

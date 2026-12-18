@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.mypy_cache/
+.pytest_cache/
+.DS_Store
+apps/macos/.build/
+apps/macos/.swiftpm/
+*.xcodeproj/
+/core/target/

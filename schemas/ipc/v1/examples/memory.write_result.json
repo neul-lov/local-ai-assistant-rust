@@ -1,0 +1,52 @@
+{
+  "payload": {
+    "result": {
+      "memory": {
+        "access_count": 3,
+        "confidence": 1.0,
+        "content": "사용자는 플랫화이트를 좋아한다.",
+        "created_at": "2026-12-18T09:30:15.123456Z",
+        "created_by": "LocalAIAssistant",
+        "importance": 0.6,
+        "kind": "semantic",
+        "last_accessed_at": "2026-12-18T09:30:15.123456Z",
+        "object": "플랫화이트",
+        "predicate": "favorite_coffee",
+        "sensitivity": "normal",
+        "session_id": null,
+        "sources": [
+          {
+            "added_at": "2026-12-18T09:30:15.123456Z",
+            "added_by": "LocalAIAssistant",
+            "archive_event_id": 42,
+            "excerpt": "나는 플랫화이트를 제일 좋아해",
+            "memory_uid": null,
+            "trust": "user"
+          }
+        ],
+        "status": "active",
+        "subject": "user",
+        "superseded_by": null,
+        "tags": [
+          "coffee",
+          "preference"
+        ],
+        "task_id": null,
+        "uid": "77777777-8888-4999-8aaa-bbbbbbbbbbbb",
+        "updated_at": "2026-12-18T09:30:15.123456Z",
+        "valid_until": null,
+        "verification": "user_stated",
+        "version": 2
+      },
+      "outcome": "updated",
+      "reason": "corrected by the user",
+      "related": [
+        "88888888-9999-4aaa-8bbb-cccccccccccc"
+      ]
+    }
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "memory.write_result"
+}

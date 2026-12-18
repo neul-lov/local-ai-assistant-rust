@@ -1,0 +1,26 @@
+{
+  "payload": {
+    "disconnect_grace_seconds": 15,
+    "last_seq": 17,
+    "notifications": [
+      {
+        "approval_id": "cccccccc-dddd-4eee-8fff-000000000000",
+        "body": "An agent task wants to submit a form in the browser.\nclick 'Send' (submits the form to https://example.com)\nNeeds your explicit confirmation in the app.",
+        "confirm": true,
+        "created_at": "2026-12-18T09:30:15.123456Z",
+        "expires_at": "2026-12-18T09:40:15.123456Z",
+        "id": "dddddddd-eeee-4fff-8000-111111111111",
+        "kind": "approval_required",
+        "level": "warning",
+        "seq": 17,
+        "show_system_notification": true,
+        "task_id": "66666666-7777-4888-8999-aaaaaaaaaaaa",
+        "title": "Confirmation needed"
+      }
+    ]
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "ui.subscribed"
+}

@@ -1,0 +1,19 @@
+{
+  "payload": {
+    "components": [
+      {
+        "detail": "schema v2",
+        "healthy": true,
+        "name": "database",
+        "state": "running"
+      }
+    ],
+    "server_version": "0.1.0",
+    "status": "ok",
+    "uptime_seconds": 12.5
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "system.health_report"
+}

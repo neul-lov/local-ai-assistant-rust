@@ -1,0 +1,19 @@
+{
+  "payload": {
+    "grants": [
+      {
+        "capability": "file.read",
+        "expires_at": null,
+        "granted_at": "2026-12-18T09:30:15.123456Z",
+        "id": "44444444-5555-4666-8777-888888888888",
+        "requester": "LocalAIAssistant",
+        "resource": "/Volumes/Models/qwen",
+        "scope": "persistent"
+      }
+    ]
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "permissions.list_result"
+}

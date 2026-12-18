@@ -1,0 +1,50 @@
+{
+  "payload": {
+    "report": {
+      "error": null,
+      "fallback_summary": false,
+      "generation_closed": 1,
+      "generation_opened": 2,
+      "memories_conflicting": 0,
+      "memories_created": 4,
+      "memories_merged": 1,
+      "memories_rejected": 2,
+      "resumed": false,
+      "retired_messages": 180,
+      "run_id": "99999999-aaaa-4bbb-8ccc-dddddddddddd",
+      "session_id": "11111111-2222-4333-8444-555555555555",
+      "stage": "completed",
+      "tokens_after": 14820,
+      "tokens_before": 72410
+    },
+    "status": {
+      "breakdown": {
+        "handoff": 0,
+        "history": 71090,
+        "input": 18,
+        "memories": 96,
+        "reserve": 1024,
+        "summary": 0,
+        "system": 182,
+        "tools": 0
+      },
+      "generation": 2,
+      "growth_per_turn": 640,
+      "level": "ok",
+      "limit_tokens": 100000,
+      "live_messages": 34,
+      "model_id": "gguf-3f2a9c1d7e5b4a60",
+      "open_run": null,
+      "prepare_tokens": 72000,
+      "prompt_tokens": 13796,
+      "reserve_tokens": 1024,
+      "session_id": "11111111-2222-4333-8444-555555555555",
+      "urgent_tokens": 87000,
+      "used_tokens": 14820
+    }
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "context.consolidated"
+}

@@ -1,0 +1,19 @@
+{
+  "payload": {
+    "report": {
+      "removed": {
+        "agent_tasks": 0,
+        "archive_events": 52,
+        "chat_messages": 50,
+        "memories": 1,
+        "sessions": 1
+      },
+      "request_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "target": "session"
+    }
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "memory.erased"
+}
