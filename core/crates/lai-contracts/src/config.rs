@@ -1,0 +1,554 @@
+//! Typed configuration sections.
+//!
+//! The loading mechanism (defaults < TOML file < environment < explicit overrides) lives in the
+//! infrastructure crate; these are the validated shapes. Like Python's `ConfigModel` they reject
+//! unknown keys; field constraints are checked by `validate`, which reports every problem the way
+//! Pydantic did (`loc`, `msg`, `type`).
+
+use serde::{Deserialize, Serialize};
+
+use crate::ipc::MAX_TIMEOUT_MS;
+
+pub const APP_DIR_NAME: &str = "LocalAIAssistant";
+/// Usable bytes of `sockaddr_un.sun_path` on Darwin (104 including the NUL).
+pub const MAX_UNIX_SOCKET_PATH_BYTES: usize = 103;
+pub const GIB: i64 = 1024 * 1024 * 1024;
+/// Strict cap for all model memory: 15 GB (decimal, 15 × 10^9 bytes).
+pub const MODEL_MEMORY_HARD_CAP_BYTES: i64 = 15_000_000_000;
+
+/// One validation problem (Pydantic error: dotted location, message, error type).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigIssue {
+    pub loc: String,
+    pub msg: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+/// Collects [`ConfigIssue`]s for one section.
+#[derive(Debug, Default)]
+pub struct Issues {
+    prefix: String,
+    pub items: Vec<ConfigIssue>,
+}
+
+impl Issues {
+    pub fn new(prefix: &str) -> Self {
+        Self {
+            prefix: prefix.to_string(),
+            items: Vec::new(),
+        }
+    }
+
+    fn loc(&self, field: &str) -> String {
+        match (self.prefix.is_empty(), field.is_empty()) {
+            (true, _) => field.to_string(),
+            (false, true) => self.prefix.clone(),
+            (false, false) => format!("{}.{field}", self.prefix),
+        }
+    }
+
+    pub fn push(&mut self, field: &str, msg: impl Into<String>, kind: &str) {
+        let loc = self.loc(field);
+        self.items.push(ConfigIssue {
+            loc,
+            msg: msg.into(),
+            kind: kind.to_string(),
+        });
+    }
+
+    fn int(&mut self, field: &str, value: i64, ge: Option<i64>, le: Option<i64>) {
+        if let Some(ge) = ge {
+            if value < ge {
+                return self.push(
+                    field,
+                    format!("Input should be greater than or equal to {ge}"),
+                    "greater_than_equal",
+                );
+            }
+        }
+        if let Some(le) = le {
+            if value > le {
+                self.push(
+                    field,
+                    format!("Input should be less than or equal to {le}"),
+                    "less_than_equal",
+                );
+            }
+        }
+    }
+
+    fn float(&mut self, field: &str, value: f64, ge: f64, le: f64) {
+        if !(value <= le) {
+            return self.push(
+                field,
+                format!("Input should be less than or equal to {le}"),
+                "less_than_equal",
+            );
+        }
+        if !(value >= ge) {
+            self.push(
+                field,
+                format!("Input should be greater than or equal to {ge}"),
+                "greater_than_equal",
+            );
+        }
+    }
+
+    fn pattern(&mut self, field: &str, pattern: &str, matches: bool) {
+        if !matches {
+            self.push(
+                field,
+                format!("String should match pattern '{pattern}'"),
+                "string_pattern_mismatch",
+            );
+        }
+    }
+}
+
+fn safe_name(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+// --------------------------------------------------------------------------- ipc
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IPCConfig {
+    /// `^[A-Za-z0-9_.-]+\.sock$`
+    pub socket_name: String,
+    /// `^[A-Za-z0-9_.-]+$`
+    pub token_name: String,
+    pub max_frame_bytes: i64,
+    pub default_timeout_ms: i64,
+    pub max_timeout_ms: i64,
+    pub handshake_timeout_ms: i64,
+    pub drain_timeout_ms: i64,
+    pub max_connections: i64,
+    pub max_inflight_per_connection: i64,
+}
+
+impl Default for IPCConfig {
+    fn default() -> Self {
+        Self {
+            socket_name: "core.sock".into(),
+            token_name: "core.token".into(),
+            max_frame_bytes: 1024 * 1024,
+            default_timeout_ms: 30_000,
+            max_timeout_ms: 600_000,
+            handshake_timeout_ms: 5_000,
+            drain_timeout_ms: 5_000,
+            max_connections: 8,
+            max_inflight_per_connection: 32,
+        }
+    }
+}
+
+impl IPCConfig {
+    pub fn validate(&self, issues: &mut Issues) {
+        let socket_ok = self
+            .socket_name
+            .strip_suffix(".sock")
+            .is_some_and(safe_name);
+        issues.pattern("socket_name", r"^[A-Za-z0-9_.-]+\.sock$", socket_ok);
+        issues.pattern(
+            "token_name",
+            r"^[A-Za-z0-9_.-]+$",
+            safe_name(&self.token_name),
+        );
+        issues.int(
+            "max_frame_bytes",
+            self.max_frame_bytes,
+            Some(4096),
+            Some(16 * 1024 * 1024),
+        );
+        issues.int(
+            "default_timeout_ms",
+            self.default_timeout_ms,
+            Some(1),
+            Some(MAX_TIMEOUT_MS),
+        );
+        issues.int(
+            "max_timeout_ms",
+            self.max_timeout_ms,
+            Some(1),
+            Some(MAX_TIMEOUT_MS),
+        );
+        issues.int(
+            "handshake_timeout_ms",
+            self.handshake_timeout_ms,
+            Some(50),
+            Some(60_000),
+        );
+        issues.int(
+            "drain_timeout_ms",
+            self.drain_timeout_ms,
+            Some(0),
+            Some(120_000),
+        );
+        issues.int("max_connections", self.max_connections, Some(1), Some(256));
+        issues.int(
+            "max_inflight_per_connection",
+            self.max_inflight_per_connection,
+            Some(1),
+            Some(1024),
+        );
+        if issues.items.is_empty() && self.default_timeout_ms > self.max_timeout_ms {
+            issues.push(
+                "",
+                "Value error, default_timeout_ms must be <= max_timeout_ms",
+                "value_error",
+            );
+        }
+    }
+}
+
+// --------------------------------------------------------------------------- database
+
+crate::str_enum! {
+    pub enum SynchronousMode {
+        Normal = "NORMAL",
+        Full = "FULL",
+    }
+}
+
+crate::str_enum! {
+    pub enum IntegrityCheckMode {
+        Quick = "quick",
+        Full = "full",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DatabaseConfig {
+    /// `^[A-Za-z0-9_.-]+$`
+    pub filename: String,
+    pub busy_timeout_ms: i64,
+    /// FULL: the DB is the single source of truth (audit log, settings, memory) and write volume is
+    /// low, so we pay an fsync per commit to keep committed transactions durable across power loss.
+    /// NORMAL is allowed for throughput.
+    pub synchronous: SynchronousMode,
+    pub startup_integrity_check: IntegrityCheckMode,
+    pub backup_keep: i64,
+    pub backup_on_shutdown: bool,
+    pub backup_before_migration: bool,
+}
+
+impl Default for DatabaseConfig {
+    fn default() -> Self {
+        Self {
+            filename: "lai.sqlite3".into(),
+            busy_timeout_ms: 5_000,
+            synchronous: SynchronousMode::Full,
+            startup_integrity_check: IntegrityCheckMode::Quick,
+            backup_keep: 5,
+            backup_on_shutdown: true,
+            backup_before_migration: true,
+        }
+    }
+}
+
+impl DatabaseConfig {
+    pub fn validate(&self, issues: &mut Issues) {
+        issues.pattern("filename", r"^[A-Za-z0-9_.-]+$", safe_name(&self.filename));
+        issues.int(
+            "busy_timeout_ms",
+            self.busy_timeout_ms,
+            Some(0),
+            Some(60_000),
+        );
+        issues.int("backup_keep", self.backup_keep, Some(1), Some(100));
+    }
+}
+
+// --------------------------------------------------------------------------- logging
+
+crate::str_enum! {
+    pub enum LogLevel {
+        Debug = "DEBUG",
+        Info = "INFO",
+        Warning = "WARNING",
+        Error = "ERROR",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LoggingConfig {
+    pub level: LogLevel,
+    pub stderr: bool,
+    pub file: bool,
+    pub file_max_bytes: i64,
+    pub file_backup_count: i64,
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            level: LogLevel::Info,
+            stderr: true,
+            file: true,
+            file_max_bytes: 5 * 1024 * 1024,
+            file_backup_count: 5,
+        }
+    }
+}
+
+impl LoggingConfig {
+    pub fn validate(&self, issues: &mut Issues) {
+        issues.int("file_max_bytes", self.file_max_bytes, Some(64 * 1024), None);
+        issues.int(
+            "file_backup_count",
+            self.file_backup_count,
+            Some(0),
+            Some(50),
+        );
+    }
+}
+
+// --------------------------------------------------------------------------- resources
+
+/// Model-memory budget enforced by the Resource Governor (may be lowered, never above 15 GB).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ResourceBudgetConfig {
+    pub model_memory_budget_bytes: i64,
+}
+
+impl Default for ResourceBudgetConfig {
+    fn default() -> Self {
+        Self {
+            model_memory_budget_bytes: MODEL_MEMORY_HARD_CAP_BYTES,
+        }
+    }
+}
+
+impl ResourceBudgetConfig {
+    pub fn validate(&self, issues: &mut Issues) {
+        issues.int(
+            "model_memory_budget_bytes",
+            self.model_memory_budget_bytes,
+            Some(256 * 1024 * 1024),
+            Some(MODEL_MEMORY_HARD_CAP_BYTES),
+        );
+    }
+}
+
+// --------------------------------------------------------------------------- models
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelsConfig {
+    /// Extra directories scanned for GGUF files and MLX model directories (besides <base>/models).
+    pub search_paths: Vec<String>,
+    /// Fixed engine runtime overhead added to every estimate (allocator, Metal library, Python).
+    pub engine_overhead_bytes: i64,
+    /// Additional overhead as a fraction of the weights (graph buffers, fragmentation).
+    pub overhead_fraction: f64,
+    /// Prompt-processing batch used to size logits/activation buffers.
+    pub batch_tokens: i64,
+    /// Generations executed at once by the engine (engines are serial; queued ones use no memory).
+    pub parallel_generations: i64,
+    pub max_queued_generations: i64,
+    pub memory_sample_interval_ms: i64,
+    pub load_timeout_seconds: f64,
+    pub shutdown_timeout_seconds: f64,
+    pub auto_restart_on_crash: bool,
+    pub max_crash_restarts: i64,
+}
+
+impl Default for ModelsConfig {
+    fn default() -> Self {
+        Self {
+            search_paths: Vec::new(),
+            engine_overhead_bytes: 600 * 1024 * 1024,
+            overhead_fraction: 0.04,
+            batch_tokens: 512,
+            parallel_generations: 1,
+            max_queued_generations: 8,
+            memory_sample_interval_ms: 500,
+            load_timeout_seconds: 600.0,
+            shutdown_timeout_seconds: 10.0,
+            auto_restart_on_crash: true,
+            max_crash_restarts: 2,
+        }
+    }
+}
+
+impl ModelsConfig {
+    pub fn validate(&self, issues: &mut Issues) {
+        if self.search_paths.len() > 32 {
+            issues.push(
+                "search_paths",
+                format!(
+                    "List should have at most 32 items after validation, not {}",
+                    self.search_paths.len()
+                ),
+                "too_long",
+            );
+        }
+        issues.int(
+            "engine_overhead_bytes",
+            self.engine_overhead_bytes,
+            Some(0),
+            Some(4 * GIB),
+        );
+        issues.float("overhead_fraction", self.overhead_fraction, 0.0, 0.5);
+        issues.int("batch_tokens", self.batch_tokens, Some(32), Some(8192));
+        issues.int(
+            "parallel_generations",
+            self.parallel_generations,
+            Some(1),
+            Some(1),
+        );
+        issues.int(
+            "max_queued_generations",
+            self.max_queued_generations,
+            Some(0),
+            Some(64),
+        );
+        issues.int(
+            "memory_sample_interval_ms",
+            self.memory_sample_interval_ms,
+            Some(50),
+            Some(10_000),
+        );
+        issues.float(
+            "load_timeout_seconds",
+            self.load_timeout_seconds,
+            1.0,
+            3600.0,
+        );
+        issues.float(
+            "shutdown_timeout_seconds",
+            self.shutdown_timeout_seconds,
+            0.5,
+            120.0,
+        );
+        issues.int(
+            "max_crash_restarts",
+            self.max_crash_restarts,
+            Some(0),
+            Some(10),
+        );
+    }
+}
+
+// --------------------------------------------------------------------------- memory
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MemoryConfig {
+    pub context_token_budget: i64,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            context_token_budget: 100_000,
+        }
+    }
+}
+
+impl MemoryConfig {
+    pub fn validate(&self, issues: &mut Issues) {
+        issues.int(
+            "context_token_budget",
+            self.context_token_budget,
+            Some(1_000),
+            Some(1_000_000),
+        );
+    }
+}
+
+// --------------------------------------------------------------------------- browser
+
+/// Local-only browser settings (config file / environment; never changeable over IPC).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BrowserConfig {
+    /// Turn the browser off entirely (the `browser.enabled` setting cannot turn it back on).
+    pub enabled: bool,
+    /// Chromium or headless-shell executable. Empty: a cached headless shell, then Chromium.app or
+    /// Google Chrome.app. Nothing is ever downloaded.
+    pub chromium_path: Option<String>,
+    /// Largest file `browser_upload` may send, from `<base>/data/uploads` only.
+    pub max_upload_bytes: i64,
+}
+
+impl Default for BrowserConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            chromium_path: None,
+            max_upload_bytes: 50 * 1024 * 1024,
+        }
+    }
+}
+
+impl BrowserConfig {
+    pub fn validate(&self, issues: &mut Issues) {
+        if let Some(path) = &self.chromium_path {
+            let n = path.chars().count();
+            if n > 4096 {
+                issues.push(
+                    "chromium_path",
+                    "String should have at most 4096 characters",
+                    "string_too_long",
+                );
+            }
+        }
+        issues.int(
+            "max_upload_bytes",
+            self.max_upload_bytes,
+            Some(1),
+            Some(1024 * 1024 * 1024),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_valid() {
+        let mut issues = Issues::new("ipc");
+        IPCConfig::default().validate(&mut issues);
+        DatabaseConfig::default().validate(&mut issues);
+        LoggingConfig::default().validate(&mut issues);
+        ResourceBudgetConfig::default().validate(&mut issues);
+        ModelsConfig::default().validate(&mut issues);
+        MemoryConfig::default().validate(&mut issues);
+        BrowserConfig::default().validate(&mut issues);
+        assert!(issues.items.is_empty(), "{:?}", issues.items);
+    }
+
+    #[test]
+    fn ipc_rules() {
+        let cfg: IPCConfig =
+            serde_json::from_str(r#"{"default_timeout_ms": 700000, "socket_name": "x"}"#).unwrap();
+        let mut issues = Issues::new("ipc");
+        cfg.validate(&mut issues);
+        let locs: Vec<&str> = issues.items.iter().map(|i| i.loc.as_str()).collect();
+        assert_eq!(locs, ["ipc.socket_name", "ipc.default_timeout_ms"]);
+
+        let cfg = IPCConfig {
+            default_timeout_ms: 20,
+            max_timeout_ms: 10,
+            ..IPCConfig::default()
+        };
+        let mut issues = Issues::new("ipc");
+        cfg.validate(&mut issues);
+        assert_eq!(
+            issues.items[0].msg,
+            "Value error, default_timeout_ms must be <= max_timeout_ms"
+        );
+        assert_eq!(issues.items[0].loc, "ipc");
+        assert!(serde_json::from_str::<IPCConfig>(r#"{"bogus": 1}"#).is_err());
+    }
+}

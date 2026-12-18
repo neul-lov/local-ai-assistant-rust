@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/lai-contracts",
+    "crates/lai-platform",
+    "crates/lai-infrastructure",
+    "crates/lai-application",
+    "crates/lai-core",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.80"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+lai-contracts = { path = "crates/lai-contracts" }
+lai-platform = { path = "crates/lai-platform" }
+lai-infrastructure = { path = "crates/lai-infrastructure" }
+lai-application = { path = "crates/lai-application" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+thiserror = "2"
+async-trait = "0.1"
+regex = "1"
+unicode-normalization = "0.1"
+caseless = "0.2"
+unicode-general-category = "1"
+idna = "1"
+tokio = { version = "1", features = ["full"] }
+rusqlite = { version = "0.44", features = ["bundled", "backup", "blob"] }
+jsonschema = { version = "0.66", default-features = false }
+sha2 = "0.10"
+hex = "0.4"
+rand = "0.8"
+base64 = "0.22"
+libc = "0.2"
+toml = "0.8"
+log = "0.4"
+tempfile = "3"
+futures = "0.3"
+indexmap = { version = "2", features = ["serde"] }

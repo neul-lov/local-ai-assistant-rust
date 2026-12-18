@@ -1,0 +1,10 @@
+[package]
+name = "lai-platform"
+description = "Platform layer (macOS facilities)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lai-contracts.workspace = true

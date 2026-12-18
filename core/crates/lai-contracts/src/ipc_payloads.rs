@@ -1,0 +1,638 @@
+//! Payloads of the Phase 2+ IPC messages (model runtime, chat, settings, tasks, approvals, power,
+//! agent, long-term memory, context lifecycle, browser, UI push).
+//!
+//! Kept apart from [`crate::ipc`] so the envelope module stays readable; every payload is a closed
+//! schema. Field constraints are enforced by the JSON Schema the codec validates inbound frames
+//! against; they are noted in the docs here.
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::base::{JsonMap, JsonValue, Timestamp};
+use crate::chat::{ChatRecord, ChatSessionInfo, MemoryStats};
+use crate::components::agent_core::{
+    AgentPhase, AgentStepDetail, AgentTaskDetail, AgentTaskRecord, AgentTaskStatus, StepStatus,
+    ToolInfo,
+};
+use crate::components::browser::BrowserStatus;
+use crate::components::context::{ConsolidationReport, ContextStatus};
+use crate::components::memory::{
+    ErasureReport, MemoryDetail, MemoryHit, MemoryProposal, MemoryQuery, MemoryWriteResult,
+};
+use crate::components::model_runtime::{
+    FinishReason, InferenceParams, MemoryEstimate, ModelDescriptor, ModelStatus, SamplingOverrides,
+};
+use crate::components::native_ui::UIPushNotification;
+use crate::components::permissions::{GrantScope, PendingApproval, PermissionGrant};
+use crate::components::resources::ResourceSnapshot;
+use crate::lifecycle::OverallHealth;
+use crate::tasks::TaskInfo;
+
+/// `ModelId = str` in Python.
+pub type ModelId = String;
+
+fn d_true() -> bool {
+    true
+}
+
+// --------------------------------------------------------------------------- model
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelListPayload {
+    #[serde(default = "d_true")]
+    pub refresh: bool,
+}
+
+impl Default for ModelListPayload {
+    fn default() -> Self {
+        Self { refresh: true }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelListResultPayload {
+    pub models: Vec<ModelDescriptor>,
+    pub status: ModelStatus,
+    pub budget_bytes: i64,
+    pub hard_cap_bytes: i64,
+    pub models_dir: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelRefPayload {
+    /// `MODEL_ID_PATTERN`.
+    pub model_id: String,
+    /// Omitted: use the saved inference settings.
+    #[serde(default)]
+    pub params: Option<InferenceParams>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelEstimateResultPayload {
+    pub model_id: String,
+    pub params: InferenceParams,
+    pub estimate: MemoryEstimate,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelStatusPayload {
+    pub status: ModelStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelRegisterCustomPayload {
+    /// 1..=4096 characters.
+    pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelRegisteredPayload {
+    pub model: ModelDescriptor,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelUnregisterCustomPayload {
+    /// `MODEL_ID_PATTERN`.
+    pub model_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemovedPayload {
+    pub removed: bool,
+}
+
+// --------------------------------------------------------------------------- chat
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatSendPayload {
+    /// Omitted: continue the most recent session (or start one).
+    #[serde(default)]
+    pub session_id: Option<Uuid>,
+    /// 1..=100 000 characters.
+    pub text: String,
+    #[serde(default)]
+    pub overrides: Option<SamplingOverrides>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatDeltaPayload {
+    pub session_id: Uuid,
+    pub index: i64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatReplyPayload {
+    pub session_id: Uuid,
+    pub message_id: Option<i64>,
+    pub text: String,
+    pub finish_reason: FinishReason,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub model_id: String,
+    pub duration_ms: f64,
+}
+
+fn d_history_limit() -> i64 {
+    100
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatHistoryPayload {
+    #[serde(default)]
+    pub session_id: Option<Uuid>,
+    /// 1..=1000.
+    #[serde(default = "d_history_limit")]
+    pub limit: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatHistoryResultPayload {
+    pub session: Option<ChatSessionInfo>,
+    pub messages: Vec<ChatRecord>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatNewSessionPayload {
+    /// At most 200 characters.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatSessionPayload {
+    pub session: ChatSessionInfo,
+}
+
+fn d_sessions_limit() -> i64 {
+    50
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatSessionsPayload {
+    /// 1..=500.
+    #[serde(default = "d_sessions_limit")]
+    pub limit: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatSessionsResultPayload {
+    pub sessions: Vec<ChatSessionInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatRenameSessionPayload {
+    pub session_id: Uuid,
+    /// `None` clears the title; otherwise 1..=200 characters.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+// --------------------------------------------------------------------------- settings
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsGetPayload {
+    /// At most 200 keys.
+    #[serde(default)]
+    pub keys: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingDescription {
+    pub key: String,
+    pub description: String,
+    pub default: JsonValue,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsValuesPayload {
+    pub values: JsonMap,
+    pub definitions: Vec<SettingDescription>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsUpdatePayload {
+    /// 1..=100 entries.
+    pub values: JsonMap,
+}
+
+// --------------------------------------------------------------------------- tasks / approvals / permissions
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TasksListResultPayload {
+    pub tasks: Vec<TaskInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskCancelPayload {
+    pub task_id: Uuid,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskCancelResultPayload {
+    pub task_id: Uuid,
+    pub cancelled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalsListResultPayload {
+    pub approvals: Vec<PendingApproval>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalDecidePayload {
+    pub approval_id: Uuid,
+    pub allow: bool,
+    #[serde(default)]
+    pub scope: GrantScope,
+    /// Required (true) to allow an approval whose `confirm` flag is set (irreversible action).
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalDecidedPayload {
+    pub approval_id: Uuid,
+    pub allow: bool,
+    pub scope: GrantScope,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PermissionsListResultPayload {
+    pub grants: Vec<PermissionGrant>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PermissionRevokePayload {
+    pub grant_id: Uuid,
+}
+
+// --------------------------------------------------------------------------- resources / dashboard / memory / power
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourcesSnapshotPayload {
+    pub snapshot: ResourceSnapshot,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DashboardSnapshotPayload {
+    pub model: ModelStatus,
+    pub resources: ResourceSnapshot,
+    pub tasks: Vec<TaskInfo>,
+    pub approvals: Vec<PendingApproval>,
+    pub health: OverallHealth,
+    pub suspended: bool,
+    pub generated_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryStatsPayload {
+    pub stats: MemoryStats,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryClearedPayload {
+    pub sessions_deleted: i64,
+    pub messages_deleted: i64,
+}
+
+crate::str_enum! {
+    /// `Literal["sleep", "wake"]`.
+    pub enum PowerEvent {
+        Sleep = "sleep",
+        Wake = "wake",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PowerPayload {
+    pub event: PowerEvent,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PowerAckPayload {
+    pub event: PowerEvent,
+    pub suspended: bool,
+    pub cancelled_generations: i64,
+    pub model_state: String,
+}
+
+// --------------------------------------------------------------------------- Phase 3: agent
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRunPayload {
+    /// 1..=4000 characters.
+    pub goal: String,
+    #[serde(default)]
+    pub session_id: Option<Uuid>,
+    /// Explicit allowlist for this task; `None` = every registered tool (all are safe built-ins).
+    /// At most 32 names of 1..=64 characters.
+    #[serde(default)]
+    pub allowed_tools: Option<Vec<String>>,
+    /// 1..=100.
+    #[serde(default)]
+    pub max_steps: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentTaskRefPayload {
+    pub task_id: Uuid,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentListPayload {
+    #[serde(default)]
+    pub statuses: Option<Vec<AgentTaskStatus>>,
+    /// 1..=500.
+    #[serde(default = "d_sessions_limit")]
+    pub limit: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentStepEventPayload {
+    pub task_id: Uuid,
+    pub seq: i64,
+    pub phase: AgentPhase,
+    pub status: StepStatus,
+    #[serde(default)]
+    pub detail: AgentStepDetail,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentResultPayload {
+    pub task: AgentTaskRecord,
+}
+
+/// `agent.run` / `agent.resume` answer at once; the task keeps running in the core. Progress
+/// arrives as `agent.step` and `agent.task` events (to every connected client), and `agent.cancel`
+/// stops it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentStartedPayload {
+    pub task: AgentTaskRecord,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentListResultPayload {
+    pub tasks: Vec<AgentTaskRecord>,
+    pub tools: Vec<ToolInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentDetailPayload {
+    pub detail: AgentTaskDetail,
+}
+
+// --------------------------------------------------------------------------- Phase 3: long-term memory
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryRememberPayload {
+    pub proposal: MemoryProposal,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemorySearchPayload {
+    pub query: MemoryQuery,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryRefPayload {
+    pub uid: Uuid,
+}
+
+fn d_update_reason() -> String {
+    "corrected by the user".to_string()
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryUpdatePayload {
+    pub uid: Uuid,
+    /// 1..=4000 characters.
+    #[serde(default)]
+    pub content: Option<String>,
+    /// At most 2000 characters.
+    #[serde(default)]
+    pub object: Option<String>,
+    /// In [0, 1].
+    #[serde(default)]
+    pub importance: Option<f64>,
+    /// At most 32 tags (`^[^\s,]+$`, 1..=64 characters).
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    /// At most 500 characters.
+    #[serde(default = "d_update_reason")]
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryRetractPayload {
+    pub uid: Uuid,
+    /// 1..=500 characters.
+    pub reason: String,
+}
+
+crate::str_enum! {
+    /// `Literal["memory", "session", "event", "task"]`.
+    pub enum MemoryDeleteTarget {
+        Memory = "memory",
+        Session = "session",
+        Event = "event",
+        Task = "task",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryDeletePayload {
+    pub target: MemoryDeleteTarget,
+    /// 1..=64 characters.
+    pub target_id: String,
+    /// At most 500 characters.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryExportPayload {
+    #[serde(default = "d_true")]
+    pub include_archive: bool,
+    #[serde(default)]
+    pub include_sensitive: bool,
+}
+
+impl Default for MemoryExportPayload {
+    fn default() -> Self {
+        Self {
+            include_archive: true,
+            include_sensitive: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryWriteResultPayload {
+    pub result: MemoryWriteResult,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemorySearchResultPayload {
+    pub hits: Vec<MemoryHit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryDetailPayload {
+    pub detail: MemoryDetail,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryErasedPayload {
+    pub report: ErasureReport,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryExportedPayload {
+    pub directory: String,
+    pub files: Vec<String>,
+    pub memories: i64,
+    pub events: i64,
+}
+
+// --------------------------------------------------------------------------- Phase 3: context lifecycle
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextRefPayload {
+    #[serde(default)]
+    pub session_id: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextStatusResultPayload {
+    pub status: ContextStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextConsolidatedPayload {
+    /// `None` when there was nothing to retire.
+    pub report: Option<ConsolidationReport>,
+    pub status: ContextStatus,
+}
+
+// ---------------------------------------------------------------------------- Phase 4: browser
+
+/// `browser.sessions`: the browser's state. Its memory is outside the model memory budget.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserSessionsResultPayload {
+    pub status: BrowserStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserCloseSessionPayload {
+    pub session_id: Uuid,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserSessionClosedPayload {
+    pub session_id: Uuid,
+    pub closed: bool,
+}
+
+// ---------------------------------------------------------------------------- Phase 4: UI push
+
+/// Subscribe this connection to core notifications. Unacknowledged ones newer than `after_seq`
+/// (and not expired) come back in the reply; new ones arrive as `ui.notification` events.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UISubscribePayload {
+    #[serde(default)]
+    pub after_seq: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UISubscribedPayload {
+    pub last_seq: i64,
+    /// At most 500.
+    pub notifications: Vec<UIPushNotification>,
+    /// Pending approvals are denied when no app is subscribed for this long.
+    pub disconnect_grace_seconds: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UINotificationPayload {
+    pub notification: UIPushNotification,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UIAckPayload {
+    /// 1..=500 sequence numbers, each at least 1.
+    pub seqs: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UIAckedPayload {
+    pub acked: i64,
+}

@@ -1,0 +1,374 @@
+//! Model Runtime: discovers, loads and runs local LLMs (MLX and llama.cpp) under a strict memory cap.
+//!
+//! Exactly one model is resident at a time. Every transition (load / unload / switch) is
+//! serialized; a second transition while one is running is refused with `CONFLICT`. Before anything
+//! is loaded the total memory need (weights + KV cache + engine overhead + per-generation working
+//! memory) is estimated and reserved with the Resource Governor; while loaded, the engine process's
+//! measured physical footprint is sampled and the engine is stopped if it ever exceeds the cap.
+
+use async_trait::async_trait;
+use futures::stream::BoxStream;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::base::Timestamp;
+use crate::errors::{LaiError, LaiResult};
+
+/// Strict upper bound for all model memory (decimal gigabytes: 15 × 10^9 bytes).
+pub const MODEL_MEMORY_HARD_CAP_BYTES: i64 = 15_000_000_000;
+pub const MODEL_ID_PATTERN: &str = r"^[a-z0-9][a-z0-9._:-]{2,95}$";
+
+pub fn is_valid_model_id(id: &str) -> bool {
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(MODEL_ID_PATTERN).expect("valid regex"));
+    RE.is_match(id)
+}
+
+crate::str_enum! {
+    pub enum ModelEngine {
+        Mlx = "mlx",
+        LlamaCpp = "llama_cpp",
+    }
+}
+
+crate::str_enum! {
+    pub enum ModelFormat {
+        /// Hugging Face layout (config.json + *.safetensors), loaded by mlx-lm.
+        Mlx = "mlx",
+        /// Single GGUF file (or first shard), loaded by llama.cpp.
+        Gguf = "gguf",
+    }
+}
+
+impl ModelFormat {
+    pub fn engine(&self) -> ModelEngine {
+        match self {
+            ModelFormat::Mlx => ModelEngine::Mlx,
+            ModelFormat::Gguf => ModelEngine::LlamaCpp,
+        }
+    }
+}
+
+crate::str_enum! {
+    pub enum ModelFamily {
+        Qwen35_9b = "qwen3.5-9b",
+        Gemma4_12b = "gemma-4-12b",
+        Other = "other",
+    }
+}
+
+crate::str_enum! {
+    pub enum ModelSource {
+        /// Inside `<base>/models`.
+        Managed = "managed",
+        /// Found under a configured search path.
+        SearchPath = "search_path",
+        /// Registered by the user (after a file-read permission grant).
+        Custom = "custom",
+        /// A known target model that is not present on disk.
+        Catalog = "catalog",
+    }
+}
+
+/// What the memory estimator needs, read from GGUF metadata or config.json.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelArchitecture {
+    pub architecture: String,
+    pub layers: i64,
+    /// Layers that keep a full-length KV cache (hybrid models have fewer than `layers`).
+    pub kv_layers: i64,
+    pub kv_heads: i64,
+    pub key_dim: i64,
+    pub value_dim: i64,
+    pub hidden_size: i64,
+    pub vocab_size: i64,
+    pub native_context_length: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelDescriptor {
+    pub id: String,
+    pub display_name: String,
+    pub family: ModelFamily,
+    pub engine: ModelEngine,
+    pub format: ModelFormat,
+    pub source: ModelSource,
+    pub available: bool,
+    pub path: Option<String>,
+    pub size_bytes: i64,
+    pub quantization: Option<String>,
+    pub architecture: Option<ModelArchitecture>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+fn d_temperature() -> f64 {
+    0.7
+}
+fn d_top_p() -> f64 {
+    0.95
+}
+fn d_top_k() -> i64 {
+    40
+}
+fn d_context_length() -> i64 {
+    8192
+}
+fn d_max_tokens() -> i64 {
+    1024
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InferenceParams {
+    #[serde(default = "d_temperature")]
+    pub temperature: f64,
+    #[serde(default = "d_top_p")]
+    pub top_p: f64,
+    /// 0 disables top-k filtering.
+    #[serde(default = "d_top_k")]
+    pub top_k: i64,
+    #[serde(default = "d_context_length")]
+    pub context_length: i64,
+    #[serde(default = "d_max_tokens")]
+    pub max_tokens: i64,
+}
+
+impl Default for InferenceParams {
+    fn default() -> Self {
+        Self {
+            temperature: d_temperature(),
+            top_p: d_top_p(),
+            top_k: d_top_k(),
+            context_length: d_context_length(),
+            max_tokens: d_max_tokens(),
+        }
+    }
+}
+
+impl InferenceParams {
+    /// Field ranges plus the cross-field rule (`max_tokens < context_length`).
+    pub fn validate(&self) -> LaiResult<()> {
+        let ok = (0.0..=2.0).contains(&self.temperature)
+            && self.top_p > 0.0
+            && self.top_p <= 1.0
+            && (0..=1000).contains(&self.top_k)
+            && (256..=262_144).contains(&self.context_length)
+            && (1..=32_768).contains(&self.max_tokens);
+        if !ok {
+            return Err(LaiError::validation("inference parameters out of range"));
+        }
+        if self.max_tokens >= self.context_length {
+            return Err(LaiError::validation(
+                "max_tokens must be smaller than context_length",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Per-request overrides of the loaded model's sampling parameters.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SamplingOverrides {
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(default)]
+    pub top_p: Option<f64>,
+    #[serde(default)]
+    pub top_k: Option<i64>,
+    #[serde(default)]
+    pub max_tokens: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryEstimate {
+    pub weights_bytes: i64,
+    pub kv_cache_bytes: i64,
+    pub overhead_bytes: i64,
+    /// Working memory (logits, activations) for one generation × `parallel_generations`.
+    pub inference_bytes: i64,
+    pub parallel_generations: i64,
+    pub total_bytes: i64,
+    pub budget_bytes: i64,
+    pub fits: bool,
+}
+
+crate::str_enum! {
+    pub enum ModelState {
+        Unloaded = "unloaded",
+        Loading = "loading",
+        Ready = "ready",
+        Generating = "generating",
+        Unloading = "unloading",
+        Crashed = "crashed",
+        Failed = "failed",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelStatus {
+    pub state: ModelState,
+    pub model: Option<ModelDescriptor>,
+    pub params: Option<InferenceParams>,
+    pub estimate: Option<MemoryEstimate>,
+    pub measured_bytes: Option<i64>,
+    pub peak_measured_bytes: Option<i64>,
+    pub worker_pid: Option<i64>,
+    pub active_generations: i64,
+    pub queued_generations: i64,
+    pub loaded_at: Option<Timestamp>,
+    pub last_error: Option<String>,
+    pub crash_count: i64,
+}
+
+crate::str_enum! {
+    pub enum MessageRole {
+        System = "system",
+        User = "user",
+        Assistant = "assistant",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatMessage {
+    pub role: MessageRole,
+    pub content: String,
+}
+
+impl ChatMessage {
+    pub fn system(content: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::System,
+            content: content.into(),
+        }
+    }
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::User,
+            content: content.into(),
+        }
+    }
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::Assistant,
+            content: content.into(),
+        }
+    }
+}
+
+crate::str_enum! {
+    pub enum FinishReason {
+        Stop = "stop",
+        Length = "length",
+        Cancelled = "cancelled",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GenerationRequest {
+    pub id: Uuid,
+    pub messages: Vec<ChatMessage>,
+    pub temperature: f64,
+    pub top_p: f64,
+    pub top_k: i64,
+    pub max_tokens: i64,
+    /// JSON Schema (serialized) the output must follow. Enforced by grammar on llama.cpp; on MLX the
+    /// caller must validate the text (`EngineInfo.constrains_json` says which applies).
+    #[serde(default)]
+    pub json_schema: Option<String>,
+}
+
+/// A streamed piece of text, or (`finished`) the final accounting for a generation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GenerationChunk {
+    pub id: Uuid,
+    pub text: String,
+    #[serde(default)]
+    pub finished: bool,
+    #[serde(default)]
+    pub finish_reason: Option<FinishReason>,
+    #[serde(default)]
+    pub prompt_tokens: Option<i64>,
+    #[serde(default)]
+    pub completion_tokens: Option<i64>,
+}
+
+// --------------------------------------------------------------------------- engine ports
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EngineLoadSpec {
+    pub engine: ModelEngine,
+    pub format: ModelFormat,
+    pub path: String,
+    pub context_length: i64,
+    /// Passed to the engine's allocator where supported (MLX); always enforced by measurement.
+    pub memory_limit_bytes: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EngineInfo {
+    pub pid: i64,
+    pub load_seconds: f64,
+    pub context_length: i64,
+    #[serde(default)]
+    pub constrains_json: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EngineExit {
+    pub pid: i64,
+    pub returncode: Option<i64>,
+    /// True when the core asked the engine to stop (unload / kill), false for crashes.
+    pub expected: bool,
+    pub detail: String,
+}
+
+pub type ChunkStream = BoxStream<'static, LaiResult<GenerationChunk>>;
+pub type ExitHandler = Box<dyn Fn(EngineExit) + Send + Sync>;
+
+/// One engine process holding one model. Created per load, discarded after unload or crash.
+#[async_trait]
+pub trait EngineHost: Send + Sync {
+    fn pid(&self) -> Option<i64>;
+    fn alive(&self) -> bool;
+    /// Start the engine process and load the model; `ModelLoadError` / `ModelCrashedError` on failure.
+    async fn load(&self, spec: EngineLoadSpec) -> LaiResult<EngineInfo>;
+    /// Stream chunks; the last one has `finished = true`. Dropping the stream cancels generation.
+    async fn generate(&self, request: GenerationRequest) -> LaiResult<ChunkStream>;
+    async fn cancel(&self, generation_id: Uuid);
+    /// Exact prompt tokens of `messages` with the model's own tokenizer and chat template.
+    async fn count_tokens(&self, messages: Vec<ChatMessage>) -> LaiResult<i64>;
+    /// Exact tokens of each text with the model's own tokenizer (no template).
+    async fn count_texts(&self, texts: Vec<String>) -> LaiResult<Vec<i64>>;
+    /// Graceful unload; escalates to SIGKILL after `timeout` seconds.
+    async fn shutdown(&self, timeout: f64);
+    fn kill(&self, reason: &str);
+    /// Measured physical footprint (incl. GPU allocations on Apple silicon) of the engine process.
+    fn resident_bytes(&self) -> Option<i64>;
+    fn set_exit_handler(&self, handler: ExitHandler);
+}
+
+pub trait EngineHostFactory: Send + Sync {
+    fn create(&self) -> std::sync::Arc<dyn EngineHost>;
+}
+
+#[async_trait]
+pub trait ModelCatalog: Send + Sync {
+    /// All usable models on disk plus known targets that are missing (`available = false`).
+    async fn discover(&self) -> LaiResult<Vec<ModelDescriptor>>;
+    /// Inspect a user-chosen file or directory.
+    async fn describe_path(&self, path: &str) -> LaiResult<ModelDescriptor>;
+    async fn register_custom(&self, descriptor: ModelDescriptor, actor: &str) -> LaiResult<()>;
+    async fn unregister_custom(&self, model_id: &str) -> LaiResult<bool>;
+}
