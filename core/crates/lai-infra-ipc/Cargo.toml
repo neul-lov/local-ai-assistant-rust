@@ -1,0 +1,12 @@
+[package]
+name = "lai-infra-ipc"
+description = "Infrastructure: IPC framing, codec, auth token, Unix socket server and client."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lai-contracts.workspace = true
+lai-platform.workspace = true
+lai-infrastructure.workspace = true

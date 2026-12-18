@@ -1,6 +1,6 @@
 [package]
 name = "lai-infrastructure"
-description = "Infrastructure layer: IPC transport, SQLite storage, engines."
+description = "Infrastructure layer base: config loading, structured logging, request correlation."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

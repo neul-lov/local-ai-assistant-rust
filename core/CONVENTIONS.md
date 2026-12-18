@@ -12,12 +12,16 @@ files verbatim), same config file / env var names, same file layout under the ba
 |-------------------------|-----------------------|-------------------------------------------------|
 | `lai_core.contracts`    | `lai-contracts`       | nothing in the workspace                        |
 | `lai_core.platform`     | `lai-platform`        | contracts                                       |
-| `lai_core.infrastructure` | `lai-infrastructure` | contracts, platform                            |
+| `lai_core.infrastructure` (config, logging, correlation) | `lai-infrastructure` | contracts, platform |
+| `lai_core.infrastructure.ipc` | `lai-infra-ipc` | contracts, platform, lai-infrastructure |
+| `lai_core.infrastructure.db` (+ `models/registry.py`) | `lai-infra-db` | contracts |
+| `lai_core.infrastructure.models` | `lai-infra-models` | contracts |
+| `lai_core.infrastructure.browser` | `lai-infra-browser` | contracts |
 | `lai_core.application`  | `lai-application`     | contracts only                                  |
 | `lai_core.bootstrap`    | `lai-core` (binary)   | everything (composition root)                   |
 
 Python `Protocol`s become `#[async_trait] pub trait X: Send + Sync` in contracts; implementations
-live in infrastructure/application and are wired as `Arc<dyn X>` in `lai-core`.
+live in the infrastructure crates / application and are wired as `Arc<dyn X>` in `lai-core`.
 
 ## Models
 
@@ -62,3 +66,11 @@ output stays outside the repo.
 * `cargo fmt`; no `unsafe` outside `lai-platform` (libc calls).
 * Keep the Python module docstrings as Rust `//!` docs, shortened.
 * Commit messages in English; never commit `target/`.
+
+## Infrastructure split
+
+The Python `infrastructure` package is split into several crates so they compile independently.
+Crates other than `lai-infrastructure` log through the `log` crate facade; `lai-infrastructure`
+installs the JSON-lines backend. Where a Python infrastructure module imported a sibling package
+(for example `models/discovery.py` importing the SQLite model registry), the Rust crate defines a
+small trait and the composition root (`lai-core`) wires the concrete type in.

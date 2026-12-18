@@ -1,0 +1,10 @@
+[package]
+name = "lai-infra-db"
+description = "Infrastructure: SQLite database, migrations, maintenance and stores."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lai-contracts.workspace = true

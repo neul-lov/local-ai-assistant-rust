@@ -414,6 +414,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "lai-infra-browser"
+version = "0.2.0"
+dependencies = [
+ "lai-contracts",
+]
+
+[[package]]
+name = "lai-infra-db"
+version = "0.2.0"
+dependencies = [
+ "lai-contracts",
+]
+
+[[package]]
+name = "lai-infra-ipc"
+version = "0.2.0"
+dependencies = [
+ "lai-contracts",
+ "lai-infrastructure",
+ "lai-platform",
+]
+
+[[package]]
+name = "lai-infra-models"
+version = "0.2.0"
+dependencies = [
+ "lai-contracts",
+]
+
+[[package]]
 name = "lai-infrastructure"
 version = "0.2.0"
 dependencies = [
