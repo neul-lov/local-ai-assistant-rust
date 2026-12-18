@@ -9,6 +9,7 @@ members = [
     "crates/lai-infra-models",
     "crates/lai-infra-browser",
     "crates/lai-application",
+    "crates/lai-agent",
     "crates/lai-core",
 ]
 
@@ -24,6 +25,7 @@ lai-contracts = { path = "crates/lai-contracts" }
 lai-platform = { path = "crates/lai-platform" }
 lai-infrastructure = { path = "crates/lai-infrastructure" }
 lai-application = { path = "crates/lai-application" }
+lai-agent = { path = "crates/lai-agent" }
 lai-infra-ipc = { path = "crates/lai-infra-ipc" }
 lai-infra-db = { path = "crates/lai-infra-db" }
 lai-infra-models = { path = "crates/lai-infra-models" }

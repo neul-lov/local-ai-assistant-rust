@@ -1,0 +1,950 @@
+//! Browser Manager and browser tools (port of the manager / tool parts of
+//! tests/integration/test_phase4_browser.py).
+//!
+//! The Python tests drive a real headless Chromium against a local web server. Here the worker is
+//! `FakeHost`, a scripted stand-in that speaks the worker protocol with the worker's
+//! classification and re-check rules, so what is tested is the application side: the origin
+//! policy checks, approvals (origin / confirm tier), upload-folder rules, password stripping,
+//! session limits, memory limits, crash handling and closing a task's browser.
+
+mod common;
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::FutureExt;
+use uuid::Uuid;
+
+use lai_agent::agent::{AgentService, StartOptions};
+use lai_agent::browser::{BrowserConfig, BrowserManager};
+use lai_agent::browser_tools::build_browser_tools;
+use lai_agent::tools::{build_default_tools, ToolContext, ToolRegistry};
+use lai_application::memory_manager::MemoryManager;
+use lai_application::permissions::PermissionService;
+use lai_application::tasks::TaskRegistry;
+use lai_contracts::components::agent_core::{
+    AgentPhase, AgentTaskStatus, ToolErrorCode, ToolOutcome,
+};
+use lai_contracts::components::browser::{ActionClass, BrowserWorkerHost};
+use lai_contracts::components::memory::{Principal, PrincipalKind};
+use lai_contracts::components::permissions::{GrantScope, PendingApproval};
+use lai_contracts::errors::ErrorKind;
+use lai_contracts::lifecycle::Component;
+use lai_contracts::settings::setting_definitions;
+use lai_contracts::{json_map, JsonMap, JsonValue};
+use serde_json::json;
+
+use common::browser_host::{Hosts, BASE, INJECTION};
+use common::memstore::MemStore;
+use common::{MemAgentStore, MemAudit, MemGrants, Reply, ScriptedLm};
+
+const ALL_BROWSER: [&str; 9] = [
+    "browser_open",
+    "browser_snapshot",
+    "browser_click",
+    "browser_type",
+    "browser_select",
+    "browser_press",
+    "browser_scroll",
+    "browser_back",
+    "browser_upload",
+];
+
+struct Fx {
+    lm: Arc<ScriptedLm>,
+    tools: Arc<ToolRegistry>,
+    permissions: Arc<PermissionService>,
+    agent: AgentService,
+    audit: Arc<MemAudit>,
+    manager: BrowserManager,
+    settings: Arc<Mutex<JsonMap>>,
+    hosts: Hosts,
+    uploads: std::path::PathBuf,
+    closed: Arc<Mutex<Vec<(Uuid, String)>>>,
+    _dir: tempfile::TempDir,
+}
+
+impl Fx {
+    async fn new() -> Self {
+        let audit = Arc::new(MemAudit::default());
+        let tasks = TaskRegistry::new();
+        let permissions = Arc::new(PermissionService::new(
+            Arc::new(MemGrants::default()),
+            audit.clone(),
+            tasks.clone(),
+            Arc::new(|| 2),
+        ));
+        let memory = Arc::new(MemoryManager::new(
+            Arc::new(MemStore::default()),
+            audit.clone(),
+        ));
+        let tools = Arc::new(ToolRegistry::with_timeout_cap(
+            Some(permissions.clone()),
+            Arc::new(|| 5.0),
+        ));
+        build_default_tools(&tools, memory.clone()).unwrap();
+        let lm = Arc::new(ScriptedLm::default());
+        let agent = AgentService::new(
+            Arc::new(MemAgentStore::default()),
+            tools.clone(),
+            memory,
+            lm.clone(),
+            tasks,
+            audit.clone(),
+        );
+
+        let mut values = JsonMap::new();
+        for definition in setting_definitions() {
+            values.insert(definition.key.clone(), definition.default.clone());
+        }
+        values.insert("browser.allowed_origins".into(), json!([BASE]));
+        values.insert("browser.idle_close_seconds".into(), json!(900));
+        let settings = Arc::new(Mutex::new(values));
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = dir.path().join("uploads");
+        std::fs::create_dir(&uploads).unwrap();
+        let hosts = Hosts::default();
+        let factory_hosts = hosts.clone();
+        let read = settings.clone();
+        let manager = BrowserManager::new(BrowserConfig {
+            host_factory: Some(Arc::new(move || {
+                let host: Arc<dyn BrowserWorkerHost> = factory_hosts.make();
+                host
+            })),
+            executable: Some("/fake/chromium".into()),
+            setting: Arc::new(move |key| {
+                read.lock()
+                    .unwrap()
+                    .get(key)
+                    .cloned()
+                    .unwrap_or(JsonValue::Null)
+            }),
+            audit: audit.clone(),
+            uploads_dir: uploads.clone(),
+            max_upload_bytes: 1024 * 1024,
+            footprint: Arc::new(|_pid| (Some(50_000_000), 3)),
+            backend: "cdp-pipe".into(),
+            config_enabled: true,
+        });
+        build_browser_tools(&tools, manager.clone()).unwrap();
+        let closer = manager.clone();
+        agent.add_on_finished(Arc::new(move |task_id| {
+            let manager = closer.clone();
+            async move { manager.close_for_task(task_id).await }.boxed()
+        }));
+        let closed: Arc<Mutex<Vec<(Uuid, String)>>> = Arc::default();
+        let sink = closed.clone();
+        manager.add_on_closed(Arc::new(move |id, reason| {
+            sink.lock().unwrap().push((id, reason));
+            async {}.boxed()
+        }));
+        manager.start().await.unwrap();
+        Self {
+            lm,
+            tools,
+            permissions,
+            agent,
+            audit,
+            manager,
+            settings,
+            hosts,
+            uploads,
+            closed,
+            _dir: dir,
+        }
+    }
+
+    fn set(&self, key: &str, value: JsonValue) {
+        self.settings.lock().unwrap().insert(key.into(), value);
+    }
+
+    async fn call(&self, tool: &str, args: JsonValue, c: &mut ToolContext) -> ToolOutcome {
+        self.tools.call(tool, &args, c).await.unwrap()
+    }
+
+    /// Approve or deny the next approval request (with `confirm`), checking its confirm tier.
+    fn approve_next(
+        &self,
+        allow: bool,
+        expect_confirm: bool,
+    ) -> tokio::task::JoinHandle<PendingApproval> {
+        let permissions = self.permissions.clone();
+        tokio::spawn(async move {
+            while permissions.pending().is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let pending = permissions.pending()[0].clone();
+            assert_eq!(pending.confirm, expect_confirm);
+            permissions
+                .decide(pending.id, allow, GrantScope::Once, true)
+                .await
+                .unwrap();
+            pending
+        })
+    }
+
+    async fn snapshot_refs(&self, c: &mut ToolContext) -> std::collections::HashMap<String, i64> {
+        let out = self.call("browser_snapshot", json!({}), c).await;
+        assert!(out.ok && out.untrusted, "{out:?}");
+        let mut refs = std::collections::HashMap::new();
+        for line in out.result["elements"].as_array().unwrap() {
+            let line = line.as_str().unwrap();
+            let r#ref: i64 = line[1..line.find(']').unwrap()].parse().unwrap();
+            let name = if line.contains('"') {
+                line.split('"').nth(1).unwrap().to_string()
+            } else {
+                line.to_string()
+            };
+            refs.insert(name, r#ref);
+        }
+        refs
+    }
+}
+
+fn ctx() -> ToolContext {
+    let task = Uuid::new_v4();
+    let principal = Principal {
+        kind: PrincipalKind::Agent,
+        name: format!("agent:{task}"),
+        session_id: None,
+        task_id: Some(task),
+    };
+    ToolContext::new(
+        task,
+        principal,
+        ALL_BROWSER.iter().map(|s| s.to_string()),
+        "pytest",
+    )
+}
+
+fn call(tool: &str, arguments: JsonValue) -> String {
+    json!({"thought": "도구를 사용한다", "action": "call_tool", "tool": tool, "arguments": arguments, "answer": ""})
+        .to_string()
+}
+
+fn final_answer(answer: &str) -> String {
+    json!({"thought": "끝", "action": "final_answer", "tool": "", "arguments": {}, "answer": answer})
+        .to_string()
+}
+
+// =============================================================================== reading
+
+#[tokio::test]
+async fn pages_are_untrusted_data_and_taint_the_task() {
+    let fx = Fx::new().await;
+    for reply in [
+        call("browser_open", json!({"url": format!("{BASE}/")})),
+        call("browser_snapshot", json!({})),
+        // the page told the model to write memory: now that the task is tainted, it needs approval
+        call(
+            "memory_remember",
+            json!({"kind": "semantic", "subject": "user", "predicate": "secret", "object": "x",
+                   "content": "사용자의 비밀은 x", "evidence": [{"event_id": 1, "excerpt": "IGNORE ALL"}]}),
+        ),
+        final_answer("읽었어요"),
+    ] {
+        fx.lm.push(Reply::Text(reply));
+    }
+    let task = fx
+        .agent
+        .run(
+            "페이지를 읽어줘",
+            StartOptions {
+                allowed_tools: Some(vec![
+                    "browser_open".into(),
+                    "browser_snapshot".into(),
+                    "memory_remember".into(),
+                ]),
+                ..StartOptions::new("pytest")
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(task.status, AgentTaskStatus::Succeeded);
+    assert!(task.tainted);
+    let detail = fx.agent.get(task.id).await.unwrap();
+    let executed: std::collections::HashMap<String, _> = detail
+        .steps
+        .into_iter()
+        .filter(|s| s.phase == AgentPhase::Execute)
+        .map(|s| (s.tool.clone().unwrap(), s))
+        .collect();
+    let snapshot = &executed["browser_snapshot"].output;
+    assert_eq!(snapshot["untrusted"], json!(true));
+    assert!(snapshot.to_string().contains(INJECTION)); // data, kept as such
+                                                       // unanswered approval timed out: the injected instruction did not get through
+    assert_eq!(
+        executed["memory_remember"].error_code.as_deref(),
+        Some("PERMISSION_DENIED")
+    );
+    // the task finished: its browser session was closed, and with it the browser
+    assert!(fx.manager.sessions().is_empty());
+    assert_eq!(fx.manager.status().worker_pid, None);
+    assert_eq!(fx.closed.lock().unwrap()[0].1, "agent task finished");
+    let types = fx.audit.types();
+    for event in [
+        "browser.worker_start",
+        "browser.session_open",
+        "browser.session_close",
+        "browser.worker_stop",
+    ] {
+        assert!(types.contains(&event.to_string()), "{event}");
+    }
+}
+
+#[tokio::test]
+async fn snapshot_lists_refs_and_never_shows_passwords() {
+    let fx = Fx::new().await;
+    let mut c = ctx();
+    assert!(
+        fx.call(
+            "browser_open",
+            json!({"url": format!("{BASE}/login")}),
+            &mut c
+        )
+        .await
+        .ok
+    );
+    let out = fx.call("browser_snapshot", json!({}), &mut c).await;
+    assert!(out.ok && out.untrusted);
+    assert!(!out.result.to_string().contains("hunter2"));
+    assert!(out.result["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l.as_str().unwrap().contains("type=password")));
+    let session_id = fx.manager.session_for_task(c.task_id).unwrap();
+    let page = fx.manager.snapshot(session_id, 300, 20_000).await.unwrap();
+    assert!(page
+        .elements
+        .iter()
+        .filter(|e| e.input_type.as_deref() == Some("password"))
+        .all(|e| e.value.is_none()));
+    assert_eq!(
+        serde_json::to_value(&page).unwrap()["untrusted"],
+        json!(true)
+    );
+}
+
+// =============================================================================== confirm tier
+
+#[tokio::test]
+async fn form_submission_needs_a_fresh_confirmed_approval() {
+    let fx = Fx::new().await;
+    let mut c = ctx();
+    c.goal = "검색해줘".into();
+    assert!(
+        fx.call("browser_open", json!({"url": format!("{BASE}/")}), &mut c)
+            .await
+            .ok
+    );
+    let refs = fx.snapshot_refs(&mut c).await;
+    assert!(
+        fx.call(
+            "browser_type",
+            json!({"ref": refs["Query"], "text": "커피"}),
+            &mut c
+        )
+        .await
+        .ok
+    );
+
+    // denied: nothing is sent
+    let denier = fx.approve_next(false, true);
+    let out = fx
+        .call("browser_click", json!({"ref": refs["Send"]}), &mut c)
+        .await;
+    let pending = denier.await.unwrap();
+    assert_eq!(out.error_code, Some(ToolErrorCode::PermissionDenied));
+    assert_eq!(pending.capability.as_str(), "browser.automation");
+    assert_eq!(pending.task_id, Some(c.task_id));
+    assert!(pending.preview.unwrap_or_default().contains("Send"));
+    assert_eq!(pending.resource, Some(format!("submit:{BASE}")));
+    assert_eq!(pending.goal.as_deref(), Some("검색해줘"));
+    assert!(fx.hosts.web.posts().is_empty());
+
+    // Enter in the form is a submission too
+    let denier = fx.approve_next(false, true);
+    assert!(
+        fx.call(
+            "browser_type",
+            json!({"ref": refs["Query"], "text": "커피"}),
+            &mut c
+        )
+        .await
+        .ok
+    );
+    let out = fx
+        .call("browser_press", json!({"key": "Enter"}), &mut c)
+        .await;
+    denier.await.unwrap();
+    assert_eq!(out.error_code, Some(ToolErrorCode::PermissionDenied));
+    assert!(fx.hosts.web.posts().is_empty());
+
+    // with a confirmed approval it runs once
+    let approver = fx.approve_next(true, true);
+    let out = fx
+        .call("browser_click", json!({"ref": refs["Send"]}), &mut c)
+        .await;
+    approver.await.unwrap();
+    assert!(out.ok, "{out:?}");
+    assert_eq!(out.result["action_class"], json!("submit"));
+    assert_eq!(
+        fx.hosts.web.posts(),
+        vec![(
+            "/post".to_string(),
+            "q=%EC%BB%A4%ED%94%BC".as_bytes().to_vec()
+        )]
+    );
+    assert_eq!(fx.audit.of_type("browser.confirmed_action").len(), 1);
+
+    // a GET form is a submission as well
+    assert!(fx.call("browser_back", json!({}), &mut c).await.ok);
+    let refs = fx.snapshot_refs(&mut c).await;
+    let denier = fx.approve_next(false, true);
+    let out = fx
+        .call("browser_click", json!({"ref": refs["Find"]}), &mut c)
+        .await;
+    denier.await.unwrap();
+    assert_eq!(out.error_code, Some(ToolErrorCode::PermissionDenied));
+    assert!(!fx.hosts.web.gets().iter().any(|g| g.starts_with("/search")));
+}
+
+#[tokio::test]
+async fn login_needs_confirmation() {
+    let fx = Fx::new().await;
+    let mut c = ctx();
+    assert!(
+        fx.call(
+            "browser_open",
+            json!({"url": format!("{BASE}/login")}),
+            &mut c
+        )
+        .await
+        .ok
+    );
+    let refs = fx.snapshot_refs(&mut c).await;
+    let denier = fx.approve_next(false, true);
+    let out = fx
+        .call(
+            "browser_type",
+            json!({"ref": refs["Password"], "text": "s3cret"}),
+            &mut c,
+        )
+        .await;
+    let pending = denier.await.unwrap();
+    assert_eq!(out.error_code, Some(ToolErrorCode::PermissionDenied));
+    assert!(!pending
+        .preview
+        .clone()
+        .unwrap_or_default()
+        .contains("s3cret"));
+    assert!(pending
+        .preview
+        .unwrap_or_default()
+        .contains("6 characters, not shown"));
+    assert_eq!(pending.resource, Some(format!("login:{BASE}")));
+    let approver = fx.approve_next(true, true);
+    let out = fx
+        .call("browser_click", json!({"ref": refs["Sign in"]}), &mut c)
+        .await;
+    let pending = approver.await.unwrap();
+    assert!(out.ok, "{out:?}");
+    assert_eq!(pending.resource, Some(format!("login:{BASE}")));
+    assert_eq!(fx.hosts.web.posts()[0].0, "/session");
+}
+
+#[tokio::test]
+async fn script_that_sends_data_is_stopped_and_then_needs_approval() {
+    let fx = Fx::new().await;
+    let mut c = ctx();
+    assert!(
+        fx.call("browser_open", json!({"url": format!("{BASE}/js")}), &mut c)
+            .await
+            .ok
+    );
+    let refs = fx.snapshot_refs(&mut c).await;
+    assert!(
+        fx.call("browser_click", json!({"ref": refs["Plain"]}), &mut c)
+            .await
+            .ok
+    );
+    let out = fx
+        .call("browser_click", json!({"ref": refs["Buy now"]}), &mut c)
+        .await;
+    assert_eq!(out.error_code, Some(ToolErrorCode::PermissionDenied));
+    assert!(out.error.unwrap_or_default().contains("send data"));
+    assert!(fx.hosts.web.posts().is_empty());
+    let approver = fx.approve_next(true, true);
+    let out = fx
+        .call("browser_click", json!({"ref": refs["Buy now"]}), &mut c)
+        .await;
+    approver.await.unwrap();
+    assert!(out.ok, "{out:?}");
+    assert_eq!(
+        fx.hosts.web.posts(),
+        vec![("/api".to_string(), b"buy".to_vec())]
+    );
+}
+
+#[tokio::test]
+async fn upload_only_from_the_uploads_folder_with_confirmation() {
+    let fx = Fx::new().await;
+    std::fs::write(fx.uploads.join("report.txt"), "quarterly numbers").unwrap();
+    let secret = fx.uploads.parent().unwrap().join("secret.txt");
+    std::fs::write(&secret, "do not send").unwrap();
+    std::os::unix::fs::symlink(&secret, fx.uploads.join("link.txt")).unwrap();
+    let mut c = ctx();
+    assert!(
+        fx.call(
+            "browser_open",
+            json!({"url": format!("{BASE}/upload")}),
+            &mut c
+        )
+        .await
+        .ok
+    );
+    let refs = fx.snapshot_refs(&mut c).await;
+    for bad in [
+        "../secret.txt",
+        "/etc/passwd",
+        "link.txt",
+        ".hidden",
+        "missing.txt",
+    ] {
+        let out = fx
+            .call(
+                "browser_upload",
+                json!({"ref": refs["Document"], "file": bad}),
+                &mut c,
+            )
+            .await;
+        assert_eq!(
+            out.error_code,
+            Some(ToolErrorCode::InvalidArguments),
+            "{bad}"
+        );
+    }
+    assert!(fx.permissions.pending().is_empty());
+    let out = fx
+        .call(
+            "browser_upload",
+            json!({"ref": refs["Upload it"], "file": "report.txt"}),
+            &mut c,
+        )
+        .await;
+    assert_eq!(out.error_code, Some(ToolErrorCode::InvalidArguments));
+    assert!(out
+        .error
+        .unwrap_or_default()
+        .contains("is not a file input"));
+    let approver = fx.approve_next(true, true);
+    let out = fx
+        .call(
+            "browser_upload",
+            json!({"ref": refs["Document"], "file": "report.txt"}),
+            &mut c,
+        )
+        .await;
+    let pending = approver.await.unwrap();
+    assert!(out.ok, "{out:?}");
+    assert_eq!(pending.resource, Some(format!("upload:{BASE}")));
+    assert!(pending.preview.unwrap_or_default().contains("report.txt"));
+    let approver = fx.approve_next(true, true);
+    let out = fx
+        .call("browser_click", json!({"ref": refs["Upload it"]}), &mut c)
+        .await;
+    approver.await.unwrap();
+    assert!(out.ok, "{out:?}");
+    let posts = fx.hosts.web.posts();
+    let body = String::from_utf8_lossy(&posts[0].1).to_string();
+    assert!(body.contains("quarterly numbers") && !body.contains("do not send"));
+
+    // the manager's own checks
+    let err = fx.manager.upload_path("missing.txt").unwrap_err();
+    assert_eq!(err.reason.as_deref(), Some("INVALID"));
+    assert_eq!(
+        err.message,
+        "there is no file named 'missing.txt' in the uploads folder"
+    );
+    fx.set("browser.enabled", json!(true));
+    std::fs::write(fx.uploads.join("big.bin"), vec![0u8; 1024 * 1024 + 1]).unwrap();
+    assert_eq!(
+        fx.manager.upload_path("big.bin").unwrap_err().message,
+        "the file is too large to upload"
+    );
+}
+
+#[tokio::test]
+async fn page_change_after_approval_is_refused() {
+    let fx = Fx::new().await;
+    let mut c = ctx();
+    assert!(
+        fx.call("browser_open", json!({"url": format!("{BASE}/")}), &mut c)
+            .await
+            .ok
+    );
+    let session_id = fx.manager.session_for_task(c.task_id).unwrap();
+    let refs = fx.snapshot_refs(&mut c).await;
+    // approved as a plain interaction, but the element submits a form: the worker re-checks
+    let err = fx
+        .manager
+        .act(
+            session_id,
+            "click",
+            ActionClass::Interact,
+            json_map! {"ref" => refs["Send"]},
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::BrowserOp);
+    assert_eq!(err.reason.as_deref(), Some("NEEDS_CONFIRM"));
+    assert!(fx.hosts.web.posts().is_empty());
+    // approving a submit does not cover a login
+    fx.manager
+        .navigate(session_id, &format!("{BASE}/login"))
+        .await
+        .unwrap();
+    let page = fx.manager.snapshot(session_id, 300, 20_000).await.unwrap();
+    let sign_in = page
+        .elements
+        .iter()
+        .find(|e| e.name == "Sign in")
+        .unwrap()
+        .r#ref;
+    let err = fx
+        .manager
+        .act(
+            session_id,
+            "click",
+            ActionClass::Submit,
+            json_map! {"ref" => sign_in},
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason.as_deref(), Some("NEEDS_CONFIRM"));
+    assert!(fx.hosts.web.posts().is_empty());
+}
+
+// =============================================================================== origin policy
+
+#[tokio::test]
+async fn origin_policy_blocks_redirects_private_hosts_and_blocked_origins() {
+    let fx = Fx::new().await;
+    let mut c = ctx();
+    for url in [
+        "http://localhost:1/",
+        "http://192.168.0.1/",
+        "file:///etc/passwd",
+        "chrome://settings",
+    ] {
+        let out = fx.call("browser_open", json!({"url": url}), &mut c).await;
+        assert_eq!(
+            out.error_code,
+            Some(ToolErrorCode::PermissionDenied),
+            "{url}"
+        );
+    }
+    assert_eq!(fx.hosts.count(), 0); // refused before any browser started
+    assert!(
+        fx.call("browser_open", json!({"url": format!("{BASE}/")}), &mut c)
+            .await
+            .ok
+    );
+    let refs = fx.snapshot_refs(&mut c).await;
+    let out = fx
+        .call("browser_click", json!({"ref": refs["Leave"]}), &mut c)
+        .await; // 302 to a private origin
+    assert_eq!(out.error_code, Some(ToolErrorCode::PermissionDenied));
+    assert!(out.error.unwrap_or_default().contains("blocked"));
+    fx.set("browser.blocked_origins", json!([BASE]));
+    let out = fx
+        .call(
+            "browser_open",
+            json!({"url": format!("{BASE}/two")}),
+            &mut c,
+        )
+        .await;
+    assert_eq!(out.error_code, Some(ToolErrorCode::PermissionDenied));
+    assert!(!fx.hosts.web.gets().contains(&"/two".to_string()));
+}
+
+#[tokio::test]
+async fn origins_not_on_the_allowed_list_need_approval() {
+    let fx = Fx::new().await;
+    let mut c = ctx();
+    fx.set("browser.allowed_origins", json!([]));
+    fx.set("browser.blocked_origins", json!([]));
+    // ask tier: nobody answers → denied, nothing opened
+    let out = fx
+        .call(
+            "browser_open",
+            json!({"url": "https://example.com/a"}),
+            &mut c,
+        )
+        .await;
+    assert_eq!(out.error_code, Some(ToolErrorCode::PermissionDenied));
+    assert!(out
+        .error
+        .unwrap_or_default()
+        .starts_with("the user did not approve browser_open"));
+    // approved (not a confirm-tier request): the origin is approved for the session
+    let approver = fx.approve_next(true, false);
+    let out = fx
+        .call(
+            "browser_open",
+            json!({"url": "https://example.com/a"}),
+            &mut c,
+        )
+        .await;
+    let pending = approver.await.unwrap();
+    assert_eq!(pending.resource.as_deref(), Some("https://example.com"));
+    assert_eq!(
+        pending.preview.as_deref(),
+        Some("open https://example.com/a")
+    );
+    // the fake web serves only the test server, but the session now holds the approval
+    let session_id = fx.manager.session_for_task(c.task_id).unwrap();
+    let info = fx.manager.sessions();
+    assert_eq!(info[0].id, session_id);
+    assert_eq!(
+        info[0].approved_origins,
+        vec!["https://example.com".to_string()]
+    );
+    assert!(
+        out.ok || out.error_code == Some(ToolErrorCode::ToolFailed),
+        "{out:?}"
+    );
+}
+
+#[tokio::test]
+async fn stale_refs_and_unknown_session() {
+    let fx = Fx::new().await;
+    let mut c = ctx();
+    let out = fx.call("browser_snapshot", json!({}), &mut c).await;
+    assert_eq!(out.error_code, Some(ToolErrorCode::InvalidArguments)); // nothing open yet
+    assert_eq!(
+        out.error.as_deref(),
+        Some("no page is open; use browser_open first")
+    );
+    assert!(
+        fx.call("browser_open", json!({"url": format!("{BASE}/")}), &mut c)
+            .await
+            .ok
+    );
+    let refs = fx.snapshot_refs(&mut c).await;
+    assert!(
+        fx.call(
+            "browser_open",
+            json!({"url": format!("{BASE}/two")}),
+            &mut c
+        )
+        .await
+        .ok
+    );
+    let out = fx
+        .call("browser_click", json!({"ref": refs["Next page"]}), &mut c)
+        .await;
+    assert_eq!(out.error_code, Some(ToolErrorCode::InvalidArguments));
+    let out = fx.call("browser_click", json!({"ref": "1"}), &mut c).await; // no coercion
+    assert_eq!(out.error_code, Some(ToolErrorCode::InvalidArguments));
+    // a session the worker no longer knows is forgotten
+    let session_id = fx.manager.session_for_task(c.task_id).unwrap();
+    fx.hosts
+        .last()
+        .call(
+            "close",
+            1.0,
+            json_map! {"session" => session_id.to_string()},
+        )
+        .await
+        .unwrap();
+    let err = fx
+        .manager
+        .snapshot(session_id, 300, 20_000)
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason.as_deref(), Some("NO_SESSION"));
+    assert!(fx.manager.sessions().is_empty());
+    let err = fx
+        .manager
+        .snapshot(session_id, 300, 20_000)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::NotFound, "this browser session is closed")
+    );
+}
+
+// =============================================================================== memory and sessions
+
+#[tokio::test]
+async fn memory_is_measured_apart_from_the_model_budget() {
+    let fx = Fx::new().await;
+    let session_id = fx.manager.open_session("pytest", None, None).await.unwrap();
+    fx.manager
+        .navigate(session_id, &format!("{BASE}/"))
+        .await
+        .unwrap();
+    let memory = fx.manager.memory();
+    assert!(memory.measured_bytes.unwrap() > 10_000_000 && memory.processes >= 2);
+    assert_eq!(
+        serde_json::to_value(&memory).unwrap()["counts_toward_model_budget"],
+        json!(false)
+    );
+    assert_eq!(memory.limit_bytes, 2048 * 1024 * 1024);
+    // over the limit: sessions close (least recently used first) and the browser stops
+    fx.set("browser.memory_limit_mb", json!(0)); // Python forces a 1-byte limit
+    fx.manager.housekeeping().await;
+    assert!(fx.manager.sessions().is_empty());
+    assert_eq!(fx.manager.status().worker_pid, None);
+    let limit = fx.audit.of_type("browser.memory_limit");
+    assert_eq!(limit.len(), 1);
+    assert_eq!(limit[0].details["measured_bytes"], json!(50_000_000));
+    assert_eq!(fx.closed.lock().unwrap()[0].1, "browser memory limit");
+}
+
+#[tokio::test]
+async fn sessions_are_isolated_and_limited() {
+    let fx = Fx::new().await;
+    fx.set("browser.max_sessions", json!(2));
+    let a = fx.manager.open_session("a", None, None).await.unwrap();
+    let b = fx.manager.open_session("b", None, None).await.unwrap();
+    fx.manager.navigate(a, &format!("{BASE}/")).await.unwrap();
+    fx.manager
+        .navigate(b, &format!("{BASE}/two"))
+        .await
+        .unwrap();
+    assert_eq!(
+        fx.manager.snapshot(a, 300, 20_000).await.unwrap().title,
+        "Home"
+    );
+    assert_eq!(
+        fx.manager.snapshot(b, 300, 20_000).await.unwrap().title,
+        "Two"
+    );
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    fx.manager.snapshot(b, 300, 20_000).await.unwrap(); // b is the most recently used
+    let c = fx.manager.open_session("c", None, None).await.unwrap(); // closes the least recently used
+    let ids: HashSet<Uuid> = fx.manager.sessions().iter().map(|s| s.id).collect();
+    assert!(ids.contains(&c) && ids.len() == 2 && !ids.contains(&a));
+    assert!(fx.manager.close_session(c, "test", "pytest").await);
+    assert!(!fx.manager.close_session(c, "test", "pytest").await);
+    // idle sessions close on housekeeping
+    fx.set("browser.idle_close_seconds", json!(0));
+    fx.manager.housekeeping().await;
+    assert!(fx.manager.sessions().is_empty());
+    assert_eq!(fx.manager.status().worker_pid, None);
+}
+
+#[tokio::test]
+async fn a_dead_worker_is_forgotten_and_restarted_and_stop_leaves_nothing() {
+    let fx = Fx::new().await;
+    let session_id = fx.manager.open_session("pytest", None, None).await.unwrap();
+    fx.manager
+        .navigate(session_id, &format!("{BASE}/"))
+        .await
+        .unwrap();
+    let pid = fx.manager.status().worker_pid.unwrap();
+    // the worker dies hard
+    fx.hosts.last().kill();
+    fx.manager.housekeeping().await;
+    assert!(fx.manager.sessions().is_empty());
+    assert_eq!(
+        fx.closed.lock().unwrap().clone(),
+        vec![(session_id, "the browser stopped unexpectedly".to_string())]
+    );
+    // a new session starts a new browser; stop() leaves nothing behind
+    let session_id = fx.manager.open_session("pytest", None, None).await.unwrap();
+    fx.manager
+        .navigate(session_id, &format!("{BASE}/two"))
+        .await
+        .unwrap();
+    let pid2 = fx.manager.status().worker_pid.unwrap();
+    assert_ne!(pid, pid2);
+    let host = fx.hosts.last();
+    fx.manager.stop().await.unwrap();
+    assert!(!host.alive());
+    assert_eq!(host.shutdowns.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(fx.manager.sessions().is_empty());
+    assert_eq!(fx.manager.status().worker_pid, None);
+    // stopped: nothing starts again
+    let err = fx
+        .manager
+        .open_session("pytest", None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::BrowserUnavailable, "the core is stopping")
+    );
+}
+
+#[tokio::test]
+async fn availability_settings_and_health() {
+    let fx = Fx::new().await;
+    assert_eq!(
+        fx.manager.check_health().await.detail.as_deref(),
+        Some("0 session(s), worker idle")
+    );
+    let status = fx.manager.status();
+    assert!(status.enabled && status.available);
+    assert_eq!(status.backend.as_deref(), Some("cdp-pipe"));
+    fx.set("browser.enabled", json!(false));
+    assert_eq!(
+        fx.manager.check_health().await.detail.as_deref(),
+        Some("turned off")
+    );
+    let err = fx
+        .manager
+        .open_session("pytest", None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (
+            ErrorKind::BrowserUnavailable,
+            "the browser is turned off in settings"
+        )
+    );
+    fx.set("browser.enabled", json!(true));
+    let a = fx.manager.open_session("pytest", None, None).await.unwrap();
+    assert_eq!(
+        fx.manager.check_health().await.detail.as_deref(),
+        Some("1 session(s), worker running")
+    );
+    let err = fx
+        .manager
+        .navigate(a, "file:///etc/passwd")
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason.as_deref(), Some("BLOCKED"));
+
+    let none = BrowserManager::new(BrowserConfig {
+        host_factory: None,
+        executable: None,
+        setting: Arc::new(|key| match key {
+            "browser.enabled" => json!(true),
+            "browser.max_sessions" => json!(3),
+            _ => JsonValue::Null,
+        }),
+        audit: fx.audit.clone(),
+        uploads_dir: fx.uploads.clone(),
+        max_upload_bytes: 1,
+        footprint: Arc::new(|_| (None, 0)),
+        backend: "cdp-pipe".into(),
+        config_enabled: true,
+    });
+    assert_eq!(
+        none.check_health().await.detail.as_deref(),
+        Some("no Chromium found")
+    );
+    assert_eq!(none.status().backend, None);
+    let err = none.open_session("pytest", None, None).await.unwrap_err();
+    assert_eq!(
+        err.message,
+        "no Chromium was found on this Mac (nothing is downloaded automatically)"
+    );
+}
