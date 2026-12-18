@@ -1,0 +1,158 @@
+"""The worker protocol end to end, against the scripted fake engine (no MLX / llama.cpp needed)."""
+
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+from typing import IO, Any
+
+import pytest
+
+from lai_engines.engines import ContextOverflow, fit_messages
+from lai_engines.fake import approx_tokens
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+
+
+class WorkerProc:
+    def __init__(self, tmp: Path) -> None:
+        read_fd, write_fd = os.pipe()
+        self.log = (tmp / "engine.log").open("ab")
+        env = {**os.environ, "PYTHONPATH": str(SRC), "LAI_ENGINES_FAKE": "1"}
+        self.proc = subprocess.Popen(
+            [sys.executable, "-m", "lai_engines.worker", "--event-fd", str(write_fd)],
+            stdin=subprocess.PIPE,
+            stdout=self.log,
+            stderr=self.log,
+            pass_fds=(write_fd,),
+            env=env,
+        )
+        os.close(write_fd)
+        self.events: IO[bytes] = os.fdopen(read_fd, "rb")
+
+    def send(self, command: dict[str, Any]) -> None:
+        assert self.proc.stdin is not None
+        self.proc.stdin.write((json.dumps(command) + "\n").encode())
+        self.proc.stdin.flush()
+
+    def next(self) -> dict[str, Any]:
+        line = self.events.readline()
+        assert line, "event pipe closed"
+        return dict(json.loads(line))
+
+    def close(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait(10)
+        self.events.close()
+        self.log.close()
+
+
+@pytest.fixture
+def worker(tmp_path: Path) -> Iterator[WorkerProc]:
+    w = WorkerProc(tmp_path)
+    try:
+        yield w
+    finally:
+        w.close()
+
+
+def spec(tmp_path: Path, **values: Any) -> str:
+    path = tmp_path / "fake-model.json"
+    path.write_text(json.dumps(values))
+    return str(path)
+
+
+def load(worker: WorkerProc, path: str, context_length: int = 2048) -> dict[str, Any]:
+    worker.send({"op": "load", "engine": "llama_cpp", "path": path, "context_length": context_length,
+                 "memory_limit_bytes": 1 << 30})
+    return worker.next()
+
+
+def generate(worker: WorkerProc, gen_id: str, text: str, max_tokens: int = 64) -> None:
+    worker.send({"op": "generate", "id": gen_id, "messages": [{"role": "user", "content": text}],
+                 "temperature": 0.0, "top_p": 1.0, "top_k": 0, "max_tokens": max_tokens, "json_schema": None})
+
+
+def test_hello_load_generate_count_and_bye(worker: WorkerProc, tmp_path: Path) -> None:
+    hello = worker.next()
+    assert hello == {"ev": "hello", "pid": worker.proc.pid}
+    loaded = load(worker, spec(tmp_path, reply="hello world", stdout_noise=True))
+    assert loaded["ev"] == "loaded" and loaded["context_length"] == 2048 and loaded["constrains_json"]
+    generate(worker, "g1", "hi")
+    chunks = []
+    while (event := worker.next())["ev"] == "chunk":
+        chunks.append(event["text"])
+    assert "".join(chunks) == "hello world"
+    assert event == {"ev": "done", "id": "g1", "finish_reason": "stop", "prompt_tokens": 1 + 4 + 2,
+                     "completion_tokens": 4}
+    worker.send({"op": "count", "id": "c1", "texts": ["abcd", ""]})
+    assert worker.next() == {"ev": "counted", "id": "c1", "counts": [2, 0]}
+    worker.send({"op": "count", "id": "c2", "messages": [{"role": "user", "content": "abc"}]})
+    assert worker.next() == {"ev": "counted", "id": "c2", "tokens": 7}
+    worker.send({"op": "shutdown"})
+    assert worker.next() == {"ev": "bye"}
+    assert worker.proc.wait(10) == 0
+    # stdout noise went to the log, never to the event pipe
+    assert "stdout noise" in (tmp_path / "engine.log").read_text()
+
+
+def test_load_failure_and_second_load(worker: WorkerProc, tmp_path: Path) -> None:
+    worker.next()
+    failed = load(worker, str(tmp_path / "missing.json"))
+    assert failed["ev"] == "load_failed" and "FileNotFoundError" in failed["error"]
+    assert load(worker, spec(tmp_path))["ev"] == "loaded"
+    again = load(worker, spec(tmp_path))
+    assert again == {"ev": "load_failed", "error": "a model is already loaded in this worker"}
+
+
+def test_busy_cancel_and_overflow(worker: WorkerProc, tmp_path: Path) -> None:
+    worker.next()
+    load(worker, spec(tmp_path, reply="abc", never_stop=True, token_delay=0.01), context_length=256)
+    generate(worker, "g1", "go", max_tokens=100)
+    assert worker.next()["ev"] == "chunk"
+    generate(worker, "g2", "also")
+    while (event := worker.next())["id"] != "g2":
+        pass
+    assert event == {"ev": "gen_failed", "id": "g2", "code": "CONFLICT", "error": "engine busy"}
+    worker.send({"op": "cancel", "id": "g1"})
+    while (event := worker.next())["ev"] == "chunk":
+        pass
+    assert event["ev"] == "done" and event["finish_reason"] == "cancelled"
+    generate(worker, "g3", "x" * 2000, max_tokens=8)
+    event = worker.next()
+    assert event["ev"] == "gen_failed" and event["code"] == "CONTEXT_OVERFLOW"
+
+
+def test_stdin_eof_ends_the_worker(worker: WorkerProc) -> None:
+    worker.next()
+    assert worker.proc.stdin is not None
+    worker.proc.stdin.close()
+    assert worker.proc.wait(10) == 0
+    assert worker.events.readline() == b""
+
+
+def test_count_without_model_and_generate_without_model(worker: WorkerProc) -> None:
+    worker.next()
+    worker.send({"op": "count", "id": "c", "texts": ["a"]})
+    assert worker.next() == {"ev": "count_failed", "id": "c", "error": "no model"}
+    generate(worker, "g", "hi")
+    assert worker.next() == {"ev": "gen_failed", "id": "g", "code": "MODEL_NOT_LOADED", "error": "no model"}
+
+
+def test_fit_messages_drops_oldest_but_keeps_system_and_latest() -> None:
+    def count(messages: list[dict[str, str]]) -> int:
+        return sum(approx_tokens(m["content"]) for m in messages)
+
+    messages = [
+        {"role": "system", "content": "s" * 9},
+        {"role": "user", "content": "a" * 30},
+        {"role": "assistant", "content": "b" * 30},
+        {"role": "user", "content": "c" * 9},
+    ]
+    fitted, n = fit_messages(messages, count, 10)
+    assert [m["content"][0] for m in fitted] == ["s", "c"] and n == 6
+    with pytest.raises(ContextOverflow):
+        fit_messages(messages, count, 5)

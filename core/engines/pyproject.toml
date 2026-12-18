@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lai-engines"
+version = "0.2.0"
+description = "Local AI Assistant - model engine worker (MLX / llama.cpp), driven by the Rust core over JSON lines"
+requires-python = ">=3.12"
+# The worker itself needs only the standard library; each engine is imported lazily on load.
+dependencies = []
+
+[project.optional-dependencies]
+# Apple Silicon. llama-cpp-python builds from source with Metal:
+# CMAKE_ARGS="-DGGML_METAL=on" pip install llama-cpp-python==0.3.38
+mlx = ["mlx==0.32.5; sys_platform == 'darwin'", "mlx-lm==0.32.2; sys_platform == 'darwin'"]
+llama = ["llama-cpp-python==0.3.38"]
+dev = ["pytest==9.2.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra --strict-markers"

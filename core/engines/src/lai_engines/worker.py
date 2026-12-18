@@ -1,0 +1,204 @@
+"""Engine worker process: hosts exactly one model, isolated from the core process.
+
+Started by the core's ``SubprocessEngineHost`` (Rust, ``lai-infra-models``) as
+``python -m lai_engines.worker --event-fd N``. Commands arrive as JSON lines on stdin; events are
+written as JSON lines to the inherited pipe ``N`` (stdout is redirected to stderr so that library
+prints can never corrupt the protocol). If stdin closes — the core exited or crashed — the worker
+exits, so a model never outlives its core.
+
+Commands: ``load``, ``generate``, ``count``, ``cancel``, ``shutdown``.
+Events:   ``hello``, ``loaded``, ``load_failed``, ``chunk``, ``done``, ``gen_failed``, ``counted``,
+          ``count_failed``, ``bye``.
+
+``count`` uses only the tokenizer and chat template (never the KV cache), so it is answered
+immediately on the command thread, even while a generation runs.
+"""
+
+import argparse
+import json
+import os
+import sys
+import threading
+import traceback
+from typing import Any
+
+from lai_engines.engines import (
+    ContextOverflow,
+    Engine,
+    Finished,
+    GenParams,
+    open_engine,
+)
+
+
+class Worker:
+    def __init__(self, event_fd: int) -> None:
+        self._out = os.fdopen(event_fd, "w", encoding="utf-8", buffering=1)
+        self._out_lock = threading.Lock()
+        self._engine: Engine | None = None
+        self._gen_thread: threading.Thread | None = None
+        self._cancel: dict[str, threading.Event] = {}
+        self._engine_lock = threading.Lock()
+
+    def emit(self, event: dict[str, Any]) -> None:
+        line = json.dumps(event, ensure_ascii=False)
+        with self._out_lock:
+            self._out.write(line + "\n")
+            self._out.flush()
+
+    # ----------------------------------------------------------------- commands
+
+    def load(self, cmd: dict[str, Any]) -> None:
+        if self._engine is not None:
+            self.emit({"ev": "load_failed", "error": "a model is already loaded in this worker"})
+            return
+        try:
+            engine, seconds = open_engine(
+                str(cmd["engine"]),
+                str(cmd["path"]),
+                int(cmd["context_length"]),
+                int(cmd["memory_limit_bytes"]),
+            )
+        except Exception as exc:  # noqa: BLE001 - reported to the core, which owns error mapping
+            traceback.print_exc(file=sys.stderr)
+            self.emit({"ev": "load_failed", "error": f"{type(exc).__name__}: {exc}"[:2000]})
+            return
+        self._engine = engine
+        self.emit(
+            {
+                "ev": "loaded",
+                "load_seconds": seconds,
+                "context_length": engine.context_length,
+                "constrains_json": engine.constrains_json,
+            }
+        )
+
+    def count(self, cmd: dict[str, Any]) -> None:
+        count_id = str(cmd["id"])
+        engine = self._engine
+        if engine is None:
+            self.emit({"ev": "count_failed", "id": count_id, "error": "no model"})
+            return
+        try:
+            if "texts" in cmd:
+                counts = engine.count_texts([str(t) for t in cmd["texts"]])
+                self.emit({"ev": "counted", "id": count_id, "counts": counts})
+            else:
+                messages = [{"role": str(m["role"]), "content": str(m["content"])} for m in cmd["messages"]]
+                self.emit({"ev": "counted", "id": count_id, "tokens": engine.count(messages)})
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc(file=sys.stderr)
+            self.emit({"ev": "count_failed", "id": count_id, "error": f"{type(exc).__name__}: {exc}"[:2000]})
+
+    def generate(self, cmd: dict[str, Any]) -> None:
+        gen_id = str(cmd["id"])
+        engine = self._engine
+        if engine is None:
+            self.emit({"ev": "gen_failed", "id": gen_id, "code": "MODEL_NOT_LOADED", "error": "no model"})
+            return
+        if self._gen_thread is not None and self._gen_thread.is_alive():
+            self.emit({"ev": "gen_failed", "id": gen_id, "code": "CONFLICT", "error": "engine busy"})
+            return
+        cancel = threading.Event()
+        self._cancel[gen_id] = cancel
+        params = GenParams(
+            temperature=float(cmd["temperature"]),
+            top_p=float(cmd["top_p"]),
+            top_k=int(cmd["top_k"]),
+            max_tokens=int(cmd["max_tokens"]),
+        )
+        messages = [{"role": str(m["role"]), "content": str(m["content"])} for m in cmd["messages"]]
+        schema = cmd.get("json_schema")
+        json_schema = str(schema) if schema else None
+
+        def run() -> None:
+            try:
+                with self._engine_lock:
+                    for event in engine.generate(messages, params, cancel.is_set, json_schema):
+                        if isinstance(event, Finished):
+                            self.emit(
+                                {
+                                    "ev": "done",
+                                    "id": gen_id,
+                                    "finish_reason": event.reason,
+                                    "prompt_tokens": event.prompt_tokens,
+                                    "completion_tokens": event.completion_tokens,
+                                }
+                            )
+                        else:
+                            self.emit({"ev": "chunk", "id": gen_id, "text": event.text})
+            except ContextOverflow as exc:
+                self.emit({"ev": "gen_failed", "id": gen_id, "code": "CONTEXT_OVERFLOW", "error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                traceback.print_exc(file=sys.stderr)
+                self.emit(
+                    {"ev": "gen_failed", "id": gen_id, "code": "MODEL_ERROR", "error": f"{type(exc).__name__}: {exc}"[:2000]}
+                )
+            finally:
+                self._cancel.pop(gen_id, None)
+
+        self._gen_thread = threading.Thread(target=run, name=f"gen-{gen_id[:8]}", daemon=True)
+        self._gen_thread.start()
+
+    def cancel(self, cmd: dict[str, Any]) -> None:
+        event = self._cancel.get(str(cmd["id"]))
+        if event is not None:
+            event.set()
+
+    def shutdown(self) -> None:
+        for event in list(self._cancel.values()):
+            event.set()
+        if self._gen_thread is not None:
+            self._gen_thread.join(timeout=30)
+        if self._engine is not None:
+            with self._engine_lock:
+                self._engine.close()
+            self._engine = None
+        self.emit({"ev": "bye"})
+
+    # ----------------------------------------------------------------- loop
+
+    def serve(self) -> int:
+        self.emit({"ev": "hello", "pid": os.getpid()})
+        for raw in sys.stdin:
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                cmd = json.loads(line)
+                op = cmd["op"]
+            except (ValueError, KeyError, TypeError):
+                print(f"worker: bad command {line[:200]!r}", file=sys.stderr)
+                continue
+            if op == "load":
+                self.load(cmd)
+            elif op == "generate":
+                self.generate(cmd)
+            elif op == "count":
+                self.count(cmd)
+            elif op == "cancel":
+                self.cancel(cmd)
+            elif op == "shutdown":
+                self.shutdown()
+                return 0
+            else:
+                print(f"worker: unknown op {op!r}", file=sys.stderr)
+        # stdin closed: the core is gone.
+        for event in list(self._cancel.values()):
+            event.set()
+        return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="lai-engine-worker")
+    parser.add_argument("--event-fd", type=int, required=True)
+    args = parser.parse_args()
+    # Anything printed to stdout by native libraries goes to stderr (the engine log), never to the
+    # event pipe.
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    return Worker(args.event_fd).serve()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

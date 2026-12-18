@@ -1,0 +1,212 @@
+//! Validated runtime settings with an in-memory view for synchronous readers (budget, params).
+
+use std::sync::{Arc, RwLock};
+
+use async_trait::async_trait;
+use serde_json::json;
+
+use lai_contracts::components::model_runtime::InferenceParams;
+use lai_contracts::errors::{json_list, LaiError, LaiResult};
+use lai_contracts::ipc_payloads::SettingDescription;
+use lai_contracts::lifecycle::{Component, HealthCheck};
+use lai_contracts::settings::{setting_adapter, setting_definitions};
+use lai_contracts::storage::SettingsStore;
+use lai_contracts::{JsonMap, JsonValue};
+
+use crate::util::truthy;
+
+pub type ReservedSource = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+pub struct SettingsService {
+    store: Arc<dyn SettingsStore>,
+    config_budget: i64,
+    values: RwLock<JsonMap>,
+    reserved_bytes: RwLock<Option<ReservedSource>>,
+}
+
+fn defaults() -> JsonMap {
+    setting_definitions()
+        .iter()
+        .map(|d| (d.key.clone(), d.default.clone()))
+        .collect()
+}
+
+fn params_from(values: &JsonMap) -> InferenceParams {
+    let f = |k: &str| {
+        values
+            .get(k)
+            .and_then(JsonValue::as_f64)
+            .unwrap_or_default()
+    };
+    let i = |k: &str| {
+        values
+            .get(k)
+            .and_then(JsonValue::as_i64)
+            .unwrap_or_default()
+    };
+    InferenceParams {
+        temperature: f("inference.temperature"),
+        top_p: f("inference.top_p"),
+        top_k: i("inference.top_k"),
+        context_length: i("inference.context_length"),
+        max_tokens: i("inference.max_response_length"),
+    }
+}
+
+impl SettingsService {
+    pub fn new(store: Arc<dyn SettingsStore>, config_budget_bytes: i64) -> Self {
+        Self {
+            store,
+            config_budget: config_budget_bytes,
+            values: RwLock::new(defaults()),
+            reserved_bytes: RwLock::new(None),
+        }
+    }
+
+    pub fn set_reserved_source(&self, reserved: ReservedSource) {
+        *self.reserved_bytes.write().expect("settings lock") = Some(reserved);
+    }
+
+    // ------------------------------------------------------------------ reads
+
+    pub fn value(&self, key: &str) -> LaiResult<JsonValue> {
+        self.values
+            .read()
+            .expect("settings lock")
+            .get(key)
+            .cloned()
+            .ok_or_else(|| LaiError::not_found("unknown setting key").detail("key", key))
+    }
+
+    /// `value(key)` for readers that know the key is registered (`Null` otherwise).
+    pub fn get(&self, key: &str) -> JsonValue {
+        self.value(key).unwrap_or(JsonValue::Null)
+    }
+
+    pub fn snapshot(&self, keys: Option<&[String]>) -> LaiResult<JsonMap> {
+        let values = self.values.read().expect("settings lock");
+        let Some(keys) = keys else {
+            return Ok(values.clone());
+        };
+        let unknown: Vec<&String> = keys.iter().filter(|k| !values.contains_key(*k)).collect();
+        if !unknown.is_empty() {
+            return Err(LaiError::not_found("unknown setting key").detail("keys", json!(unknown)));
+        }
+        Ok(keys
+            .iter()
+            .map(|k| (k.clone(), values[k.as_str()].clone()))
+            .collect())
+    }
+
+    pub fn definitions(keys: Option<&[String]>) -> Vec<SettingDescription> {
+        setting_definitions()
+            .iter()
+            .filter(|d| keys.map_or(true, |keys| keys.contains(&d.key)))
+            .map(|d| SettingDescription {
+                key: d.key.clone(),
+                description: d.description.clone(),
+                default: d.default.clone(),
+            })
+            .collect()
+    }
+
+    pub fn model_budget_bytes(&self) -> i64 {
+        let configured = self
+            .get("resources.model_memory_budget_bytes")
+            .as_i64()
+            .unwrap_or(i64::MAX);
+        self.config_budget.min(configured)
+    }
+
+    pub fn inference_params(&self) -> InferenceParams {
+        params_from(&self.values.read().expect("settings lock"))
+    }
+
+    pub async fn inference_params_async(&self) -> InferenceParams {
+        self.inference_params()
+    }
+
+    pub fn startup_model(&self) -> Option<String> {
+        if !truthy(&self.get("model.load_on_startup")) {
+            return None;
+        }
+        self.get("model.default_id")
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+    }
+
+    // ------------------------------------------------------------------ writes
+
+    pub async fn update(&self, values: JsonMap, actor: &str) -> LaiResult<JsonMap> {
+        let mut validated = JsonMap::new();
+        for (key, raw) in values {
+            let Some(adapter) = setting_adapter(&key) else {
+                return Err(LaiError::not_found("unknown setting key").detail("key", key));
+            };
+            match adapter.validate(&raw, true) {
+                Ok(value) => {
+                    validated.insert(key, value);
+                }
+                Err(errors) => {
+                    return Err(LaiError::protocol("invalid value for setting")
+                        .detail("key", key)
+                        .detail("errors", json_list(errors)));
+                }
+            }
+        }
+        let mut merged = self.values.read().expect("settings lock").clone();
+        for (key, value) in &validated {
+            merged.insert(key.clone(), value.clone());
+        }
+        if let Err(exc) = params_from(&merged).validate() {
+            return Err(LaiError::protocol("inconsistent inference settings")
+                .detail("errors", json!([exc.message])));
+        }
+        let new_budget = merged
+            .get("resources.model_memory_budget_bytes")
+            .and_then(JsonValue::as_i64)
+            .unwrap_or(i64::MAX);
+        let reserved = self.reserved_bytes.read().expect("settings lock").clone();
+        if let Some(reserved) = reserved {
+            let reserved_now = reserved();
+            if new_budget < reserved_now {
+                return Err(LaiError::conflict(
+                    "the loaded model needs more than the new budget; unload it first",
+                )
+                .detail("budget_bytes", new_budget)
+                .detail("reserved_bytes", reserved()));
+            }
+        }
+        for (key, value) in validated {
+            self.store.set(&key, value.clone(), actor).await?;
+            self.values
+                .write()
+                .expect("settings lock")
+                .insert(key, value);
+        }
+        Ok(self.values.read().expect("settings lock").clone())
+    }
+}
+
+#[async_trait]
+impl Component for SettingsService {
+    fn name(&self) -> &str {
+        "settings"
+    }
+
+    async fn start(&self) -> LaiResult<()> {
+        let all = self.store.all().await?;
+        *self.values.write().expect("settings lock") = all;
+        Ok(())
+    }
+
+    async fn stop(&self) -> LaiResult<()> {
+        Ok(())
+    }
+
+    async fn check_health(&self) -> HealthCheck {
+        let n = self.values.read().expect("settings lock").len();
+        HealthCheck::ok_with(format!("{n} settings"))
+    }
+}

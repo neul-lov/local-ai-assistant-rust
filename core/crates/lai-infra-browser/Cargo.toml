@@ -8,3 +8,21 @@ publish.workspace = true
 
 [dependencies]
 lai-contracts.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+libc.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+# Runs host <-> worker <-> fake Chromium end to end. It needs its own `main` because the test
+# binary is also spawned as the worker (`browser-worker ...`) and as a fake Chromium.
+[[test]]
+name = "host_worker"
+path = "tests/host_worker.rs"
+harness = false

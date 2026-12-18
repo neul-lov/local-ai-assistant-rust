@@ -1,0 +1,99 @@
+"""A scripted, deterministic stand-in engine for tests on machines without MLX / llama.cpp.
+
+Selected by ``LAI_ENGINES_FAKE=1`` in the worker's environment (see ``engines.open_engine``). The
+"model path" is a JSON file describing the behaviour; a missing or unreadable file fails the load
+like a broken model would::
+
+    {
+      "reply": "text the model answers",   # streamed in 3-character tokens
+      "never_stop": false,                 # repeat the reply until max_tokens or cancel
+      "token_delay": 0.0,                  # seconds per token
+      "load_delay": 0.0,                   # seconds spent "loading"
+      "fail_load": null,                   # message: the load raises RuntimeError
+      "fail_generate": null,               # message: generation raises RuntimeError
+      "stdout_noise": false,               # print to stdout (must land in the engine log)
+      "constrains_json": true
+    }
+
+Token counting mirrors the core's ``ScriptedLM`` (about one token per 3 characters, never zero for
+non-empty text; 4 tokens of template per message plus 2 for the generation prompt), and prompts go
+through the same ``fit_messages`` trimming as the real engines, so context overflow is real.
+"""
+
+import itertools
+import json
+import math
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+from lai_engines.engines import Event, Finished, GenParams, Piece, fit_messages
+
+TOKEN_CHARS = 3
+
+
+def approx_tokens(text: str) -> int:
+    return max(1, math.ceil(len(text) / TOKEN_CHARS)) if text else 0
+
+
+def split_tokens(text: str) -> list[str]:
+    return [text[i : i + TOKEN_CHARS] for i in range(0, len(text), TOKEN_CHARS)]
+
+
+class FakeEngine:
+    def __init__(self, path: str, context_length: int) -> None:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("fake model spec is not a JSON object")
+        self._spec: dict[str, Any] = raw
+        if raw.get("stdout_noise"):
+            print("fake engine: loading (stdout noise)", flush=True)
+        time.sleep(float(raw.get("load_delay") or 0.0))
+        if raw.get("fail_load"):
+            raise RuntimeError(str(raw["fail_load"]))
+        self.context_length = context_length
+        self.constrains_json = bool(raw.get("constrains_json", True))
+        self.closed = False
+
+    def count(self, messages: list[dict[str, str]]) -> int:
+        return sum(approx_tokens(m["content"]) + 4 for m in messages) + 2
+
+    def count_texts(self, texts: list[str]) -> list[int]:
+        return [approx_tokens(t) for t in texts]
+
+    def generate(
+        self,
+        messages: list[dict[str, str]],
+        params: GenParams,
+        cancelled: Callable[[], bool],
+        json_schema: str | None = None,
+    ) -> Iterator[Event]:
+        spec = self._spec
+        if spec.get("fail_generate"):
+            raise RuntimeError(str(spec["fail_generate"]))
+        reserve = min(params.max_tokens, self.context_length // 2)
+        _, prompt_tokens = fit_messages(messages, self.count, self.context_length - reserve)
+        max_tokens = min(params.max_tokens, self.context_length - prompt_tokens)
+        pieces = split_tokens(str(spec.get("reply") or "ok"))
+        source: Iterator[str] = itertools.cycle(pieces) if spec.get("never_stop") else iter(pieces)
+        delay = float(spec.get("token_delay") or 0.0)
+        if spec.get("stdout_noise"):
+            print("fake engine: generating (stdout noise)", flush=True)
+        produced = 0
+        reason = "stop"
+        for piece in source:
+            if delay:
+                time.sleep(delay)
+            if cancelled():
+                reason = "cancelled"
+                break
+            if produced >= max_tokens:
+                reason = "length"
+                break
+            produced += 1
+            yield Piece(piece)
+        yield Finished(reason, prompt_tokens, produced)
+
+    def close(self) -> None:
+        self.closed = True

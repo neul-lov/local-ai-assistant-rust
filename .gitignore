@@ -9,3 +9,7 @@ apps/macos/.build/
 apps/macos/.swiftpm/
 *.xcodeproj/
 /core/target/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/

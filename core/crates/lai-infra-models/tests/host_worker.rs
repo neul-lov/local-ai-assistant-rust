@@ -1,0 +1,550 @@
+//! The engine host end to end: the real Rust host, the real Python worker (`lai_engines.worker`)
+//! and the scripted fake engine (`LAI_ENGINES_FAKE=1`). Port of the host/worker parts of
+//! `tests/integration/test_model_runtime.py` (load / stream / unload, crashes, cancellation).
+//!
+//! Needs a Python 3.12+ interpreter (`LAI_TEST_PYTHON`, default `python3`).
+
+use std::collections::HashMap;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::StreamExt;
+use lai_contracts::components::model_runtime::{
+    ChatMessage, ChunkStream, EngineExit, EngineHost, EngineHostFactory, EngineLoadSpec,
+    FinishReason, GenerationChunk, GenerationRequest, ModelEngine, ModelFormat,
+};
+use lai_contracts::errors::{ErrorCode, ErrorKind, LaiResult};
+use lai_infra_models::{
+    EngineHostConfig, FootprintFn, SubprocessEngineHost, SubprocessEngineHostFactory,
+};
+use serde_json::json;
+use tempfile::TempDir;
+use uuid::Uuid;
+
+const LIMIT: Duration = Duration::from_secs(60);
+
+fn engines_src() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engines/src")
+}
+
+fn python() -> PathBuf {
+    std::env::var_os("LAI_TEST_PYTHON")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("python3"))
+}
+
+struct Fixture {
+    tmp: TempDir,
+    exits: Arc<Mutex<Vec<EngineExit>>>,
+    measured: Arc<Mutex<Vec<i64>>>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self {
+            tmp: TempDir::new().unwrap(),
+            exits: Arc::default(),
+            measured: Arc::default(),
+        }
+    }
+
+    fn config(&self) -> EngineHostConfig {
+        let mut env: HashMap<String, String> = std::env::vars().collect();
+        env.insert(
+            "PYTHONPATH".into(),
+            engines_src().to_string_lossy().into_owned(),
+        );
+        env.insert("LAI_ENGINES_FAKE".into(), "1".into());
+        let measured = Arc::clone(&self.measured);
+        let footprint: FootprintFn = Arc::new(move |pid| {
+            measured.lock().unwrap().push(pid);
+            Some(123_456)
+        });
+        let mut config = EngineHostConfig::new(self.log_path(), 30.0, footprint);
+        config.python = python();
+        config.env = Some(env);
+        config
+    }
+
+    fn log_path(&self) -> PathBuf {
+        self.tmp.path().join("logs/engine.log")
+    }
+
+    fn host(&self) -> SubprocessEngineHost {
+        self.host_with(self.config())
+    }
+
+    fn host_with(&self, config: EngineHostConfig) -> SubprocessEngineHost {
+        let host = SubprocessEngineHost::new(config);
+        let exits = Arc::clone(&self.exits);
+        host.set_exit_handler(Box::new(move |exit| exits.lock().unwrap().push(exit)));
+        host
+    }
+
+    fn model(&self, spec: serde_json::Value) -> String {
+        let path = self
+            .tmp
+            .path()
+            .join(format!("model-{}.json", Uuid::new_v4()));
+        std::fs::write(&path, spec.to_string()).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn exits(&self) -> Vec<EngineExit> {
+        self.exits.lock().unwrap().clone()
+    }
+}
+
+fn load_spec(path: &str, context_length: i64) -> EngineLoadSpec {
+    EngineLoadSpec {
+        engine: ModelEngine::LlamaCpp,
+        format: ModelFormat::Gguf,
+        path: path.to_string(),
+        context_length,
+        memory_limit_bytes: 1 << 30,
+    }
+}
+
+fn request(text: &str, max_tokens: i64) -> GenerationRequest {
+    GenerationRequest {
+        id: Uuid::new_v4(),
+        messages: vec![ChatMessage::user(text)],
+        temperature: 0.0,
+        top_p: 1.0,
+        top_k: 0,
+        max_tokens,
+        json_schema: None,
+    }
+}
+
+fn pid_alive(pid: i64) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn sigkill(pid: i64) {
+    let status = std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+async fn wait_until(mut predicate: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !predicate() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "condition not reached in time"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn collect(mut stream: ChunkStream) -> (String, LaiResult<GenerationChunk>) {
+    let mut text = String::new();
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(chunk) if chunk.finished => return (text, Ok(chunk)),
+            Ok(chunk) => text.push_str(&chunk.text),
+            Err(err) => return (text, Err(err)),
+        }
+    }
+    panic!("stream ended without a final chunk")
+}
+
+async fn run<F: std::future::Future<Output = ()>>(test: F) {
+    tokio::time::timeout(LIMIT, test)
+        .await
+        .expect("test timed out");
+}
+
+#[tokio::test]
+async fn load_stream_count_and_unload() {
+    run(async {
+        let fx = Fixture::new();
+        let host = fx.host();
+        assert!(!host.alive() && host.pid().is_none() && host.resident_bytes().is_none());
+        let model = fx.model(json!({"reply": "hello from the fake engine", "stdout_noise": true}));
+        let info = host.load(load_spec(&model, 2048)).await.unwrap();
+        let pid = info.pid;
+        assert_eq!(host.pid(), Some(pid));
+        assert!(host.alive() && pid != i64::from(std::process::id()) && pid_alive(pid));
+        assert_eq!(info.context_length, 2048);
+        assert!(info.constrains_json && info.load_seconds >= 0.0);
+        assert_eq!(host.resident_bytes(), Some(123_456));
+        assert_eq!(*fx.measured.lock().unwrap(), vec![pid]);
+
+        let req = request("hello world", 24);
+        let id = req.id;
+        let (text, done) = collect(host.generate(req).await.unwrap()).await;
+        let done = done.unwrap();
+        assert_eq!(text, "hello from the fake engine");
+        assert_eq!(done.id, id);
+        assert_eq!(done.finish_reason, Some(FinishReason::Stop));
+        assert_eq!(done.completion_tokens, Some(9));
+        assert_eq!(done.prompt_tokens, Some(4 + 4 + 2)); // ceil(11/3) + template + generation prompt
+
+        let limited = collect(host.generate(request("hi", 3)).await.unwrap())
+            .await
+            .1
+            .unwrap();
+        assert_eq!(limited.finish_reason, Some(FinishReason::Length));
+        assert_eq!(limited.completion_tokens, Some(3));
+
+        let tokens = host
+            .count_tokens(vec![ChatMessage::system("abcdef"), ChatMessage::user("x")])
+            .await
+            .unwrap();
+        assert_eq!(tokens, (2 + 4) + (1 + 4) + 2);
+        assert_eq!(
+            host.count_texts(vec!["abcd".into(), String::new(), "x".into()])
+                .await
+                .unwrap(),
+            vec![2, 0, 1]
+        );
+        assert_eq!(host.count_texts(vec![]).await.unwrap(), Vec::<i64>::new());
+
+        host.shutdown(10.0).await;
+        assert!(!host.alive() && host.resident_bytes().is_none());
+        wait_until(|| !pid_alive(pid)).await;
+        let exits = fx.exits();
+        assert_eq!(exits.len(), 1);
+        assert_eq!(exits[0].pid, pid);
+        assert!(exits[0].expected);
+        assert_eq!(exits[0].detail, "unloaded");
+        assert_eq!(exits[0].returncode, Some(0));
+
+        // library prints went to the private engine log, never to the event pipe
+        let log = std::fs::read_to_string(fx.log_path()).unwrap();
+        assert!(log.contains("stdout noise"), "{log}");
+        let mode = std::fs::metadata(fx.log_path())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        let err = host.count_texts(vec!["a".into()]).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::ModelCrashed);
+        assert_eq!(err.message, "the engine process is not running");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn load_failure_is_reported_and_the_worker_stops() {
+    run(async {
+        let fx = Fixture::new();
+        let host = fx.host();
+        let missing = fx.tmp.path().join("missing.json");
+        let err = host
+            .load(load_spec(missing.to_str().unwrap(), 2048))
+            .await
+            .unwrap_err();
+        assert!(err.is(ErrorKind::ModelLoad));
+        assert_eq!(err.message, "the engine could not load the model");
+        let detail = err.details["error"].as_str().unwrap().to_string();
+        assert!(detail.starts_with("FileNotFoundError"), "{detail}");
+        assert!(!host.alive());
+        let exits = fx.exits();
+        assert_eq!(exits.len(), 1);
+        assert!(exits[0].expected && exits[0].detail == "unloaded");
+
+        // a host is single-use
+        let again = host
+            .load(load_spec(&fx.model(json!({})), 2048))
+            .await
+            .unwrap_err();
+        assert!(again.is(ErrorKind::Conflict));
+        assert_eq!(again.message, "this engine host has already been used");
+
+        let host = fx.host();
+        let err = host
+            .load(load_spec(
+                &fx.model(json!({"fail_load": "bad weights"})),
+                2048,
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(err.details["error"], "RuntimeError: bad weights");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn load_timeout_kills_the_worker() {
+    run(async {
+        let fx = Fixture::new();
+        let mut config = fx.config();
+        config.load_timeout = 0.5;
+        let host = fx.host_with(config);
+        let model = fx.model(json!({"load_delay": 30}));
+        let err = host.load(load_spec(&model, 2048)).await.unwrap_err();
+        assert!(err.is(ErrorKind::ModelLoad));
+        assert_eq!(err.message, "loading the model timed out");
+        assert_eq!(err.details["timeout_s"], 0.5);
+        host.wait_exited().await;
+        let exits = fx.exits();
+        assert_eq!(exits.len(), 1);
+        assert!(exits[0].expected);
+        assert_eq!(exits[0].detail, "load timed out");
+        assert_eq!(exits[0].returncode, Some(-9));
+        assert!(!pid_alive(exits[0].pid));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn abandoned_load_kills_the_worker() {
+    run(async {
+        let fx = Fixture::new();
+        let host = fx.host();
+        let model = fx.model(json!({"load_delay": 30}));
+        let abandoned = tokio::time::timeout(
+            Duration::from_millis(1500),
+            host.load(load_spec(&model, 2048)),
+        )
+        .await;
+        assert!(abandoned.is_err());
+        host.wait_exited().await;
+        let exits = fx.exits();
+        assert_eq!(exits.len(), 1);
+        assert!(exits[0].expected && exits[0].detail == "load aborted");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn spawn_failure_is_a_load_error() {
+    run(async {
+        let fx = Fixture::new();
+        let mut config = fx.config();
+        config.python = fx.tmp.path().join("no-such-python");
+        let host = fx.host_with(config);
+        let err = host
+            .load(load_spec(&fx.model(json!({})), 2048))
+            .await
+            .unwrap_err();
+        assert!(err.is(ErrorKind::ModelLoad));
+        assert_eq!(err.message, "the engine process could not be started");
+        assert!(!host.alive() && fx.exits().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn crash_during_generation_fails_the_request_cleanly() {
+    run(async {
+        let fx = Fixture::new();
+        let host = fx.host();
+        let model = fx.model(json!({"reply": "abc", "never_stop": true, "token_delay": 0.005}));
+        let info = host.load(load_spec(&model, 32768)).await.unwrap();
+        let mut stream = host.generate(request("go", 30000)).await.unwrap();
+        assert!(!stream.next().await.unwrap().unwrap().finished);
+        sigkill(info.pid);
+        let err = loop {
+            match stream.next().await.expect("stream ended without an error") {
+                Ok(chunk) => assert!(!chunk.finished),
+                Err(err) => break err,
+            }
+        };
+        assert_eq!(err.code, ErrorCode::ModelCrashed);
+        assert!(err.retryable());
+        assert_eq!(err.message, "the engine process exited during generation");
+        assert!(stream.next().await.is_none());
+        host.wait_exited().await;
+        assert!(!host.alive());
+        let exits = fx.exits();
+        assert_eq!(exits.len(), 1);
+        assert!(!exits[0].expected);
+        assert_eq!(exits[0].returncode, Some(-9));
+        assert_eq!(
+            exits[0].detail,
+            "engine process exited unexpectedly (returncode -9)"
+        );
+        // calls after the crash fail fast
+        let err = host.generate(request("again", 4)).await.err().unwrap();
+        assert_eq!(err.code, ErrorCode::ModelCrashed);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn crash_while_idle_is_reported_through_the_exit_handler() {
+    run(async {
+        let fx = Fixture::new();
+        let host = fx.host();
+        let info = host
+            .load(load_spec(&fx.model(json!({})), 2048))
+            .await
+            .unwrap();
+        sigkill(info.pid);
+        host.wait_exited().await;
+        let exits = fx.exits();
+        assert_eq!(exits.len(), 1);
+        assert!(!exits[0].expected && exits[0].pid == info.pid);
+        host.shutdown(1.0).await; // no-op once exited
+        host.kill("late"); // no-op once exited
+        assert_eq!(fx.exits().len(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cancel_by_id_keeps_the_partial_reply_and_the_engine_stays_usable() {
+    run(async {
+        let fx = Fixture::new();
+        let host = fx.host();
+        let model = fx.model(json!({"reply": "abc", "never_stop": true, "token_delay": 0.005}));
+        host.load(load_spec(&model, 32768)).await.unwrap();
+        let req = request("go", 30000);
+        let id = req.id;
+        let mut stream = host.generate(req).await.unwrap();
+        for _ in 0..3 {
+            assert!(!stream.next().await.unwrap().unwrap().finished);
+        }
+        // counting is answered while the generation runs
+        assert_eq!(
+            host.count_texts(vec!["abcdef".into()]).await.unwrap(),
+            vec![2]
+        );
+        host.cancel(id).await;
+        let (_, done) = collect(stream).await;
+        let done = done.unwrap();
+        assert_eq!(done.finish_reason, Some(FinishReason::Cancelled));
+        let produced = done.completion_tokens.unwrap();
+        assert!((3..30000).contains(&produced), "{produced}");
+
+        let again = collect(host.generate(request("again", 5)).await.unwrap())
+            .await
+            .1
+            .unwrap();
+        assert_eq!(again.finish_reason, Some(FinishReason::Length));
+        assert_eq!(again.completion_tokens, Some(5));
+        host.shutdown(10.0).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn dropping_the_stream_cancels_the_generation() {
+    run(async {
+        let fx = Fixture::new();
+        let host = fx.host();
+        let model = fx.model(json!({"reply": "abc", "never_stop": true, "token_delay": 0.005}));
+        host.load(load_spec(&model, 32768)).await.unwrap();
+        let mut stream = host.generate(request("go", 30000)).await.unwrap();
+        assert!(!stream.next().await.unwrap().unwrap().finished);
+        drop(stream); // client went away
+                      // the next generation waits for the drain instead of finding the engine busy
+        let next = collect(host.generate(request("next", 4)).await.unwrap())
+            .await
+            .1
+            .unwrap();
+        assert_eq!(next.completion_tokens, Some(4));
+        host.shutdown(10.0).await;
+        assert_eq!(fx.exits()[0].detail, "unloaded");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn busy_engine_duplicate_ids_and_generation_errors() {
+    run(async {
+        let fx = Fixture::new();
+        let host = fx.host();
+        let model = fx.model(json!({"reply": "abc", "never_stop": true, "token_delay": 0.01}));
+        host.load(load_spec(&model, 512)).await.unwrap();
+        let first = request("go", 200);
+        let mut stream = host.generate(first.clone()).await.unwrap();
+        assert!(!stream.next().await.unwrap().unwrap().finished);
+
+        let dup = host.generate(first.clone()).await.err().unwrap();
+        assert!(dup.is(ErrorKind::Conflict));
+        assert_eq!(dup.message, "duplicate generation id");
+
+        let busy = collect(host.generate(request("second", 5)).await.unwrap())
+            .await
+            .1;
+        let busy = busy.unwrap_err();
+        assert!(busy.is(ErrorKind::Conflict));
+        assert_eq!(busy.message, "engine busy");
+
+        host.cancel(first.id).await;
+        assert_eq!(
+            collect(stream).await.1.unwrap().finish_reason,
+            Some(FinishReason::Cancelled)
+        );
+
+        // the latest message alone does not fit the 512-token context
+        let overflow = collect(host.generate(request(&"x".repeat(3000), 8)).await.unwrap())
+            .await
+            .1
+            .unwrap_err();
+        assert!(overflow.is(ErrorKind::ContextOverflow));
+        assert_eq!(overflow.code, ErrorCode::ContextOverflow);
+        assert!(
+            overflow.message.contains("504-token context budget"),
+            "{}",
+            overflow.message
+        );
+        host.shutdown(10.0).await;
+
+        let host = fx.host();
+        host.load(load_spec(&fx.model(json!({"fail_generate": "boom"})), 512))
+            .await
+            .unwrap();
+        let failed = collect(host.generate(request("hi", 5)).await.unwrap())
+            .await
+            .1
+            .unwrap_err();
+        assert!(failed.is(ErrorKind::Model));
+        assert_eq!(failed.message, "the engine failed while generating");
+        assert_eq!(failed.details["error"], "RuntimeError: boom");
+        host.shutdown(10.0).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn kill_reports_an_expected_exit_with_the_reason() {
+    run(async {
+        let fx = Fixture::new();
+        let host = fx.host();
+        let info = host
+            .load(load_spec(&fx.model(json!({})), 2048))
+            .await
+            .unwrap();
+        host.kill("memory cap exceeded");
+        host.wait_exited().await;
+        let exits = fx.exits();
+        assert_eq!(exits.len(), 1);
+        assert!(exits[0].expected);
+        assert_eq!(exits[0].detail, "memory cap exceeded");
+        assert!(!pid_alive(info.pid));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn dropping_the_host_ends_the_worker() {
+    run(async {
+        let fx = Fixture::new();
+        let factory = SubprocessEngineHostFactory::new(fx.config());
+        let host = factory.create();
+        let info = host
+            .load(load_spec(&fx.model(json!({})), 2048))
+            .await
+            .unwrap();
+        assert!(pid_alive(info.pid));
+        drop(host); // like the core going away: the worker sees EOF on stdin and exits
+        wait_until(|| !pid_alive(info.pid)).await;
+    })
+    .await;
+}
