@@ -1,0 +1,635 @@
+//! Builds and runs the Agent Core process (port of `lai_core.bootstrap.app`).
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::FutureExt;
+use log::Level;
+use tokio::task::JoinHandle;
+
+use lai_agent::agent::AgentService;
+use lai_agent::browser::{BrowserConfig, BrowserManager, HostFactory};
+use lai_agent::browser_tools::build_browser_tools;
+use lai_agent::phase3_handlers::Phase3Handlers;
+use lai_agent::phase4_handlers::Phase4Handlers;
+use lai_agent::runtime_handlers::{RuntimeHandlers, RuntimeHandlersConfig};
+use lai_agent::tools::{build_default_tools, ToolRegistry};
+use lai_application::chat_service::ChatService;
+use lai_application::consolidation::ConsolidationService;
+use lai_application::context_manager::ContextManager;
+use lai_application::dispatcher::RequestRouter;
+use lai_application::handlers::SystemHandlers;
+use lai_application::lifecycle::{AuditLifecycleMarker, LifecycleManager};
+use lai_application::llm::RuntimeLanguageModel;
+use lai_application::memory::ModelMemoryGovernor;
+use lai_application::memory_manager::MemoryManager;
+use lai_application::model_service::ModelService;
+use lai_application::notifications::NotificationService;
+use lai_application::permissions::PermissionService;
+use lai_application::settings_service::SettingsService;
+use lai_application::tasks::TaskRegistry;
+use lai_contracts::audit::AuditSink;
+use lai_contracts::components::browser::BrowserWorkerHost;
+use lai_contracts::components::context::ContextStore;
+use lai_contracts::components::model_runtime::{EngineHostFactory, ModelCatalog};
+use lai_contracts::errors::{LaiError, LaiResult};
+use lai_contracts::lifecycle::Component;
+use lai_contracts::security::PeerVerifier;
+use lai_contracts::version::CORE_VERSION;
+use lai_contracts::{json_map, JsonValue};
+use lai_infra_browser::{find_chromium, SubprocessBrowserHost, WorkerCommand};
+use lai_infra_db::{
+    SqliteAgentStore, SqliteAuditLog, SqliteChatStore, SqliteContextStore, SqliteDatabase,
+    SqliteMemoryStore, SqliteModelRegistry, SqliteNotificationOutbox, SqlitePermissionGrantStore,
+    SqliteSettingsStore,
+};
+use lai_infra_ipc::UnixSocketIpcServer;
+use lai_infra_models::{EngineHostConfig, FilesystemModelCatalog, SubprocessEngineHostFactory};
+use lai_infrastructure::logging::{log_exception, ExceptionInfo};
+use lai_infrastructure::{log_event, AppSettings};
+use lai_platform::paths::ensure_private_dir;
+use lai_platform::process_memory::{
+    group_footprint, model_process_bytes, process_group_members, HostMemoryProbe,
+};
+use lai_platform::{require_darwin, DarwinPeerVerifier};
+
+use crate::adapters::{engine_python, process_env, ModelRegistryAdapter, ServerConnections};
+
+const LOGGER: &str = "lai_core.bootstrap.app";
+/// Set to `1` to run `serve` on a platform other than macOS (tests and development only).
+pub const ALLOW_NON_DARWIN_ENV: &str = "LAI_ALLOW_NON_DARWIN";
+const HOUSEKEEPING_EVERY: Duration = Duration::from_secs(6 * 3600);
+const RECOVERY_EVERY: Duration = Duration::from_secs(15);
+
+/// `require_darwin()`, unless `LAI_ALLOW_NON_DARWIN=1`.
+pub fn require_platform() -> LaiResult<()> {
+    if std::env::var(ALLOW_NON_DARWIN_ENV).is_ok_and(|v| v == "1") {
+        return Ok(());
+    }
+    require_darwin()
+}
+
+pub fn prepare_directories(settings: &AppSettings) -> LaiResult<()> {
+    for directory in [
+        settings.base_dir.clone(),
+        settings.run_dir(),
+        settings.data_dir(),
+        settings.backup_dir(),
+        settings.quarantine_dir(),
+        settings.log_dir(),
+        settings.models_dir(),
+        settings.uploads_dir(),
+    ] {
+        ensure_private_dir(&directory)?;
+    }
+    Ok(())
+}
+
+/// Python truthiness of a setting value.
+fn truthy(value: &JsonValue) -> bool {
+    match value {
+        JsonValue::Null => false,
+        JsonValue::Bool(b) => *b,
+        JsonValue::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        JsonValue::String(s) => !s.is_empty(),
+        JsonValue::Array(a) => !a.is_empty(),
+        JsonValue::Object(o) => !o.is_empty(),
+    }
+}
+
+fn log_error(event: &str, err: &LaiError) {
+    log_exception(LOGGER, event, &ExceptionInfo::from_lai_error(err), None);
+}
+
+/// Component graph (start order):
+///
+/// instance_lock -> database -> audit_marker -> settings -> model_runtime -> browser ->
+/// notifications -> ipc_server
+///
+/// Stopped in reverse: the IPC server stops accepting work before the model is unloaded.
+///
+/// Every component stays reachable as a field, like the Python object's attributes (tests and
+/// diagnostics); some are only used during wiring.
+#[allow(dead_code)]
+pub struct CoreApplication {
+    pub settings: AppSettings,
+    pub database: Arc<SqliteDatabase>,
+    pub audit_log: Arc<SqliteAuditLog>,
+    pub router: Arc<RequestRouter>,
+    pub ipc_server: Arc<UnixSocketIpcServer>,
+    pub tasks: TaskRegistry,
+    pub settings_service: Arc<SettingsService>,
+    pub governor: Arc<ModelMemoryGovernor>,
+    pub catalog: Arc<dyn ModelCatalog>,
+    pub model_service: Arc<ModelService>,
+    pub permissions: Arc<PermissionService>,
+    pub chat_store: Arc<SqliteChatStore>,
+    pub memory: Arc<MemoryManager>,
+    pub tools: Arc<ToolRegistry>,
+    pub chromium: Option<String>,
+    pub browser: BrowserManager,
+    pub notifications: Arc<NotificationService>,
+    pub agent_store: Arc<SqliteAgentStore>,
+    pub agent: AgentService,
+    pub context_store: Arc<SqliteContextStore>,
+    pub context: Arc<ContextManager>,
+    pub consolidation: Arc<ConsolidationService>,
+    pub chat: Arc<ChatService>,
+    pub lifecycle: Arc<LifecycleManager>,
+    background: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl CoreApplication {
+    /// Python `CoreApplication(settings, peer_verifier=None, router=None)`.
+    pub fn new(
+        settings: AppSettings,
+        peer_verifier: Option<Arc<dyn PeerVerifier>>,
+        router: Option<Arc<RequestRouter>>,
+    ) -> LaiResult<Self> {
+        require_platform()?;
+        prepare_directories(&settings)?;
+        let instance_lock = Arc::new(lai_platform::InstanceLock::new(settings.lock_path()));
+        let database = Arc::new(SqliteDatabase::new(
+            settings.database_path(),
+            settings.backup_dir(),
+            settings.quarantine_dir(),
+            settings.database.clone(),
+        ));
+        let audit_log = Arc::new(SqliteAuditLog::new(database.clone()));
+        let audit: Arc<dyn AuditSink> = audit_log.clone();
+        let settings_store = Arc::new(SqliteSettingsStore::new(database.clone()));
+        let router = router.unwrap_or_else(|| Arc::new(RequestRouter::new()));
+        let ipc_server = Arc::new(UnixSocketIpcServer::new(
+            settings.socket_path(),
+            settings.token_path(),
+            settings.ipc.clone(),
+            router.clone(),
+            peer_verifier.unwrap_or_else(|| Arc::new(DarwinPeerVerifier::default())),
+            audit.clone(),
+            CORE_VERSION,
+        ));
+
+        // ---- Phase 2: model runtime and services
+        let tasks = TaskRegistry::new();
+        let settings_service = Arc::new(SettingsService::new(
+            settings_store,
+            settings.resources.model_memory_budget_bytes,
+        ));
+        let s = settings_service.clone();
+        let governor = Arc::new(ModelMemoryGovernor::new(
+            Arc::new(move || s.model_budget_bytes()),
+            Arc::new(HostMemoryProbe::new()?),
+        ));
+        let g = Arc::downgrade(&governor);
+        settings_service.set_reserved_source(Arc::new(move || {
+            g.upgrade().map_or(0, |g| g.reserved_bytes())
+        }));
+        let model_registry = Arc::new(SqliteModelRegistry::new(database.clone()));
+        let catalog: Arc<dyn ModelCatalog> = Arc::new(FilesystemModelCatalog::new(
+            settings.models_dir(),
+            settings
+                .models
+                .search_paths
+                .iter()
+                .map(|p| expand_user(p))
+                .collect(),
+            Arc::new(ModelRegistryAdapter(model_registry)),
+        ));
+        let s = settings_service.clone();
+        let s2 = settings_service.clone();
+        let model_service = ModelService::new(
+            catalog.clone(),
+            Self::engine_host_factory(&settings),
+            governor.clone(),
+            tasks.clone(),
+            audit.clone(),
+            settings.models.clone(),
+            Arc::new(move || s.inference_params()),
+            Some(Arc::new(move || s2.startup_model())),
+        );
+        let value = {
+            let s = settings_service.clone();
+            move |key: &str| s.get(key)
+        };
+        let int = {
+            let value = value.clone();
+            move |key: &'static str| {
+                let value = value.clone();
+                move || value(key).as_i64().unwrap_or_default()
+            }
+        };
+        let flag = {
+            let value = value.clone();
+            move |key: &'static str| {
+                let value = value.clone();
+                move || truthy(&value(key))
+            }
+        };
+        let permissions = Arc::new(PermissionService::new(
+            Arc::new(SqlitePermissionGrantStore::new(database.clone())),
+            audit.clone(),
+            tasks.clone(),
+            Arc::new(int("permissions.approval_timeout_seconds")),
+        ));
+        let chat_store = Arc::new(SqliteChatStore::new(database.clone()));
+
+        // ---- Phase 3: long-term memory, agent core, context lifecycle
+        let llm = Arc::new(RuntimeLanguageModel::new(model_service.clone()));
+        let memory_store = Arc::new(SqliteMemoryStore::new(database.clone()));
+        let memory = Arc::new(
+            MemoryManager::new(memory_store, audit.clone())
+                .with_agent_reads_sensitive(Arc::new(flag("memory.agent_can_read_sensitive"))),
+        );
+        let tool_timeout = int("agent.tool_timeout_seconds");
+        let tools = Arc::new(ToolRegistry::with_timeout_cap(
+            Some(permissions.clone()),
+            Arc::new(move || tool_timeout() as f64),
+        ));
+        build_default_tools(&tools, memory.clone())?;
+
+        // ---- Phase 4: browser manager (memory accounted apart from the model budget) and UI push
+        let chromium = if settings.browser.enabled {
+            find_chromium(settings.browser.chromium_path.as_deref())
+        } else {
+            None
+        };
+        let host_factory: Option<HostFactory> = match &chromium {
+            Some(executable) => Some(Self::browser_host_factory(&settings, executable.clone())?),
+            None => None,
+        };
+        let browser = BrowserManager::new(BrowserConfig {
+            host_factory,
+            executable: chromium.clone(),
+            setting: Arc::new(value.clone()),
+            audit: audit.clone(),
+            uploads_dir: settings.uploads_dir(),
+            max_upload_bytes: settings.browser.max_upload_bytes,
+            footprint: Arc::new(|pgid| {
+                let (bytes, count) = group_footprint(pgid as i32);
+                (bytes, count as i64)
+            }),
+            backend: "cdp-pipe".into(),
+            config_enabled: settings.browser.enabled,
+        });
+        build_browser_tools(&tools, browser.clone())?;
+        let notifications = NotificationService::new(
+            Arc::new(SqliteNotificationOutbox::new(database.clone())),
+            permissions.clone(),
+            Arc::new(value.clone()),
+        );
+        notifications.attach(Arc::new(ServerConnections(ipc_server.clone())));
+        permissions.add_listener(notifications.approval_listener());
+        let n = notifications.clone();
+        browser.add_on_closed(Arc::new(move |session_id, reason| {
+            let n = n.clone();
+            async move {
+                if let Err(err) = n.on_browser_closed(session_id, &reason).await {
+                    log_error("ui.browser_notification_failed", &err);
+                }
+            }
+            .boxed()
+        }));
+        let agent_store = Arc::new(SqliteAgentStore::new(database.clone()));
+        let agent = AgentService::with_limits(
+            agent_store.clone(),
+            tools.clone(),
+            memory.clone(),
+            llm.clone(),
+            tasks.clone(),
+            audit.clone(),
+            Arc::new(int("agent.max_steps")),
+            Arc::new(int("agent.max_tool_calls")),
+        );
+        let b = browser.clone();
+        agent.add_on_finished(Arc::new(move |task_id| {
+            let b = b.clone();
+            async move { b.close_for_task(task_id).await }.boxed()
+        }));
+        let n = notifications.clone();
+        agent.add_observer(Arc::new(move |record| {
+            let n = n.clone();
+            async move {
+                if let Err(err) = n.on_task(&record).await {
+                    log_error("ui.task_notification_failed", &err);
+                }
+            }
+            .boxed()
+        }));
+        let context_store = Arc::new(SqliteContextStore::new(database.clone()));
+        let context = Arc::new(
+            ContextManager::new(
+                context_store.clone(),
+                chat_store.clone(),
+                memory.clone(),
+                llm.clone(),
+                Arc::new(int("memory.context_token_budget")),
+            )
+            .with_retrieval_max(Arc::new(int("memory.retrieval_max_items"))),
+        );
+        let consolidation = ConsolidationService::new(
+            context_store.clone(),
+            memory.clone(),
+            context.clone(),
+            Some(agent_store.clone()),
+            tasks.clone(),
+            audit.clone(),
+        );
+        let chat = Arc::new(
+            ChatService::new(
+                chat_store.clone(),
+                model_service.clone(),
+                Arc::new(flag("memory.persist_chat")),
+                memory.clone(),
+                context.clone(),
+                consolidation.clone(),
+            )
+            .with_auto_consolidate(Arc::new(flag("memory.auto_consolidate"))),
+        );
+        let components: Vec<Arc<dyn Component>> = vec![
+            instance_lock,
+            database.clone(),
+            Arc::new(AuditLifecycleMarker::new(audit.clone(), CORE_VERSION)),
+            settings_service.clone(),
+            model_service.clone(),
+            Arc::new(browser.clone()),
+            notifications.clone(),
+            ipc_server.clone(),
+        ];
+        let lifecycle = Arc::new(LifecycleManager::new(components, 10.0)?);
+
+        let app = Self {
+            settings,
+            database,
+            audit_log,
+            router,
+            ipc_server,
+            tasks,
+            settings_service,
+            governor,
+            catalog,
+            model_service,
+            permissions,
+            chat_store,
+            memory,
+            tools,
+            chromium,
+            browser,
+            notifications,
+            agent_store,
+            agent,
+            context_store,
+            context,
+            consolidation,
+            chat,
+            lifecycle,
+            background: Mutex::new(Vec::new()),
+        };
+        app.register_runtime_handlers()?;
+        let handlers = Arc::new(SystemHandlers::new(
+            app.lifecycle.clone(),
+            app.database.clone(),
+            audit,
+            CORE_VERSION,
+        ));
+        // Python registers each of the three only when the router has none yet.
+        let registered = app.router.registered_types();
+        let h = handlers.clone();
+        if !registered.contains("system.ping") {
+            app.router.register("system.ping", move |r, c| {
+                let h = h.clone();
+                async move { h.ping(&r, &c).await }
+            })?;
+        }
+        let h = handlers.clone();
+        if !registered.contains("system.health") {
+            app.router.register("system.health", move |r, c| {
+                let h = h.clone();
+                async move { h.health(&r, &c).await }
+            })?;
+        }
+        let h = handlers;
+        if !registered.contains("storage.backup") {
+            app.router.register("storage.backup", move |r, c| {
+                let h = h.clone();
+                async move { h.backup(&r, &c).await }
+            })?;
+        }
+        Ok(app)
+    }
+
+    fn engine_host_factory(settings: &AppSettings) -> Arc<dyn EngineHostFactory> {
+        let exe = std::env::current_exe().ok();
+        let found = engine_python(exe.as_deref(), &process_env());
+        let mut config = EngineHostConfig::new(
+            settings.engine_log_path(),
+            settings.models.load_timeout_seconds,
+            Arc::new(|pid| model_process_bytes(pid as i32)),
+        );
+        config.python = found.python;
+        config.env = found.env;
+        Arc::new(SubprocessEngineHostFactory::new(config))
+    }
+
+    fn browser_host_factory(settings: &AppSettings, executable: String) -> LaiResult<HostFactory> {
+        let worker = WorkerCommand::current_exe().map_err(|e| {
+            LaiError::config("could not locate the core executable for the browser worker")
+                .detail("error", e.to_string())
+        })?;
+        let run_dir = settings.run_dir();
+        let log_path = settings.browser_log_path();
+        Ok(Arc::new(move || -> Arc<dyn BrowserWorkerHost> {
+            Arc::new(SubprocessBrowserHost::new(
+                worker.clone(),
+                executable.clone(),
+                run_dir.clone(),
+                log_path.clone(),
+                Arc::new(|pgid| {
+                    process_group_members(pgid as i32)
+                        .into_iter()
+                        .map(i64::from)
+                        .collect()
+                }),
+            ))
+        }))
+    }
+
+    fn register_runtime_handlers(&self) -> LaiResult<()> {
+        let health: Arc<dyn lai_contracts::dispatch::HealthProvider> = self.lifecycle.clone();
+        let h = Arc::new(RuntimeHandlers::new(RuntimeHandlersConfig {
+            models: self.model_service.clone(),
+            catalog: self.catalog.clone(),
+            chat: self.chat.clone(),
+            chat_store: self.chat_store.clone(),
+            settings: self.settings_service.clone(),
+            tasks: self.tasks.clone(),
+            permissions: self.permissions.clone(),
+            governor: self.governor.clone(),
+            health,
+            audit: self.audit_log.clone(),
+            models_dir: self.settings.models_dir(),
+            memory: self.memory.clone(),
+            agent: Some(self.agent.clone()),
+        }));
+        let p3 = Arc::new(Phase3Handlers::new(
+            self.agent.clone(),
+            self.memory.clone(),
+            self.chat.clone(),
+            self.consolidation.clone(),
+            self.audit_log.clone(),
+            self.settings.data_dir().join("exports"),
+        ));
+        let p4 = Arc::new(Phase4Handlers::new(
+            self.browser.clone(),
+            self.notifications.clone(),
+        ));
+        h.register_plain(&self.router)?;
+        p3.register_plain(&self.router)?;
+        p4.register(&self.router)?;
+        h.register_streaming(&self.router)?;
+        p3.register_streaming(&self.router)?;
+        Ok(())
+    }
+
+    pub async fn start(self: &Arc<Self>) -> LaiResult<()> {
+        self.lifecycle.start().await?;
+        // Agent tasks a crash left running become `interrupted` (resumable); their in-flight
+        // steps are marked `unknown_outcome` so a resume never silently repeats a side effect.
+        self.agent.recover().await?;
+        let housekeeping = tokio::spawn(self.clone().housekeeping_loop());
+        let recovery = tokio::spawn(self.clone().recovery_loop());
+        self.background
+            .lock()
+            .expect("background lock")
+            .extend([housekeeping, recovery]);
+        log_event(
+            LOGGER,
+            Level::Info,
+            "core.ready",
+            json_map! {"socket" => self.settings.socket_path().display().to_string()},
+        );
+        Ok(())
+    }
+
+    /// Retention and working-memory expiry: applied at start and every 6 hours.
+    async fn housekeeping_loop(self: Arc<Self>) {
+        loop {
+            let days = self
+                .settings_service
+                .get("memory.retention_days")
+                .as_i64()
+                .unwrap_or_default();
+            let result: LaiResult<()> = async {
+                let removed = self.chat.prune_expired(days).await?;
+                if removed > 0 {
+                    log_event(
+                        LOGGER,
+                        Level::Info,
+                        "memory.pruned",
+                        json_map! {"messages" => removed, "retention_days" => days},
+                    );
+                }
+                let expired = self.memory.expire_working().await?;
+                if expired > 0 {
+                    log_event(
+                        LOGGER,
+                        Level::Info,
+                        "memory.working_expired",
+                        json_map! {"memories" => expired},
+                    );
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(err) = result {
+                log_error("memory.prune_failed", &err);
+            }
+            tokio::time::sleep(HOUSEKEEPING_EVERY).await;
+        }
+    }
+
+    /// Finish consolidation runs a crash interrupted. Extraction needs the model's tokenizer, so
+    /// this waits until a model is loaded; runs stay safely parked (old context still in use).
+    async fn recovery_loop(self: Arc<Self>) {
+        loop {
+            if self.model_service.loaded_model_id().is_some() {
+                match self.context_store.open_runs().await {
+                    Ok(runs) if runs.is_empty() => return,
+                    Ok(_) => match self.consolidation.resume_open().await {
+                        Ok(reports) => {
+                            for report in reports {
+                                log_event(
+                                    LOGGER,
+                                    Level::Info,
+                                    "context.recovered",
+                                    json_map! {"run_id" => report.run_id.to_string()},
+                                );
+                            }
+                        }
+                        Err(err) => log_error("context.recovery_failed", &err),
+                    },
+                    Err(err) => log_error("context.recovery_failed", &err),
+                }
+            }
+            tokio::time::sleep(RECOVERY_EVERY).await;
+        }
+    }
+
+    pub async fn stop(&self) -> LaiResult<()> {
+        let tasks: Vec<JoinHandle<()>> =
+            std::mem::take(&mut *self.background.lock().expect("background lock"));
+        for task in tasks {
+            task.abort();
+            let _ = task.await;
+        }
+        // Agent tasks run on their own (not inside an IPC request): stop them before the database
+        // closes, leaving them interrupted and resumable.
+        if let Err(err) = self.agent.shutdown().await {
+            log_error("agent.shutdown_failed", &err);
+        }
+        self.consolidation.wait_background().await;
+        self.lifecycle.stop().await?;
+        log_event(LOGGER, Level::Info, "core.stopped", json_map! {});
+        Ok(())
+    }
+
+    /// Start, wait for SIGTERM/SIGINT (or `stop`), then shut down gracefully.
+    pub async fn run_until_signal(
+        self: &Arc<Self>,
+        stop: Option<Arc<tokio::sync::Notify>>,
+    ) -> LaiResult<()> {
+        use tokio::signal::unix::{signal, SignalKind};
+        let io = |e: std::io::Error| {
+            LaiError::internal("could not install signal handlers").detail("error", e.to_string())
+        };
+        let mut term = signal(SignalKind::terminate()).map_err(io)?;
+        let mut int = signal(SignalKind::interrupt()).map_err(io)?;
+        self.start().await?;
+        let stop = stop.unwrap_or_default();
+        let name = tokio::select! {
+            _ = term.recv() => Some("SIGTERM"),
+            _ = int.recv() => Some("SIGINT"),
+            _ = stop.notified() => None,
+        };
+        if let Some(name) = name {
+            log_event(
+                LOGGER,
+                Level::Info,
+                "core.signal",
+                json_map! {"signal" => name},
+            );
+        }
+        self.stop().await
+    }
+}
+
+/// `Path(p).expanduser()`.
+fn expand_user(path: &str) -> PathBuf {
+    if path == "~" {
+        return lai_platform::home_dir();
+    }
+    match path.strip_prefix("~/") {
+        Some(rest) => lai_platform::home_dir().join(rest),
+        None => PathBuf::from(path),
+    }
+}

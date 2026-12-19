@@ -823,7 +823,8 @@ async fn notification_outbox() {
         .unwrap_err();
     assert!(matches!(err, rusqlite::Error::SqliteFailure(..)));
     f.exec(format!(
-        "UPDATE ui_notifications SET acked_at = '2026-12-18T00:00:00Z' WHERE seq = {}",
+        "UPDATE ui_notifications SET acked_at = '{}' WHERE seq = {}",
+        now.to_wire(),
         c.seq
     ))
     .await

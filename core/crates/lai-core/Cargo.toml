@@ -5,12 +5,31 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+build = "build.rs"
 
 [dependencies]
 lai-contracts.workspace = true
 lai-platform.workspace = true
 lai-infrastructure.workspace = true
 lai-application.workspace = true
+lai-agent.workspace = true
+lai-infra-ipc.workspace = true
+lai-infra-db.workspace = true
+lai-infra-models.workspace = true
+lai-infra-browser.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+log.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lib]
+name = "lai_core"
+path = "src/lib.rs"
 
 [[bin]]
 name = "lai-core"

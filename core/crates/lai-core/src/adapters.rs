@@ -1,0 +1,169 @@
+//! Small adapters between crates that may not depend on each other (see CONVENTIONS.md,
+//! "Infrastructure split"), and the engine worker interpreter lookup.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use uuid::Uuid;
+
+use lai_contracts::components::model_runtime::ModelFormat;
+use lai_contracts::components::native_ui::{DisconnectListener, UIConnections};
+use lai_contracts::errors::LaiResult;
+use lai_contracts::ipc::ServerEnvelope;
+use lai_infra_db::SqliteModelRegistry;
+use lai_infra_ipc::UnixSocketIpcServer;
+use lai_infra_models::CustomModelRegistry;
+
+/// `lai_infra_models::CustomModelRegistry` over the SQLite `custom_models` table.
+pub struct ModelRegistryAdapter(pub Arc<SqliteModelRegistry>);
+
+#[async_trait]
+impl CustomModelRegistry for ModelRegistryAdapter {
+    async fn add(
+        &self,
+        model_id: &str,
+        path: &str,
+        format: ModelFormat,
+        actor: &str,
+    ) -> LaiResult<()> {
+        self.0.add(model_id, path, format, actor).await
+    }
+
+    async fn remove(&self, model_id: &str) -> LaiResult<bool> {
+        self.0.remove(model_id).await
+    }
+
+    async fn paths(&self) -> LaiResult<Vec<String>> {
+        self.0.paths().await
+    }
+}
+
+/// The IPC server as the notification service sees it.
+pub struct ServerConnections(pub Arc<UnixSocketIpcServer>);
+
+#[async_trait]
+impl UIConnections for ServerConnections {
+    async fn send_to(&self, connection_id: Uuid, event: ServerEnvelope) -> bool {
+        self.0.send_to(connection_id, &event).await
+    }
+
+    fn add_disconnect_listener(&self, listener: DisconnectListener) {
+        self.0.add_disconnect_listener(Arc::from(listener));
+    }
+}
+
+// --------------------------------------------------------------------------- engine worker Python
+
+/// Environment variable naming the interpreter for the model engine worker.
+pub const ENGINE_PYTHON_ENV: &str = "LAI_ENGINE_PYTHON";
+
+/// The checkout this binary runs from: the nearest ancestor of `exe` holding
+/// `core/engines/pyproject.toml`.
+pub fn find_repo_root(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors()
+        .skip(1)
+        .find(|dir| dir.join("core/engines/pyproject.toml").is_file())
+        .map(Path::to_path_buf)
+}
+
+/// How the engine worker is started: the interpreter and, when the checkout is known, the full
+/// environment with `<root>/core/engines/src` prepended to `PYTHONPATH`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnginePython {
+    pub python: PathBuf,
+    pub env: Option<HashMap<String, String>>,
+}
+
+/// `$LAI_ENGINE_PYTHON`, else `<root>/.venv/bin/python`, else `python3` (looked up on `PATH`).
+pub fn engine_python(exe: Option<&Path>, env: &HashMap<String, String>) -> EnginePython {
+    let root = exe.and_then(find_repo_root);
+    let python = match env.get(ENGINE_PYTHON_ENV).filter(|p| !p.is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => root
+            .as_ref()
+            .map(|r| r.join(".venv/bin/python"))
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| PathBuf::from("python3")),
+    };
+    let env = root.map(|root| {
+        let src = root.join("core/engines/src");
+        let mut out = env.clone();
+        let mut parts: Vec<PathBuf> = vec![src];
+        if let Some(existing) = env.get("PYTHONPATH").filter(|p| !p.is_empty()) {
+            parts.extend(std::env::split_paths(&OsString::from(existing)));
+        }
+        let joined = std::env::join_paths(parts)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        out.insert("PYTHONPATH".into(), joined);
+        out
+    });
+    EnginePython { python, env }
+}
+
+/// The current process environment (UTF-8 entries only).
+pub fn process_env() -> HashMap<String, String> {
+    std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checkout() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("core/engines/src")).unwrap();
+        std::fs::write(dir.path().join("core/engines/pyproject.toml"), "").unwrap();
+        std::fs::create_dir_all(dir.path().join("core/target/debug")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn explicit_interpreter_wins() {
+        let root = checkout();
+        let exe = root.path().join("core/target/debug/lai-core");
+        let env = HashMap::from([(ENGINE_PYTHON_ENV.to_string(), "/opt/py".to_string())]);
+        let found = engine_python(Some(&exe), &env);
+        assert_eq!(found.python, PathBuf::from("/opt/py"));
+        let path = found.env.unwrap()["PYTHONPATH"].clone();
+        assert_eq!(
+            path,
+            root.path().join("core/engines/src").display().to_string()
+        );
+    }
+
+    #[test]
+    fn venv_then_path() {
+        let root = checkout();
+        let exe = root.path().join("core/target/debug/lai-core");
+        let env = HashMap::from([("PYTHONPATH".to_string(), "/x".to_string())]);
+        let found = engine_python(Some(&exe), &env);
+        assert_eq!(found.python, PathBuf::from("python3"));
+        assert_eq!(
+            found.env.unwrap()["PYTHONPATH"],
+            format!("{}:/x", root.path().join("core/engines/src").display())
+        );
+        std::fs::create_dir_all(root.path().join(".venv/bin")).unwrap();
+        std::fs::write(root.path().join(".venv/bin/python"), "").unwrap();
+        let found = engine_python(Some(&exe), &env);
+        assert_eq!(found.python, root.path().join(".venv/bin/python"));
+    }
+
+    #[test]
+    fn outside_a_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let found = engine_python(Some(&dir.path().join("lai-core")), &HashMap::new());
+        assert_eq!(
+            found,
+            EnginePython {
+                python: PathBuf::from("python3"),
+                env: None
+            }
+        );
+    }
+}

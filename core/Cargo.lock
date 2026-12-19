@@ -728,10 +728,22 @@ dependencies = [
 name = "lai-core"
 version = "0.2.0"
 dependencies = [
+ "async-trait",
+ "futures",
+ "lai-agent",
  "lai-application",
  "lai-contracts",
+ "lai-infra-browser",
+ "lai-infra-db",
+ "lai-infra-ipc",
+ "lai-infra-models",
  "lai-infrastructure",
  "lai-platform",
+ "log",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
