@@ -156,3 +156,35 @@ def test_fit_messages_drops_oldest_but_keeps_system_and_latest() -> None:
     assert [m["content"][0] for m in fitted] == ["s", "c"] and n == 6
     with pytest.raises(ContextOverflow):
         fit_messages(messages, count, 5)
+
+
+def test_sidecar_spec_reply_list_and_prompt_log(worker: WorkerProc, tmp_path: Path) -> None:
+    worker.next()
+    model = tmp_path / "tiny.gguf"
+    model.write_bytes(b"GGUF\x00binary")
+    log = tmp_path / "prompts.jsonl"
+    (tmp_path / "tiny.gguf.fake.json").write_text(
+        json.dumps({"replies": ["one", "two"], "reply": "rest", "prompt_log": str(log)}))
+    assert load(worker, str(model))["ev"] == "loaded"
+    answers = []
+    for i, text in enumerate(["a", "b", "c"]):
+        generate(worker, f"g{i}", text)
+        chunks = []
+        while (event := worker.next())["ev"] == "chunk":
+            chunks.append(event["text"])
+        answers.append("".join(chunks))
+    assert answers == ["one", "two", "rest"]
+    logged = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [entry["messages"] for entry in logged] == [[{"role": "user", "content": t}] for t in "abc"]
+    assert not any(entry["json_schema"] for entry in logged)
+
+
+def test_model_directory_spec_and_broken_file(worker: WorkerProc, tmp_path: Path) -> None:
+    worker.next()
+    broken = tmp_path / "broken.gguf"
+    broken.write_bytes(b"GGUF\x00\xff\xfe")
+    assert load(worker, str(broken))["ev"] == "load_failed"  # no sidecar: the file itself is no spec
+    directory = tmp_path / "tiny-mlx"
+    directory.mkdir()
+    (directory / "fake.json").write_text(json.dumps({"reply": "mlx", "memory_bytes": 1 << 20}))
+    assert load(worker, str(directory))["ev"] == "loaded"

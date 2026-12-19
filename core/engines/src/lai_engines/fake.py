@@ -6,14 +6,21 @@ like a broken model would::
 
     {
       "reply": "text the model answers",   # streamed in 3-character tokens
+      "replies": ["first", "second"],      # answered in order, one per generation, then "reply"
       "never_stop": false,                 # repeat the reply until max_tokens or cancel
       "token_delay": 0.0,                  # seconds per token
       "load_delay": 0.0,                   # seconds spent "loading"
       "fail_load": null,                   # message: the load raises RuntimeError
       "fail_generate": null,               # message: generation raises RuntimeError
       "stdout_noise": false,               # print to stdout (must land in the engine log)
-      "constrains_json": true
+      "constrains_json": true,
+      "memory_bytes": 0,                   # resident bytes allocated at load (memory-cap tests)
+      "prompt_log": null                   # file: one JSON line per generation with its messages
     }
+
+The spec of a model directory (MLX layout) is its ``fake.json``; the spec of a model file is the
+sidecar ``<file>.fake.json`` when it exists, else the file itself. That lets the core discover
+structurally real model files and still load them with the fake engine.
 
 Token counting mirrors the core's ``ScriptedLM`` (about one token per 3 characters, never zero for
 non-empty text; 4 tokens of template per message plus 2 for the generation prompt), and prompts go
@@ -41,9 +48,17 @@ def split_tokens(text: str) -> list[str]:
     return [text[i : i + TOKEN_CHARS] for i in range(0, len(text), TOKEN_CHARS)]
 
 
+def spec_path(path: str) -> Path:
+    model = Path(path)
+    if model.is_dir():
+        return model / "fake.json"
+    sidecar = Path(path + ".fake.json")
+    return sidecar if sidecar.is_file() else model
+
+
 class FakeEngine:
     def __init__(self, path: str, context_length: int) -> None:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        raw = json.loads(spec_path(path).read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             raise ValueError("fake model spec is not a JSON object")
         self._spec: dict[str, Any] = raw
@@ -54,6 +69,8 @@ class FakeEngine:
             raise RuntimeError(str(raw["fail_load"]))
         self.context_length = context_length
         self.constrains_json = bool(raw.get("constrains_json", True))
+        self._replies: list[str] = [str(r) for r in raw.get("replies") or []]
+        self._ballast = b"\x01" * int(raw.get("memory_bytes") or 0)  # touched, so resident
         self.closed = False
 
     def count(self, messages: list[dict[str, str]]) -> int:
@@ -75,7 +92,12 @@ class FakeEngine:
         reserve = min(params.max_tokens, self.context_length // 2)
         _, prompt_tokens = fit_messages(messages, self.count, self.context_length - reserve)
         max_tokens = min(params.max_tokens, self.context_length - prompt_tokens)
-        pieces = split_tokens(str(spec.get("reply") or "ok"))
+        if spec.get("prompt_log"):
+            with open(str(spec["prompt_log"]), "a", encoding="utf-8") as log:
+                log.write(json.dumps({"messages": messages, "json_schema": json_schema is not None},
+                                     ensure_ascii=False) + "\n")
+        reply = self._replies.pop(0) if self._replies else str(spec.get("reply") or "ok")
+        pieces = split_tokens(reply)
         source: Iterator[str] = itertools.cycle(pieces) if spec.get("never_stop") else iter(pieces)
         delay = float(spec.get("token_delay") or 0.0)
         if spec.get("stdout_noise"):

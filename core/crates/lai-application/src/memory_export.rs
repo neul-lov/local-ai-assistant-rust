@@ -55,6 +55,16 @@ async fn make_dir(path: &Path, recursive: bool) -> LaiResult<()> {
     #[cfg(unix)]
     builder.mode(0o700);
     match builder.create(path).await {
+        // The mode above is filtered by the process-wide umask, which another thread may have
+        // narrowed for a moment (the IPC server binds its socket under `umask 0177`): set the
+        // new export folder's mode explicitly so it is always exactly 0700.
+        #[cfg(unix)]
+        Ok(()) if !recursive => {
+            use std::os::unix::fs::PermissionsExt;
+            tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+                .await
+                .map_err(|e| io_error("set permissions", path, e))
+        }
         Ok(()) => Ok(()),
         Err(e) if recursive && e.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => {
             Ok(())
