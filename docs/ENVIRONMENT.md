@@ -16,30 +16,33 @@
 ## Setup
 
 ```bash
-cd ~/develop/local-ai-assistant
-/opt/homebrew/bin/python3.12 -m venv .venv
-CMAKE_ARGS="-DGGML_METAL=on" .venv/bin/pip install -e "core[dev]"   # llama-cpp-python builds from source with Metal
-# exact pins in core/pyproject.toml (mlx 0.32.5, mlx-lm 0.32.2, llama-cpp-python 0.3.38), full lock in core/requirements.lock
+# from the repository root
+scripts/bootstrap.sh --dev --test-models   # cargo build --release, then .venv with core/engines[mlx,llama,dev]
+# by hand: cd core && cargo build --release; /opt/homebrew/bin/python3.12 -m venv .venv
+# CMAKE_ARGS="-DGGML_METAL=on" .venv/bin/pip install -e "core/engines[mlx,llama]"   # llama-cpp-python builds from source with Metal
+# exact engine pins in core/engines/pyproject.toml (mlx 0.32.5, mlx-lm 0.32.2, llama-cpp-python 0.3.38)
 ```
 
 ## Commands
 
 ```bash
-# Python core
-cd core && ../.venv/bin/pytest -q && ../.venv/bin/mypy       # mypy --strict over src + tests
-../.venv/bin/python -m lai_core serve                         # run the core (foreground; SIGTERM/SIGINT to stop)
-../.venv/bin/python -m lai_core ping | health | backup | check-config
+# Rust core (lai-core) and Python engines (lai_engines)
+cd core && cargo test && cargo clippy --workspace             # all crates
+(cd engines && ../../.venv/bin/python -m pytest -q)           # engine worker
+target/release/lai-core serve                                 # run the core (foreground; SIGTERM/SIGINT to stop)
+target/release/lai-core ping | health | backup | check-config
 ./scripts/export_schemas.sh                                   # regenerate schemas/ipc/v1 (from repo root)
 
 # macOS app (SwiftPM, no Xcode project needed)
 cd apps/macos && swift build && swift test
-.build/debug/LocalAIAssistant                                 # menu bar app; launches the core from ../../.venv if not running
+.build/debug/LocalAIAssistant                                 # menu bar app; launches ../../core/target/{release,debug}/lai-core if not running
                                                               # ⌃⌥Space chat panel, ⌃⌥D dashboard (changeable in Settings › Startup)
 
 # models: put a .gguf file or an MLX folder in ~/Library/Application Support/LocalAIAssistant/models/
-cd core && ../.venv/bin/python -m tests.fixtures.tiny_models /tmp/tiny   # tiny real test models (what the tests use)
+.venv/bin/python scripts/tiny_models.py /tmp/tiny            # tiny real test models (what the tests use)
 ```
 
 Environment variables: `LAI_BASE_DIR` (data root, default `~/Library/Application Support/LocalAIAssistant`),
 `LAI_CONFIG_FILE`, any setting as `LAI_<SECTION>__<FIELD>` (e.g. `LAI_LOGGING__LEVEL=DEBUG`),
-`LAI_CORE_PYTHON` / `LAI_REPO_ROOT` (app → core discovery).
+`LAI_CORE_BINARY` / `LAI_REPO_ROOT` (app → core discovery), `LAI_ENGINE_PYTHON` (interpreter for the engine
+workers; default `<repo>/.venv/bin/python`, else `python3`).

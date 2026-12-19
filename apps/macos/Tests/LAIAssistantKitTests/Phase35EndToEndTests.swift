@@ -7,7 +7,7 @@ import LAICoreClient
 // started them (agent.started + broadcast events, seen by a second UI too), conversations and
 // rename, the context gauge, and the long-term memory browser actions. Nothing is mocked.
 
-@Suite("Phase 3 UI against a live core", .serialized, .enabled(if: Repo.venvAvailable, "repository .venv not found"))
+@Suite("Phase 3 UI against a live core", .serialized, .enabled(if: Repo.coreAvailable, "lai-core binary or engines .venv not found"))
 @MainActor
 struct Phase35EndToEndTests {
     @Test func agentRunsDetachedAndStreamsToEveryClient() async throws {

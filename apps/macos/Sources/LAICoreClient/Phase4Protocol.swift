@@ -1,7 +1,7 @@
 import Foundation
 
 // Phase 4 messages — Swift mirror of the browser manager and native UI push channel payloads in
-// `lai_core.contracts.ipc_payloads` (see schemas/ipc/v1).
+// `lai-contracts` `ipc_payloads.rs` (see schemas/ipc/v1).
 
 public enum Phase4Requests {
     public enum BrowserSessions: CoreRequest {

@@ -1,6 +1,6 @@
 import Foundation
 
-// Phase 2 messages — Swift mirror of `lai_core.contracts.ipc_payloads` (see schemas/ipc/v1).
+// Phase 2 messages — Swift mirror of `lai-contracts` `ipc_payloads.rs` (see schemas/ipc/v1).
 // Every request is described by a `CoreRequest` type that names its wire type, payload and response.
 
 // MARK: - Request descriptors

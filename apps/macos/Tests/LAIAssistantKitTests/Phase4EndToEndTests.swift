@@ -14,7 +14,7 @@ final class RecordingNotifier: UserNotifier {
 // live ui.notification events, macOS notifications gated by ui.show_notifications, ack), and the
 // browser status / close-session calls. Nothing is mocked but the macOS notification center.
 
-@Suite("Phase 4 UI against a live core", .serialized, .enabled(if: Repo.venvAvailable, "repository .venv not found"))
+@Suite("Phase 4 UI against a live core", .serialized, .enabled(if: Repo.coreAvailable, "lai-core binary or engines .venv not found"))
 @MainActor
 struct Phase4EndToEndTests {
     @Test func taskUpdatesArePushedPostedAndAcknowledged() async throws {

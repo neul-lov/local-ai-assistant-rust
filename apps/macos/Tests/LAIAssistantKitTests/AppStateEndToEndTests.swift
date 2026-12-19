@@ -5,16 +5,28 @@ import Testing
 @testable import LAIAssistantKit
 import LAICoreClient
 
-// End-to-end tests of the app layer (AppState + CoreConnection) against the real Python core,
-// real engine worker processes and real (tiny) MLX and GGUF models built by
-// core/tests/fixtures/tiny_models.py. Nothing is mocked.
+// End-to-end tests of the app layer (AppState + CoreConnection) against the real Rust core
+// (core/target/{release,debug}/lai-core), real Python engine worker processes (core/engines, run
+// from the repository's .venv) and real (tiny) MLX and GGUF models built by
+// scripts/tiny_models.py. Nothing is mocked. Set up with `scripts/bootstrap.sh --test-models`.
 
 enum Repo {
     static let root: URL = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
+    /// The engines venv (`lai_engines` with the mlx/llama extras and the tiny-model writers).
     static let python = root.appendingPathComponent(".venv/bin/python")
-    static var venvAvailable: Bool { FileManager.default.isExecutableFile(atPath: python.path) }
+    /// The Rust Agent Core: the release build, else the debug build.
+    static let coreBinary: URL = {
+        let release = root.appendingPathComponent("core/target/release/lai-core")
+        if FileManager.default.isExecutableFile(atPath: release.path) { return release }
+        return root.appendingPathComponent("core/target/debug/lai-core")
+    }()
+    static let tinyModelsScript = root.appendingPathComponent("scripts/tiny_models.py")
+    /// Both the core binary and the engines venv exist.
+    static var coreAvailable: Bool {
+        FileManager.default.isExecutableFile(atPath: coreBinary.path) && FileManager.default.isExecutableFile(atPath: python.path)
+    }
 }
 
 enum TestError: Error, CustomStringConvertible {
@@ -63,7 +75,7 @@ func waitFor(_ what: String, timeout: Double = 30, _ condition: @MainActor () as
 }
 
 /// A core base directory with the tiny models in its models folder, and an `AppState` that
-/// launches (and supervises) the core from the repository's venv.
+/// launches (and supervises) the repository's `lai-core` binary.
 @MainActor
 final class Harness {
     let temp: URL
@@ -78,8 +90,13 @@ final class Harness {
         paths = CorePaths(baseDir: temp.appendingPathComponent("b"))
         let models = paths.baseDir.appendingPathComponent("models")
         try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
-        try run(Repo.python, ["-m", "tests.fixtures.tiny_models", models.path], cwd: Repo.root.appendingPathComponent("core"))
-        command = CoreLauncher.Command(executable: Repo.python, arguments: ["-m", "lai_core", "serve", "--base-dir", paths.baseDir.path])
+        try run(Repo.python, [Repo.tinyModelsScript.path, models.path], cwd: Repo.root)
+        // The core runs its engine workers with $LAI_ENGINE_PYTHON (else <repo>/.venv/bin/python);
+        // pin it to the venv that built the models. `CoreLauncher.launch` passes our environment on.
+        if ProcessInfo.processInfo.environment["LAI_ENGINE_PYTHON"] == nil {
+            setenv("LAI_ENGINE_PYTHON", Repo.python.path, 1)
+        }
+        command = CoreLauncher.Command(executable: Repo.coreBinary, arguments: ["serve", "--base-dir", paths.baseDir.path])
     }
 
     /// An app instance. `autoLaunch: false` models a second UI that only attaches to a running core.
@@ -134,7 +151,7 @@ func withHarness(_ body: @MainActor (Harness) async throws -> Void) async throws
     await h.tearDown()
 }
 
-@Suite("App ↔ core end to end (real engines)", .serialized, .enabled(if: Repo.venvAvailable, "repository .venv not found"))
+@Suite("App ↔ core end to end (real engines)", .serialized, .enabled(if: Repo.coreAvailable, "lai-core binary or engines .venv not found"))
 @MainActor
 struct AppStateEndToEndTests {
     @Test func uiIPCLoadStreamChatAndCancel() async throws {

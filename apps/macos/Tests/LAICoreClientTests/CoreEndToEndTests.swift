@@ -3,9 +3,9 @@ import Foundation
 import Testing
 @testable import LAICoreClient
 
-/// Launches the real Python Agent Core from the repository's .venv and talks to it over the
-/// authenticated Unix socket. Skipped (with a recorded reason) only if the venv is missing.
-@Suite("End-to-end against the Python core", .serialized)
+/// Launches the real Rust Agent Core (`core/target/{release,debug}/lai-core`) and talks to it over
+/// the authenticated Unix socket. Skipped (with a recorded reason) only if the binary is not built.
+@Suite("End-to-end against the Rust core", .serialized)
 struct CoreEndToEndTests {
     final class RunningCore {
         let base: URL
@@ -16,8 +16,8 @@ struct CoreEndToEndTests {
             base = try makeShortTempDir()
             paths = CorePaths(baseDir: base.appendingPathComponent("b"))
             let command = CoreLauncher.Command(
-                executable: Repo.python,
-                arguments: ["-m", "lai_core", "serve", "--base-dir", paths.baseDir.path]
+                executable: Repo.coreBinary,
+                arguments: ["serve", "--base-dir", paths.baseDir.path]
             )
             try launcher.launch(command)
             try await launcher.waitUntilReady(paths: paths, timeout: 30)
@@ -29,9 +29,7 @@ struct CoreEndToEndTests {
         }
     }
 
-    static var venvAvailable: Bool { FileManager.default.isExecutableFile(atPath: Repo.python.path) }
-
-    @Test(.enabled(if: venvAvailable, "repository .venv not found"))
+    @Test(.enabled(if: Repo.coreAvailable, "lai-core not built (cd core && cargo build --release)"))
     func handshakePingHealthBackupCancel() async throws {
         let core = try await RunningCore()
         defer { core.stop() }
@@ -66,7 +64,7 @@ struct CoreEndToEndTests {
         #expect(Set(results.compactMap { $0 }) == Set(nonces))
     }
 
-    @Test(.enabled(if: venvAvailable, "repository .venv not found"))
+    @Test(.enabled(if: Repo.coreAvailable, "lai-core not built (cd core && cargo build --release)"))
     func timeoutAboveServerMaximumIsAStructuredError() async throws {
         let core = try await RunningCore()
         defer { core.stop() }
@@ -79,7 +77,7 @@ struct CoreEndToEndTests {
         _ = try await client.ping()
     }
 
-    @Test(.enabled(if: venvAvailable, "repository .venv not found"))
+    @Test(.enabled(if: Repo.coreAvailable, "lai-core not built (cd core && cargo build --release)"))
     func wrongTokenIsRejected() async throws {
         let core = try await RunningCore()
         defer { core.stop() }
@@ -96,7 +94,7 @@ struct CoreEndToEndTests {
         client.close()
     }
 
-    @Test(.enabled(if: venvAvailable, "repository .venv not found"))
+    @Test(.enabled(if: Repo.coreAvailable, "lai-core not built (cd core && cargo build --release)"))
     func sigtermShutsDownGracefullyAndClientSeesDisconnect() async throws {
         let core = try await RunningCore()
         let client = try await CoreClient.connect(paths: core.paths)

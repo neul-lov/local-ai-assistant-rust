@@ -77,7 +77,7 @@ final class PendingResponses: @unchecked Sendable {
     }
 }
 
-/// Authenticated connection to the Python Agent Core.
+/// Authenticated connection to the Agent Core.
 ///
 /// * verifies the core runs as the current user (`getpeereid`) before sending the token,
 /// * performs the `auth.hello` handshake with the per-launch token,

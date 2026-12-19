@@ -10,4 +10,75 @@ What stays the same:
 * the SQLite schema and migrations,
 * the layer rules (contracts → application / infrastructure / platform → bootstrap), now as Cargo crates.
 
-Status: the port is in progress and lands in stages. See [docs/PORTING.md](docs/PORTING.md).
+Status: the port is in progress and lands in stages. Differences from the Python core are listed in
+[docs/PORTING.md](docs/PORTING.md).
+
+## Layout
+
+| Path | Content |
+|---|---|
+| `core/` | Cargo workspace: the `lai-core` binary and its crates (`core/crates/*`, see [core/CONVENTIONS.md](core/CONVENTIONS.md)) |
+| `core/engines/` | Python package `lai_engines`: the model engine worker (MLX / llama.cpp), started by the core |
+| `apps/macos/` | SwiftUI menu bar app (SwiftPM) |
+| `schemas/ipc/v1/` | IPC JSON Schemas and canonical examples |
+| `scripts/` | `bootstrap.sh`, `export_schemas.sh`, `tiny_models.py` |
+
+## Setup
+
+Needs a Rust toolchain (1.80 or newer), Python 3.12 or newer for the model engines, and, for the app,
+macOS with Xcode (Swift 6).
+
+```bash
+scripts/bootstrap.sh                 # cargo build --release + <repo>/.venv with core/engines installed
+scripts/bootstrap.sh --test-models   # also the writers for the tiny test models (Swift end-to-end tests)
+```
+
+Options: `--debug` (debug build), `--no-venv` (Rust only), `--extras LIST` (engine extras from
+`core/engines/pyproject.toml`: `mlx`, `llama`; default `mlx,llama` on macOS, none elsewhere),
+`--dev` (pytest for the engines). Pick the interpreter with `PYTHON=/path/to/python3.12`.
+
+The same by hand:
+
+```bash
+cd core && cargo build --release && cd ..         # → core/target/release/lai-core
+python3.12 -m venv .venv
+CMAKE_ARGS="-DGGML_METAL=on" .venv/bin/pip install -e "core/engines[mlx,llama]"   # llama-cpp-python builds from source
+```
+
+## Run
+
+```bash
+core/target/release/lai-core serve                # run the core (foreground; SIGTERM/SIGINT to stop)
+core/target/release/lai-core ping | health | backup | check-config
+scripts/export_schemas.sh                         # regenerate schemas/ipc/v1 from lai-contracts
+
+cd apps/macos && swift build && .build/debug/LocalAIAssistant   # menu bar app; launches lai-core if not running
+```
+
+The core runs engine workers with `$LAI_ENGINE_PYTHON`, else `<repo>/.venv/bin/python`, else `python3`
+on `PATH`, and puts `core/engines/src` on `PYTHONPATH`. The app finds the core through `$LAI_CORE_BINARY`,
+else a checkout (a directory with `core/Cargo.toml`) above the app executable or at `$LAI_REPO_ROOT`,
+using `core/target/release/lai-core`, else `core/target/debug/lai-core`.
+
+Models go in `~/Library/Application Support/LocalAIAssistant/models/` (a `.gguf` file or an MLX folder).
+`.venv/bin/python scripts/tiny_models.py /tmp/tiny` writes the tiny real models the tests use.
+
+## Test
+
+```bash
+cd core && cargo test                                       # all crates (macOS-only tests are cfg'd or ignored elsewhere)
+cd core/engines && ../../.venv/bin/python -m pytest -q      # engine worker (install with --dev)
+cd apps/macos && swift test                                 # app; end-to-end suites need the built core and .venv
+```
+
+The Swift end-to-end suites are skipped (with a recorded reason) when `lai-core` is not built or the
+`.venv` is missing; the real-engine suites also need `scripts/bootstrap.sh --test-models`.
+
+## Docs
+
+* Development environment and commands: [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md)
+* Architecture and layer rules: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+* Port notes and differences: [docs/PORTING.md](docs/PORTING.md)
+* Phase reports of the original project: [Phase 1](docs/PHASE1_REPORT.md), [Phase 2](docs/PHASE2_REPORT.md),
+  [Phase 3](docs/PHASE3_REPORT.md), [Phase 3.5](docs/PHASE3_5_REPORT.md), [Phase 4](docs/PHASE4_REPORT.md)
+* IPC JSON Schemas: [schemas/ipc/v1](schemas/ipc/v1)

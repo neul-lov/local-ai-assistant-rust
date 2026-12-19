@@ -1,6 +1,6 @@
 import Foundation
 
-/// Filesystem layout shared with the Python core (`AppSettings` derived paths).
+/// Filesystem layout shared with the Agent Core (`AppSettings` derived paths).
 public struct CorePaths: Sendable, Equatable {
     public var baseDir: URL
 

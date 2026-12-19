@@ -95,12 +95,53 @@ struct TransportTests {
         #expect(fallback.baseDir.path.hasSuffix("Library/Application Support/LocalAIAssistant"))
     }
 
-    @Test func launcherLocatesRepositoryVenv() throws {
+    @Test func launcherLocatesRustCoreBinary() throws {
         let paths = CorePaths(baseDir: URL(fileURLWithPath: "/tmp/lai-x"))
-        let start = Repo.root.appendingPathComponent("apps/macos/.build/debug/LocalAIAssistant")
-        let command = try #require(CoreLauncher.locate(paths: paths, environment: [:], searchStart: start))
-        #expect(command.executable.path == Repo.python.path)
-        #expect(command.arguments == ["-m", "lai_core", "serve", "--base-dir", "/tmp/lai-x"])
-        #expect(CoreLauncher.locate(paths: paths, environment: [:], searchStart: URL(fileURLWithPath: "/usr/bin/true")) == nil)
+        let args = ["serve", "--base-dir", "/tmp/lai-x"]
+        // A scratch checkout: the workspace marker plus fake `lai-core` executables.
+        let temp = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let repo = temp.appendingPathComponent("repo")
+        let fm = FileManager.default
+        func makeExecutable(_ relative: String) throws -> URL {
+            let url = repo.appendingPathComponent(relative)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            #expect(fm.createFile(atPath: url.path, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755]))
+            return url
+        }
+        let start = repo.appendingPathComponent("apps/macos/.build/debug/LocalAIAssistant")
+        try fm.createDirectory(at: repo.appendingPathComponent("core"), withIntermediateDirectories: true)
+
+        // No marker, no binary: nothing found.
+        #expect(CoreLauncher.locate(paths: paths, environment: [:], searchStart: start) == nil)
+        #expect(fm.createFile(atPath: repo.appendingPathComponent("core/Cargo.toml").path, contents: Data()))
+        #expect(CoreLauncher.locate(paths: paths, environment: [:], searchStart: start) == nil)
+
+        // The debug build is the fallback; the release build wins once it exists.
+        let debug = try makeExecutable("core/target/debug/lai-core")
+        var command = try #require(CoreLauncher.locate(paths: paths, environment: [:], searchStart: start))
+        #expect(command.executable.path == debug.path)
+        #expect(command.arguments == args)
+        let release = try makeExecutable("core/target/release/lai-core")
+        command = try #require(CoreLauncher.locate(paths: paths, environment: [:], searchStart: start))
+        #expect(command.executable.path == release.path)
+
+        // $LAI_REPO_ROOT is searched too.
+        let elsewhere = URL(fileURLWithPath: "/usr/bin/true")
+        command = try #require(CoreLauncher.locate(
+            paths: paths, environment: ["LAI_REPO_ROOT": repo.path], searchStart: elsewhere))
+        #expect(command.executable.path == release.path)
+
+        // $LAI_CORE_BINARY comes first (when it names an executable).
+        let custom = try makeExecutable("bin/lai-core")
+        command = try #require(CoreLauncher.locate(
+            paths: paths, environment: ["LAI_CORE_BINARY": custom.path], searchStart: start))
+        #expect(command.executable.path == custom.path)
+        #expect(command.arguments == args)
+        command = try #require(CoreLauncher.locate(
+            paths: paths, environment: ["LAI_CORE_BINARY": "/nonexistent/lai-core"], searchStart: start))
+        #expect(command.executable.path == release.path)
+
+        #expect(CoreLauncher.locate(paths: paths, environment: [:], searchStart: elsewhere) == nil)
     }
 }

@@ -1,7 +1,7 @@
 import Foundation
 
 // Phase 3 messages — Swift mirror of the agent, long-term memory and context payloads in
-// `lai_core.contracts.ipc_payloads` (see schemas/ipc/v1).
+// `lai-contracts` `ipc_payloads.rs` (see schemas/ipc/v1).
 
 public enum Phase3Requests {
     /// Answers at once with `agent.started`; progress follows as broadcast `agent.step` / `agent.task` events.

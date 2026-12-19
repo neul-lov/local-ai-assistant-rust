@@ -1,6 +1,6 @@
 import Foundation
 
-/// IPC protocol v1 — Swift mirror of `lai_core.contracts.ipc` (see schemas/ipc/v1).
+/// IPC protocol v1 — Swift mirror of `lai-contracts` `ipc.rs` (see schemas/ipc/v1).
 public enum WireProtocol {
     public static let version = 1
     public static let nilRequestID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!

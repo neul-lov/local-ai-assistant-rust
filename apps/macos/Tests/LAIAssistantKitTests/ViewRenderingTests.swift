@@ -8,7 +8,7 @@ import LAICoreClient
 
 /// Renders the real SwiftUI views against a live core (model loaded, chat streamed, an approval
 /// pending) in both appearances, and drives the window manager the hotkeys use.
-@Suite("Views against a live core", .serialized, .enabled(if: Repo.venvAvailable, "repository .venv not found"))
+@Suite("Views against a live core", .serialized, .enabled(if: Repo.coreAvailable, "lai-core binary or engines .venv not found"))
 @MainActor
 struct ViewRenderingTests {
     private func render<V: View>(_ view: V, size: NSSize, appearance: NSAppearance.Name) -> NSBitmapImageRep? {

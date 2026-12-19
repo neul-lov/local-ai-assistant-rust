@@ -32,7 +32,7 @@ public enum ConnectionError: Error, Equatable, CustomStringConvertible {
     public var description: String {
         switch self {
         case .notConnected: "not connected to the core"
-        case .coreNotFound: "core not found; set LAI_CORE_PYTHON or LAI_REPO_ROOT, or start `lai-core serve`"
+        case .coreNotFound: "core not found; build it (`cd core && cargo build --release`), set LAI_CORE_BINARY or LAI_REPO_ROOT, or start `lai-core serve`"
         }
     }
 }

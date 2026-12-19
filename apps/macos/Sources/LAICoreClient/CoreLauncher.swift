@@ -1,7 +1,10 @@
 import Darwin
 import Foundation
 
-/// Locates and launches the Python Agent Core (`python -m lai_core serve`).
+/// Locates and launches the Rust Agent Core binary (`lai-core serve --base-dir <dir>`).
+///
+/// The core is a native executable built with `cd core && cargo build --release`. It starts the
+/// Python model-engine workers (`core/engines`) itself; the app only launches `lai-core`.
 public final class CoreLauncher: @unchecked Sendable {
     public struct Command: Sendable, Equatable {
         public var executable: URL
@@ -13,22 +16,33 @@ public final class CoreLauncher: @unchecked Sendable {
         }
     }
 
+    /// Workspace marker that identifies a repository checkout.
+    public static let repoMarker = "core/Cargo.toml"
+    /// Binaries tried in each repository root, in order: release build first, then debug build.
+    public static let binaryCandidates = ["core/target/release/lai-core", "core/target/debug/lai-core"]
+
     private let lock = NSLock()
     private var process: Process?
 
     public init() {}
 
-    /// Resolution order: `$LAI_CORE_PYTHON`, then a repository checkout found by walking up from
-    /// `searchStart` (the app executable during development), then `$LAI_REPO_ROOT`.
+    /// Resolution order:
+    /// 1. `$LAI_CORE_BINARY` (path of an executable that accepts `serve --base-dir <dir>`),
+    /// 2. a repository checkout (a directory containing `core/Cargo.toml`) found by walking up from
+    ///    `searchStart` (the app executable during development),
+    /// 3. `$LAI_REPO_ROOT`.
+    ///
+    /// In each checkout `core/target/release/lai-core` is used, else `core/target/debug/lai-core`.
+    /// Returns nil when no executable is found.
     public static func locate(
         paths: CorePaths,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         searchStart: URL? = Bundle.main.executableURL
     ) -> Command? {
-        let args = ["-m", "lai_core", "serve", "--base-dir", paths.baseDir.path]
+        let args = ["serve", "--base-dir", paths.baseDir.path]
         let fm = FileManager.default
-        if let python = environment["LAI_CORE_PYTHON"], fm.isExecutableFile(atPath: python) {
-            return Command(executable: URL(fileURLWithPath: python), arguments: args)
+        if let binary = environment["LAI_CORE_BINARY"], !binary.isEmpty, fm.isExecutableFile(atPath: binary) {
+            return Command(executable: URL(fileURLWithPath: binary), arguments: args)
         }
         var candidates: [URL] = []
         if var dir = searchStart?.deletingLastPathComponent() {
@@ -37,12 +51,14 @@ public final class CoreLauncher: @unchecked Sendable {
                 dir = dir.deletingLastPathComponent()
             }
         }
-        if let root = environment["LAI_REPO_ROOT"] { candidates.append(URL(fileURLWithPath: root)) }
+        if let root = environment["LAI_REPO_ROOT"], !root.isEmpty { candidates.append(URL(fileURLWithPath: root)) }
         for root in candidates {
-            let python = root.appendingPathComponent(".venv/bin/python")
-            let marker = root.appendingPathComponent("core/pyproject.toml")
-            if fm.isExecutableFile(atPath: python.path), fm.fileExists(atPath: marker.path) {
-                return Command(executable: python, arguments: args)
+            guard fm.fileExists(atPath: root.appendingPathComponent(repoMarker).path) else { continue }
+            for relative in binaryCandidates {
+                let binary = root.appendingPathComponent(relative)
+                if fm.isExecutableFile(atPath: binary.path) {
+                    return Command(executable: binary, arguments: args)
+                }
             }
         }
         return nil

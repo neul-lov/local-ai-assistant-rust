@@ -4,8 +4,8 @@ Two processes on one machine, one user:
 
 ```
 ┌──────────────────────────┐   AF_UNIX stream socket (0600, dir 0700)   ┌─────────────────────────────┐
-│ LocalAIAssistant.app     │   uint32-BE length + JSON envelope         │ Python Agent Core (lai_core)│
-│ SwiftUI MenuBarExtra     │ ─────────────────────────────────────────▶ │ asyncio, Pydantic v2        │
+│ LocalAIAssistant.app     │   uint32-BE length + JSON envelope         │ Rust Agent Core (lai-core)  │
+│ SwiftUI MenuBarExtra     │ ─────────────────────────────────────────▶ │ tokio, serde                │
 │ LAICoreClient (Codable)  │   peer UID check both ways + token hello   │ SQLite (single source of    │
 └──────────────────────────┘                                            │ truth), JSON logs, audit    │
                                                                         └─────────────────────────────┘
@@ -14,38 +14,37 @@ Two processes on one machine, one user:
 The socket is never bound to TCP or any network interface (verified by an integration test that inspects
 the listening socket family).
 
-## Python layers (`core/src/lai_core`)
+## Rust layers (`core/crates`)
 
-| Layer | Contains | May import |
+| Layer | Crate(s) | Contains | May depend on |
+|---|---|---|---|
+| `contracts` | `lai-contracts` | serde models, traits, error taxonomy, IPC message schema, config schema, component interfaces | no workspace crate |
+| `application` | `lai-application`, `lai-agent` | lifecycle manager, request router, request handlers (use cases); agent, tools, browser and phase 3–4 handlers | `lai-contracts` (`lai-agent` also `lai-application`) |
+| `infrastructure` | `lai-infrastructure`, `lai-infra-ipc`, `lai-infra-db`, `lai-infra-models`, `lai-infra-browser` | settings loading, JSON logging, SQLite (connection, migrations, backup/recovery, repositories), IPC server/client/codec/framing/token, engine host, browser worker | `lai-contracts` (see [core/CONVENTIONS.md](../core/CONVENTIONS.md)) |
+| `platform` | `lai-platform` | macOS specifics: `getpeereid`/`LOCAL_PEERPID`, private directories, `flock` instance lock | `lai-contracts` |
+| `bootstrap` | `lai-core` (binary) | composition root: builds components, wires handlers, CLI, schema export | everything |
+
+The layer edges are the crates' Cargo dependencies, so a forbidden edge or a cycle does not compile.
+
+## Component interfaces (`lai-contracts`, `components/`)
+
+Phase 1 defines typed boundaries only; implementations arrive in later phases. Each is a trait plus
+strict serde request/response models:
+
+| Component | Trait (module) | Operations defined |
 |---|---|---|
-| `contracts` | Pydantic models, Protocols, error taxonomy, IPC message schema, config schema, component interfaces | stdlib, pydantic |
-| `application` | lifecycle manager, request router, request handlers (use cases) | `contracts` |
-| `infrastructure` | settings loading, JSON logging, SQLite (connection, migrations, backup/recovery, repositories), IPC server/client/codec/framing/token | `contracts` (+ pydantic-settings) |
-| `platform` | macOS specifics: `getpeereid`/`LOCAL_PEERPID`, private directories, `flock` instance lock | `contracts` |
-| `bootstrap` | composition root: builds components, wires handlers, CLI, schema export | everything |
+| Native UI | `NativeUIChannel` (`native_ui.rs`) | `notify`, `prompt_permission`, `is_connected` |
+| Agent Core | `AgentCore` (`agent_core.rs`) | `handle(AgentRequest) -> AgentResponse` with typed steps |
+| Model Runtime | `ModelRuntime` (`model_runtime.rs`) | `load`, `unload`, `loaded`, streaming `generate`, `count_tokens` (Qwen 3.5 9B / Gemma 4 12B families) |
+| Browser Manager | `BrowserManager` (`browser.rs`) | `open_session`, `navigate -> PageSnapshot`, `close_session` |
+| Screen Engine | `ScreenEngine` (`screen.rs`) | `capture -> ScreenObservation`, `has_os_permission` |
+| Account Hub | `AccountHub`, `MailProvider` (`accounts.rs`) | list/link/unlink accounts, mail search/send; secrets are **Keychain references only** |
+| Permission Manager | `PermissionManager` (`permissions.rs`) | `check`, `request`, `grant`, `revoke`, `list_grants` over capabilities + scopes |
+| Resource Governor | `ResourceGovernor` (`resources.rs`) | `reserve -> ResourceLease`, `release`, `snapshot` (15 GiB default budget) |
+| Context/Memory Manager | `ContextMemoryManager` (`memory.rs`) | sessions, `append`, `context_window`, FTS `search`, `roll_over` |
+| Task Scheduler | `TaskScheduler` (`scheduler.rs`) | `schedule`, `cancel`, `list_tasks` |
 
-`tests/unit/test_import_layers.py` parses every module's imports (AST) and fails on a forbidden edge, a
-forbidden third-party import in a layer, or any import cycle (Tarjan SCC).
-
-## Component interfaces (`contracts/components`)
-
-Phase 1 defines typed boundaries only; implementations arrive in later phases. Each is a `Protocol` plus
-strict Pydantic request/response models:
-
-| Component | Protocol (module) | Operations defined |
-|---|---|---|
-| Native UI | `NativeUIChannel` (`native_ui.py`) | `notify`, `prompt_permission`, `is_connected` |
-| Agent Core | `AgentCore` (`agent_core.py`) | `handle(AgentRequest) -> AgentResponse` with typed steps |
-| Model Runtime | `ModelRuntime` (`model_runtime.py`) | `load`, `unload`, `loaded`, streaming `generate`, `count_tokens` (Qwen 3.5 9B / Gemma 4 12B families) |
-| Browser Manager | `BrowserManager` (`browser.py`) | `open_session`, `navigate -> PageSnapshot`, `close_session` |
-| Screen Engine | `ScreenEngine` (`screen.py`) | `capture -> ScreenObservation`, `has_os_permission` |
-| Account Hub | `AccountHub`, `MailProvider` (`accounts.py`) | list/link/unlink accounts, mail search/send; secrets are **Keychain references only** |
-| Permission Manager | `PermissionManager` (`permissions.py`) | `check`, `request`, `grant`, `revoke`, `list_grants` over capabilities + scopes |
-| Resource Governor | `ResourceGovernor` (`resources.py`) | `reserve -> ResourceLease`, `release`, `snapshot` (15 GiB default budget) |
-| Context/Memory Manager | `ContextMemoryManager` (`memory.py`) | sessions, `append`, `context_window`, FTS `search`, `roll_over` |
-| Task Scheduler | `TaskScheduler` (`scheduler.py`) | `schedule`, `cancel`, `list_tasks` |
-
-Running components (instance lock, database, audit marker, IPC server) implement the `Component` protocol
+Running components (instance lock, database, audit marker, IPC server) implement the `Component` trait
 (`name`, `start`, `stop`, `check_health`). `LifecycleManager` starts them in order, rolls back already-started
 components if one fails, and stops in reverse order: `ipc_server → audit_marker → database → instance_lock`.
 
@@ -55,7 +54,8 @@ components if one fails, and stops in reverse order: `ipc_server → audit_marke
   (unknown keys, unknown versions and unknown types rejected), framing, Unix socket transport with
   `getpeereid`, token file reader (rejects symlinks, foreign owner, group/other permissions), multiplexing
   `CoreClient` (request-id correlation, client-side deadline, task cancellation → `request.cancel`), and
-  `CoreLauncher` (finds `.venv/bin/python`, starts `lai_core serve`, SIGTERM on quit).
+  `CoreLauncher` (finds `core/target/{release,debug}/lai-core` or `$LAI_CORE_BINARY`, starts `lai-core serve`,
+  SIGTERM on quit).
 * `LAIAssistantKit` (library, no views): `CoreConnection` actor (connect, launch, reconnect, relaunch),
   `AppState` (`@MainActor @Observable`, all UI state and actions), `PowerMonitor` (sleep/wake → `system.power`),
   `HotKeyCenter` (Carbon global hotkeys), appearance and login-item helpers.
@@ -75,8 +75,8 @@ AppState ──IPC──▶ ModelService ──▶ EngineHost ──stdin JSON /
   model is unloaded, and rolls back to it if the new one fails.
 * Hard cap 15 GB (`MODEL_MEMORY_HARD_CAP_BYTES`) covers weights + KV cache + engine overhead + concurrent inference;
   the budget setting can only lower it.
-* Engines live in `infrastructure/models`; `application` sees them only through the `EngineHost` protocol in
-  `contracts`. The worker runs offline (`HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`).
+* Engines run in the Python worker `lai_engines` (`core/engines`), hosted by `lai-infra-models`; `application`
+  sees them only through the `EngineHost` trait in `lai-contracts`. The worker runs offline (`HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`).
 
 ## Agent Core, long-term memory and context lifecycle (Phase 3)
 
@@ -96,7 +96,7 @@ All writes: MemoryManager (the only API) ─▶ SqliteMemoryStore (SQLite = sing
 ```
 
 * **The model never touches storage.** It produces text; the core parses it (`parse_decision`,
-  `_Extraction`), validates it with strict Pydantic models, and calls `MemoryManager`, which decides trust,
+  `Extraction`), validates it with strict serde models, and calls `MemoryManager`, which decides trust,
   verification, sensitivity, dedup, conflicts and versions. Secrets are refused outright.
 * **Trust is provenance, not wording.** Every memory cites archive events. Only the user's own words (or the
   system's own records) can make a memory `user_stated` / `tool_observed`; model output and untrusted documents
@@ -120,22 +120,22 @@ All writes: MemoryManager (the only API) ─▶ SqliteMemoryStore (SQLite = sing
   the task id, the user's goal and a preview of the exact call. Tools marked irreversible always ask, can
   only be allowed once, and need an explicit `confirm: true` (no session or persistent grant).
 * **Korean full-text search**: FTS5 over derived terms (syllable bigrams with particles stripped,
-  `contracts/text_search.py`). `memory_embeddings` with the `EmbeddingProvider` and `Reranker` protocols are the extension point for
+  `lai-contracts` `text_search.rs`). `memory_embeddings` with the `EmbeddingProvider` and `Reranker` protocols are the extension point for
   Korean embeddings, vector / hybrid retrieval and reranking.
 
 ## Browser manager and native UI push channel (Phase 4)
 
-* **Browser** (`application/browser.py`, `infrastructure/browser/`): `BrowserManager` starts a worker subprocess in
-  its own process group on demand. The worker drives one headless Chromium over a CDP pipe (no TCP port), with
+* **Browser** (`lai-agent` `browser.rs`, `lai-infra-browser`): `BrowserManager` starts a worker subprocess in
+  its own process group on demand. The worker (`lai-core browser-worker`) drives one headless Chromium over a CDP pipe (no TCP port), with
   one isolated browser context per session.
-  * The origin policy (`contracts/browser_policy.py`) is checked in the worker for every top-level request and
+  * The origin policy (`lai-contracts` `browser_policy.rs`) is checked in the worker for every top-level request and
     redirect. Sub-resources are checked too.
   * Page reads and actions run in an isolated world and take numeric refs.
   * Submit, login and upload need a fresh `confirm: true` approval each time. The worker re-classifies the
     action from the live DOM and blocks script-made writes.
   * Browser memory is measured per process group against its own limit. It is outside the 15 GB model budget.
   * Results are untrusted and taint the task.
-* **Push channel** (`application/notifications.py`): approvals, task updates and browser notices go to the SQLite
+* **Push channel** (`lai-application` `notifications.rs`): approvals, task updates and browser notices go to the SQLite
   outbox `ui_notifications` (immutable content, 600 s replay window).
   * They are pushed as `ui.notification` events to connections that sent `ui.subscribe`. The UI acknowledges
     them with `ui.ack`.
