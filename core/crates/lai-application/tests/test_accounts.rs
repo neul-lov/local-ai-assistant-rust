@@ -25,8 +25,8 @@ use lai_contracts::components::accounts::{
     AccountProvider, AccountRecord, AccountStatus, AccountStore, CalendarEvent, GoogleApi,
     LoopbackCallback, LoopbackListener, LoopbackResult, MailMessage, MailMessageSummary,
     NewCalendarEvent, OAuthClient, OutgoingMail, Secret, SecretStore, TokenSet,
-    KEYCHAIN_SERVICE_PREFIX, REFRESH_TOKEN_ITEM, SCOPE_CALENDAR_WRITE, SCOPE_GMAIL_READ,
-    SCOPE_GMAIL_SEND,
+    KEYCHAIN_SERVICE_PREFIX, MAX_BAD_CALLBACK_REQUESTS, REFRESH_TOKEN_ITEM, SCOPE_CALENDAR_WRITE,
+    SCOPE_GMAIL_READ, SCOPE_GMAIL_SEND,
 };
 use lai_contracts::errors::{ErrorCode, LaiError, LaiResult};
 use lai_contracts::lifecycle::Component;
@@ -109,6 +109,16 @@ impl AccountStore for MemAccounts {
         rows.push(record.clone());
         Ok(())
     }
+    async fn update(&self, record: &AccountRecord) -> LaiResult<bool> {
+        let mut rows = self.rows.lock().unwrap();
+        match rows.iter_mut().find(|r| r.id == record.id) {
+            Some(row) => {
+                *row = record.clone();
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
     async fn delete(&self, id: Uuid) -> LaiResult<bool> {
         let mut rows = self.rows.lock().unwrap();
         let before = rows.len();
@@ -129,6 +139,8 @@ struct OAuthState {
     rotate: bool,
     omit_refresh: bool,
     refreshes: usize,
+    refresh_delay_ms: u64,
+    fail_authorization_url: bool,
 }
 
 #[derive(Default)]
@@ -164,12 +176,17 @@ impl OAuthClient for FakeOAuth {
         state: &str,
         redirect_uri: &str,
         scopes: &[String],
-    ) -> String {
+    ) -> LaiResult<String> {
         let mut s = self.state.lock().unwrap();
+        if s.fail_authorization_url {
+            return Err(LaiError::config("the authorization endpoint is not a usable URL"));
+        }
         s.challenge = code_challenge.into();
         s.redirect_uri = redirect_uri.into();
         s.scopes = scopes.to_vec();
-        format!("https://accounts.example/auth?state={state}&code_challenge={code_challenge}")
+        Ok(format!(
+            "https://accounts.example/auth?state={state}&code_challenge={code_challenge}"
+        ))
     }
     async fn exchange_code(
         &self,
@@ -196,14 +213,18 @@ impl OAuthClient for FakeOAuth {
         Ok(self.issue(!omit, &scopes))
     }
     async fn refresh(&self, refresh_token: &Secret) -> LaiResult<TokenSet> {
-        let (valid, rotate) = {
+        let (valid, rotate, delay) = {
             let mut s = self.state.lock().unwrap();
             s.refreshes += 1;
             (
                 s.refresh_tokens.iter().any(|t| t == refresh_token.expose()),
                 s.rotate,
+                s.refresh_delay_ms,
             )
         };
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
         if !valid {
             return Err(
                 LaiError::permission_denied("Token has been expired or revoked.")
@@ -330,6 +351,13 @@ type Answers = Arc<Mutex<VecDeque<LaiResult<LoopbackResult>>>>;
 
 struct ScriptedCallback {
     answers: Answers,
+    live: Arc<AtomicUsize>,
+}
+
+impl Drop for ScriptedCallback {
+    fn drop(&mut self) {
+        self.live.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 #[async_trait]
@@ -337,12 +365,34 @@ impl LoopbackCallback for ScriptedCallback {
     fn port(&self) -> u16 {
         49152
     }
-    async fn wait(&self, _timeout: f64) -> LaiResult<LoopbackResult> {
-        self.answers
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| Err(LaiError::timeout("no redirect yet")))
+    async fn wait(&self, _timeout: f64, expected_state: &str) -> LaiResult<LoopbackResult> {
+        let mut bad = 0usize;
+        loop {
+            let Some(answer) = self.answers.lock().unwrap().pop_front() else {
+                return Err(LaiError::timeout("no redirect yet"));
+            };
+            match answer {
+                Ok(result) => {
+                    let matches = match &result {
+                        LoopbackResult::Code { state, .. } => state == expected_state,
+                        LoopbackResult::Denied { state, .. } => {
+                            state.as_deref() == Some(expected_state)
+                        }
+                    };
+                    if matches {
+                        return Ok(result);
+                    }
+                    bad += 1;
+                    if bad > MAX_BAD_CALLBACK_REQUESTS {
+                        return Err(LaiError::security_policy(
+                            "too many loopback requests carried another link's state",
+                        )
+                        .detail("reason", "state_mismatch"));
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+        }
     }
 }
 
@@ -350,14 +400,22 @@ impl LoopbackCallback for ScriptedCallback {
 struct FakeLoopback {
     answers: Answers,
     binds: AtomicUsize,
+    live: Arc<AtomicUsize>,
+    bind_delay_ms: AtomicUsize,
 }
 
 #[async_trait]
 impl LoopbackListener for FakeLoopback {
     async fn bind(&self) -> LaiResult<Arc<dyn LoopbackCallback>> {
         self.binds.fetch_add(1, Ordering::SeqCst);
+        let delay = self.bind_delay_ms.load(Ordering::SeqCst);
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay as u64)).await;
+        }
+        self.live.fetch_add(1, Ordering::SeqCst);
         Ok(Arc::new(ScriptedCallback {
             answers: self.answers.clone(),
+            live: self.live.clone(),
         }))
     }
 }
@@ -416,7 +474,8 @@ impl Fixture {
                 s.lock().unwrap().get(k).cloned().unwrap_or(JsonValue::Null)
             }),
             clock: Arc::new(move || Timestamp::from_unix(*n.lock().unwrap())),
-        });
+        })
+        .with_link_sweep_interval(std::time::Duration::from_millis(20));
         Self {
             service,
             keychain,
@@ -550,9 +609,9 @@ async fn link_keeps_the_refresh_token_only_in_the_keychain() {
 }
 
 #[tokio::test]
-async fn a_timeout_keeps_the_link_and_a_foreign_state_is_refused() {
+async fn a_timeout_keeps_the_link_and_a_foreign_state_does_not_end_it() {
     let f = Fixture::new();
-    let (started, _state) = f.begin().await;
+    let (started, state) = f.begin().await;
     // Browser not back yet: the app may wait again.
     let err = f
         .service
@@ -560,18 +619,41 @@ async fn a_timeout_keeps_the_link_and_a_foreign_state_is_refused() {
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::Timeout);
+    // A local process sending a wrong state is ignored: the link stays alive for the real redirect.
     f.browser_answers(Ok(LoopbackResult::Code {
-        code: "good-code".into(),
+        code: "evil-code".into(),
         state: "forged".into(),
     }));
+    f.browser_answers(Ok(LoopbackResult::Code {
+        code: "good-code".into(),
+        state: state.clone(),
+    }));
+    let info = f.service.complete_link(started.link_id, 2.0).await.unwrap();
+    assert_eq!(info.email, "me@example.com");
+    assert!(f.keychain.items.lock().unwrap().len() == 1);
+
+    // Too many wrong states in a row end the link with the state-mismatch reason.
+    let (started, _state) = f.begin().await;
+    for _ in 0..=MAX_BAD_CALLBACK_REQUESTS {
+        f.browser_answers(Ok(LoopbackResult::Code {
+            code: "evil-code".into(),
+            state: "forged".into(),
+        }));
+    }
     let err = f
         .service
-        .complete_link(started.link_id, 1.0)
+        .complete_link(started.link_id, 2.0)
         .await
         .unwrap_err();
     assert_eq!(reason(&err), Some(REASON_STATE_MISMATCH));
-    assert!(f.keychain.items.lock().unwrap().is_empty());
-    assert!(f.store.list().await.unwrap().is_empty());
+    assert_eq!(
+        f.service
+            .complete_link(started.link_id, 0.1)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
 }
 
 #[tokio::test]
@@ -851,4 +933,185 @@ async fn stop_forgets_tokens_and_links() {
         ErrorCode::NotFound
     );
     assert_eq!(f.loopback.binds.load(Ordering::SeqCst), 2);
+}
+
+// ------------------------------------------------------------------ concurrency and limits
+
+#[tokio::test]
+async fn unlink_during_a_refresh_leaves_no_row_token_or_keychain_item() {
+    let f = Fixture::new();
+    let info = f.link_ok().await;
+    f.oauth.state.lock().unwrap().rotate = true;
+    f.oauth.state.lock().unwrap().refresh_delay_ms = 120;
+    let service = f.service.clone();
+    let refresh = tokio::spawn(async move { service.refresh(info.id).await });
+    // Let the refresh enter the token endpoint before unlinking.
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    let out = f.service.unlink(info.id).await.unwrap();
+    assert!(out.removed);
+    let refreshed = refresh.await.unwrap();
+    // Either the refresh finished before the unlink (Ok) or found the account gone (NotFound);
+    // what matters is that nothing survives once both are done.
+    if let Err(err) = refreshed {
+        assert_eq!(err.code, ErrorCode::NotFound);
+    }
+    assert!(f.store.list().await.unwrap().is_empty());
+    assert!(f.keychain.items.lock().unwrap().is_empty());
+    assert!(f.service.list().await.unwrap().is_empty());
+    assert!(f
+        .service
+        .resolve(Some("me@example.com"))
+        .await
+        .unwrap_err()
+        .code
+        == ErrorCode::NotFound);
+    // The rotated token, if one was issued, was revoked with the rest and holds nothing in the
+    // keychain.
+    let state = f.oauth.state.lock().unwrap();
+    assert_eq!(
+        state.revoked.len(),
+        1,
+        "the current refresh token was revoked with the unlink"
+    );
+    assert!(state.revoked[0].starts_with("1//"));
+}
+
+#[tokio::test]
+async fn concurrent_token_requests_refresh_only_once() {
+    let f = Fixture::new();
+    let info = f.link_ok().await;
+    let record = f.service.resolve(None).await.unwrap();
+    f.advance(3_560.0); // within the refresh margin
+    f.oauth.state.lock().unwrap().refresh_delay_ms = 80;
+    let a = {
+        let s = f.service.clone();
+        let r = record.clone();
+        tokio::spawn(async move { s.gmail_search(&r, "x", 5).await })
+    };
+    let b = {
+        let s = f.service.clone();
+        let r = record.clone();
+        tokio::spawn(async move { s.gmail_read(&r, "m1").await })
+    };
+    a.await.unwrap().unwrap();
+    b.await.unwrap().unwrap();
+    assert_eq!(
+        f.oauth.state.lock().unwrap().refreshes,
+        1,
+        "the second caller reused the token refreshed while it waited"
+    );
+    assert_eq!(info.id, record.id);
+}
+
+#[tokio::test]
+async fn expired_links_are_swept_and_their_loopback_sockets_released() {
+    let f = Fixture::new();
+    f.service.start().await.unwrap();
+    let (started, _state) = f.begin().await;
+    assert_eq!(f.loopback.live.load(Ordering::SeqCst), 1);
+    f.advance(601.0);
+    for _ in 0..100 {
+        if f.loopback.live.load(Ordering::SeqCst) == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        f.loopback.live.load(Ordering::SeqCst),
+        0,
+        "the expired link's listener was dropped without another begin_link"
+    );
+    assert_eq!(
+        f.service
+            .complete_link(started.link_id, 0.1)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    f.service.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn pending_links_cannot_exceed_the_cap_under_concurrency() {
+    let f = Fixture::new();
+    f.loopback.bind_delay_ms.store(60, Ordering::SeqCst);
+    let mut tasks = Vec::new();
+    for _ in 0..10 {
+        let s = f.service.clone();
+        tasks.push(tokio::spawn(async move {
+            s.begin_link(AccountProvider::Google).await
+        }));
+    }
+    let mut ok = 0;
+    let mut conflict = 0;
+    for task in tasks {
+        match task.await.unwrap() {
+            Ok(_) => ok += 1,
+            Err(err) => {
+                assert_eq!(err.code, ErrorCode::Conflict);
+                conflict += 1;
+            }
+        }
+    }
+    assert_eq!(ok, 3, "at most MAX_PENDING_LINKS links wait at once");
+    assert_eq!(conflict, 7);
+    assert_eq!(f.loopback.binds.load(Ordering::SeqCst), 3);
+    assert_eq!(f.loopback.live.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn a_failed_authorization_url_releases_its_slot() {
+    let f = Fixture::new();
+    f.oauth.state.lock().unwrap().fail_authorization_url = true;
+    for _ in 0..3 {
+        let err = f
+            .service
+            .begin_link(AccountProvider::Google)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ConfigInvalid);
+    }
+    assert_eq!(f.loopback.live.load(Ordering::SeqCst), 0);
+    f.oauth.state.lock().unwrap().fail_authorization_url = false;
+    // The failed attempts left no slot behind.
+    let (started, _) = f.begin().await;
+    assert!(started.authorization_url.starts_with("https://"));
+}
+
+#[tokio::test]
+async fn each_write_action_checks_only_its_own_scope() {
+    let f = Fixture::new();
+    f.link_ok().await; // read-only link: no write scopes
+    f.set("accounts.read_only", json!(false));
+    let record = f.service.resolve(None).await.unwrap();
+    let mail = OutgoingMail {
+        to: vec!["anna@example.com".into()],
+        subject: "s".into(),
+        body: "b".into(),
+    };
+    let event = NewCalendarEvent {
+        title: "Lunch".into(),
+        start: "2026-12-23T12:00:00+09:00".into(),
+        end: "2026-12-23T13:00:00+09:00".into(),
+        location: None,
+        description: None,
+    };
+    // Grant only the mail send scope on the stored row.
+    {
+        let mut rows = f.store.rows.lock().unwrap();
+        let row = rows.iter_mut().find(|r| r.id == record.id).unwrap();
+        row.scopes.retain(|s| s != SCOPE_CALENDAR_WRITE);
+        row.scopes.push(SCOPE_GMAIL_SEND.into());
+    }
+    let record = f.service.resolve(None).await.unwrap();
+    f.service.gmail_send(&record, &mail).await.unwrap();
+    assert_eq!(f.google.sent.lock().unwrap().len(), 1);
+    let err = f.service.calendar_create(&record, &event).await.unwrap_err();
+    assert_eq!(reason(&err), Some(REASON_SCOPE_MISSING));
+    assert_eq!(err.details.get("scope").and_then(|v| v.as_str()), Some(SCOPE_CALENDAR_WRITE));
+    // Read-only still blocks the action whose scope is granted.
+    f.set("accounts.read_only", json!(true));
+    let err = f.service.gmail_send(&record, &mail).await.unwrap_err();
+    assert_eq!(reason(&err), Some(REASON_READ_ONLY));
 }

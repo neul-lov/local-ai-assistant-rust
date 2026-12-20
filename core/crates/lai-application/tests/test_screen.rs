@@ -72,6 +72,9 @@ struct World {
     frames: Mutex<VecDeque<Frame>>,
     permissions: Mutex<NativePermissions>,
     fail_launch: AtomicBool,
+    no_executable: AtomicBool,
+    launch_delay_ms: AtomicUsize,
+    capture_delay_ms: AtomicUsize,
 }
 
 impl World {
@@ -157,6 +160,19 @@ impl ScreenHelper for FakeHelper {
             return Err(LaiError::internal("the screen helper exited"));
         }
         self.world.calls.lock().unwrap().push("capture".into());
+        let delay = self.world.capture_delay_ms.load(Ordering::SeqCst);
+        if delay > 0 {
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(delay as u64);
+            while tokio::time::Instant::now() < deadline {
+                if !self.is_running() {
+                    return Err(LaiError::internal("the screen helper exited"));
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        if !self.is_running() {
+            return Err(LaiError::internal("the screen helper exited"));
+        }
         self.world.requests.lock().unwrap().push(request.clone());
         let f = {
             let mut frames = self.world.frames.lock().unwrap();
@@ -203,9 +219,17 @@ struct FakeLauncher(Arc<World>, Mutex<Vec<Arc<FakeHelper>>>);
 #[async_trait]
 impl ScreenHelperLauncher for FakeLauncher {
     fn executable(&self) -> Option<String> {
-        Some("/fake/LAINativeHelper".into())
+        if self.0.no_executable.load(Ordering::SeqCst) {
+            None
+        } else {
+            Some("/fake/LAINativeHelper".into())
+        }
     }
     async fn launch(&self) -> LaiResult<Arc<dyn ScreenHelper>> {
+        let delay = self.0.launch_delay_ms.load(Ordering::SeqCst);
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_millis(delay as u64)).await;
+        }
         if self.0.fail_launch.load(Ordering::SeqCst) {
             return Err(LaiError::internal("could not start the screen helper"));
         }
@@ -871,4 +895,251 @@ async fn end_to_end_service_into_prompt_with_retention_zero() {
     let plan = context.build(session, Some("and now?")).await.unwrap();
     assert!(!plan.messages[0].content.contains("Quarterly report draft"));
     assert_eq!(f.screen.snapshot().history, 0);
+}
+
+// ------------------------------------------------------------------ Phase 5 audit fixes
+
+#[tokio::test]
+async fn a_missing_helper_executable_is_not_counted_as_a_failure() {
+    let f = Fixture::enabled();
+    f.world.no_executable.store(true, Ordering::SeqCst);
+    for _ in 0..5 {
+        let status = f.screen.status().await;
+        assert!(status.enabled && !status.available && !status.helper_running);
+    }
+    let snap = f.screen.snapshot();
+    assert_eq!(snap.counters.failed, 0, "unavailable is not a failure");
+    assert!(snap.last_error.is_none());
+    assert_eq!(f.world.launches.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn turning_capture_off_while_the_helper_starts_stops_it_at_once() {
+    let f = Fixture::enabled();
+    f.world.launch_delay_ms.store(120, Ordering::SeqCst);
+    f.world
+        .push(frame("com.apple.Safari", "0000000000000000", "secret"));
+    let s = f.screen.clone();
+    let task = tokio::spawn(async move { s.capture("user").await });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    f.settings.set(ENABLED_KEY, json!(false));
+    let err = task.await.unwrap().unwrap_err();
+    assert_eq!(Fixture::reason(&err).as_deref(), Some(REASON_DISABLED));
+    assert_eq!(f.world.launches.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        f.world.running(),
+        0,
+        "a helper that finished starting after the switch went off is stopped"
+    );
+    assert_eq!(f.screen.snapshot().history, 0);
+    assert_eq!(f.screen.snapshot().counters.failed, 0);
+}
+
+#[tokio::test]
+async fn turning_capture_off_during_a_capture_cancels_it_without_failure_or_text() {
+    let f = Fixture::enabled();
+    f.world.capture_delay_ms.store(500, Ordering::SeqCst);
+    f.world
+        .push(frame("com.apple.Safari", "0000000000000000", "secret"));
+    let s = f.screen.clone();
+    let task = tokio::spawn(async move { s.capture("user").await });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(f.world.calls("capture"), 1, "capture is in flight");
+    f.settings.set(ENABLED_KEY, json!(false));
+    f.screen.apply().await;
+    let err = task.await.unwrap().unwrap_err();
+    assert_eq!(Fixture::reason(&err).as_deref(), Some(REASON_DISABLED));
+    assert_eq!(f.world.running(), 0);
+    assert_eq!(f.screen.snapshot().history, 0);
+    assert_eq!(f.screen.snapshot().counters.failed, 0);
+    assert_eq!(f.screen.peek_context().await, None);
+}
+
+#[tokio::test]
+async fn status_returns_cached_permissions_quickly_while_a_capture_is_running() {
+    let f = Fixture::enabled();
+    f.world
+        .push(frame("com.apple.Safari", "0000000000000000", "text"));
+    // First status starts the helper and caches its permissions.
+    let first = f.screen.status().await;
+    assert_eq!(first.permissions.screen_recording, Some(true));
+    f.world.capture_delay_ms.store(600, Ordering::SeqCst);
+    let s = f.screen.clone();
+    let capture = tokio::spawn(async move { s.capture("interval").await });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let calls_before = f.world.calls("permissions");
+    let started = std::time::Instant::now();
+    let status = tokio::time::timeout(Duration::from_secs(1), f.screen.status())
+        .await
+        .expect("status did not wait behind the capture");
+    assert!(started.elapsed() < Duration::from_millis(500));
+    assert_eq!(status.permissions.screen_recording, Some(true));
+    assert_eq!(status.counters.failed, 0);
+    assert_eq!(
+        f.world.calls("permissions"),
+        calls_before,
+        "cached permissions were used while the capture owned the helper"
+    );
+    let result = capture.await.unwrap().unwrap();
+    assert_eq!(result.outcome, ScreenCaptureOutcome::Captured);
+}
+
+#[tokio::test]
+async fn a_screen_section_never_causes_context_overflow() {
+    use lai_contracts::components::context::ContextLevel;
+    let db = Arc::new(FakeDb::default());
+    let audit = Arc::new(MemAudit::default());
+    let memory = Arc::new(MemoryManager::new(db.clone(), audit));
+    let lm = Arc::new(ScriptedLm::new(Some(32_768), 256));
+    let source = Arc::new(StaticScreen {
+        context: Mutex::new(None),
+        used: Mutex::new(Vec::new()),
+    });
+    let budget = Arc::new(Mutex::new(8_000_i64));
+    let b = budget.clone();
+    let context = Arc::new(
+        ContextManager::new(db.clone(), db.clone(), memory, lm, Arc::new(move || *b.lock().unwrap()))
+            .with_screen(source.clone()),
+    );
+    use lai_contracts::chat::ChatStore;
+    let session = db.create_session(Some("t".into())).await.unwrap().id;
+    let user = "가".repeat(20_000);
+    // Without the screen section this prompt just fits the budget.
+    let base = context.build(session, Some(&user)).await.unwrap();
+    assert!(base.status.used_tokens <= 8_000);
+    // Pin the limit to exactly what the base prompt uses: a 5 % screen section would overflow.
+    *budget.lock().unwrap() = base.status.used_tokens;
+    *source.context.lock().unwrap() = Some(screen_context(
+        &"화면에 있는 아주 긴 글 ".repeat(500),
+    ));
+    let plan = context.build(session, Some(&user)).await.unwrap();
+    assert!(plan.status.used_tokens <= plan.status.limit_tokens);
+    assert!(plan.status.level != ContextLevel::Over);
+    assert!(
+        !plan.messages[0].content.contains("<screen"),
+        "the screen section is dropped when it would not fit"
+    );
+    assert_eq!(plan.status.breakdown.screen, 0);
+    assert_eq!(plan.screen_capture, None);
+    // With some room left, the section is kept but shrunk to the remaining space instead.
+    *budget.lock().unwrap() = base.status.used_tokens + 150;
+    let plan = context.build(session, Some(&user)).await.unwrap();
+    assert!(plan.status.used_tokens <= plan.status.limit_tokens);
+    assert!(plan.status.breakdown.screen > 0 && plan.status.breakdown.screen <= 150);
+    assert!(plan.screen_capture.is_some());
+    assert!(plan.messages[0].content.contains(SCREEN_CUT_MARK.trim_start()));
+}
+
+struct FailThenReplyModels {
+    fail: AtomicBool,
+}
+
+#[async_trait]
+impl lai_application::chat_service::ChatModels for FailThenReplyModels {
+    fn status_model_id(&self) -> Option<String> {
+        None
+    }
+    async fn generate(
+        &self,
+        _messages: Vec<lai_contracts::components::model_runtime::ChatMessage>,
+        _overrides: Option<lai_contracts::components::model_runtime::SamplingOverrides>,
+        _actor: &str,
+        _request_id: Option<uuid::Uuid>,
+        _title: &str,
+    ) -> LaiResult<lai_contracts::components::model_runtime::ChunkStream> {
+        use futures::stream::{self, StreamExt};
+        use lai_contracts::components::model_runtime::{
+            FinishReason, GenerationChunk,
+        };
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(LaiError::model("no model is loaded"));
+        }
+        let id = uuid::Uuid::new_v4();
+        let chunks = vec![
+            Ok(GenerationChunk {
+                id,
+                text: "답".into(),
+                finished: false,
+                finish_reason: None,
+                prompt_tokens: None,
+                completion_tokens: None,
+            }),
+            Ok(GenerationChunk {
+                id,
+                text: String::new(),
+                finished: true,
+                finish_reason: Some(FinishReason::Stop),
+                prompt_tokens: Some(1),
+                completion_tokens: Some(1),
+            }),
+        ];
+        Ok(stream::iter(chunks).boxed())
+    }
+}
+
+#[tokio::test]
+async fn a_failed_generation_does_not_consume_the_screen_capture() {
+    use lai_application::chat_service::ChatService;
+    use lai_application::consolidation::ConsolidationService;
+    use lai_application::tasks::TaskRegistry;
+    let db = Arc::new(FakeDb::default());
+    let audit = Arc::new(MemAudit::default());
+    let memory = Arc::new(MemoryManager::new(db.clone(), audit.clone()));
+    let lm = Arc::new(ScriptedLm::new(Some(32_768), 256));
+    let source = Arc::new(StaticScreen {
+        context: Mutex::new(Some(screen_context("Quarterly report draft"))),
+        used: Mutex::new(Vec::new()),
+    });
+    let capture_id = source.context.lock().unwrap().as_ref().unwrap().capture_id;
+    let context = Arc::new(
+        ContextManager::new(
+            db.clone(),
+            db.clone(),
+            memory.clone(),
+            lm,
+            Arc::new(|| 100_000),
+        )
+        .with_screen(source.clone()),
+    );
+    let consolidation = ConsolidationService::new(
+        db.clone(),
+        memory.clone(),
+        context.clone(),
+        None,
+        TaskRegistry::new(),
+        audit,
+    );
+    let models = Arc::new(FailThenReplyModels {
+        fail: AtomicBool::new(true),
+    });
+    let service = ChatService::new(
+        db.clone(),
+        models.clone(),
+        Arc::new(|| true),
+        memory,
+        context,
+        consolidation,
+    )
+    .with_auto_consolidate(Arc::new(|| false));
+    use lai_contracts::chat::ChatStore;
+    let session = db.create_session(None).await.unwrap().id;
+    let send = || async {
+        service
+            .send(Some(session), "뭐가 보여?", None, "test", None, |_, _, _| async {
+                Ok(())
+            })
+            .await
+    };
+    // The model fails before producing anything: the capture is not used up.
+    assert!(send().await.is_err());
+    assert!(source.used.lock().unwrap().is_empty());
+    // The next turn that actually answers consumes it.
+    models.fail.store(false, Ordering::SeqCst);
+    service
+        .send(Some(session), "다시", None, "test", None, |_, _, _| async {
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(*source.used.lock().unwrap(), vec![capture_id]);
 }

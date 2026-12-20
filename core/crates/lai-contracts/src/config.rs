@@ -555,7 +555,7 @@ mod tests {
 
 /// Account Hub (Phase 6): the OAuth client and the Google endpoints (config file / environment
 /// only; never changeable over IPC). Endpoints must be `https://`, or `http://127.0.0.1` (tests).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AccountsConfig {
     /// OAuth client id of a Google Cloud "Desktop app" client. Without it, linking is disabled.
@@ -570,6 +570,27 @@ pub struct AccountsConfig {
     pub google_userinfo_endpoint: String,
     pub gmail_api_base: String,
     pub calendar_api_base: String,
+}
+
+/// `Debug` redacts `google_client_secret` just like `Serialize` does, so a log or panic message
+/// that formats the config never shows it.
+impl std::fmt::Debug for AccountsConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let secret = match &self.google_client_secret {
+            Some(_) => "Some(\"***\")",
+            None => "None",
+        };
+        f.debug_struct("AccountsConfig")
+            .field("google_client_id", &self.google_client_id)
+            .field("google_client_secret", &format_args!("{secret}"))
+            .field("google_auth_endpoint", &self.google_auth_endpoint)
+            .field("google_token_endpoint", &self.google_token_endpoint)
+            .field("google_revoke_endpoint", &self.google_revoke_endpoint)
+            .field("google_userinfo_endpoint", &self.google_userinfo_endpoint)
+            .field("gmail_api_base", &self.gmail_api_base)
+            .field("calendar_api_base", &self.calendar_api_base)
+            .finish()
+    }
 }
 
 fn redact_opt<S: serde::Serializer>(value: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
@@ -621,5 +642,27 @@ impl AccountsConfig {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod accounts_config_tests {
+    use super::*;
+
+    #[test]
+    fn debug_and_serialize_hide_the_client_secret() {
+        let config = AccountsConfig {
+            google_client_id: Some("id.apps.googleusercontent.com".into()),
+            google_client_secret: Some("GOCSPX-super-secret".into()),
+            ..AccountsConfig::default()
+        };
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("GOCSPX-super-secret"), "{debug}");
+        assert!(debug.contains("***"), "{debug}");
+        let json = serde_json::to_string(&config).unwrap();
+        assert!(!json.contains("GOCSPX-super-secret"), "{json}");
+        assert!(json.contains("***"));
+        let none = AccountsConfig::default();
+        assert!(format!("{none:?}").contains("google_client_secret: None"));
     }
 }

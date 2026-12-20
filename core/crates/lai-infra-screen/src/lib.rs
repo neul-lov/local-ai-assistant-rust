@@ -18,7 +18,7 @@
 
 pub mod keychain;
 
-pub use keychain::NativeKeychain;
+pub use keychain::{HelperResolver, NativeKeychain};
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -126,32 +126,40 @@ impl HelperCommand {
 
 /// Starts [`SubprocessScreenHelper`]s.
 pub struct SubprocessHelperLauncher {
-    command: Option<HelperCommand>,
+    resolver: HelperResolver,
     log_path: Option<PathBuf>,
 }
 
 impl SubprocessHelperLauncher {
     /// `command`: `None` when no helper was found (every launch then fails with NOT_FOUND).
     pub fn new(command: Option<HelperCommand>, log_path: Option<PathBuf>) -> Self {
-        Self { command, log_path }
+        Self {
+            resolver: Arc::new(move || command.clone()),
+            log_path,
+        }
+    }
+
+    /// Look the helper up again on every check and launch, so a helper built while the core is
+    /// running is found without restarting the core (P5-L8).
+    pub fn with_resolver(resolver: HelperResolver, log_path: Option<PathBuf>) -> Self {
+        Self { resolver, log_path }
     }
 }
 
 #[async_trait]
 impl ScreenHelperLauncher for SubprocessHelperLauncher {
     fn executable(&self) -> Option<String> {
-        self.command
-            .as_ref()
+        (self.resolver)()
             .map(|c| c.program.display().to_string())
     }
 
     async fn launch(&self) -> LaiResult<Arc<dyn ScreenHelper>> {
-        let Some(command) = &self.command else {
+        let Some(command) = (self.resolver)() else {
             return Err(LaiError::not_found(
                 "the screen helper (LAINativeHelper) was not found",
             ));
         };
-        let helper = SubprocessScreenHelper::start(command, self.log_path.as_deref()).await?;
+        let helper = SubprocessScreenHelper::start(&command, self.log_path.as_deref()).await?;
         Ok(Arc::new(helper))
     }
 }
@@ -186,6 +194,19 @@ pub struct SubprocessScreenHelper {
     exited_rx: watch::Receiver<bool>,
     next: AtomicU64,
     stopped: AtomicBool,
+}
+
+/// Open (or create) the helper's stderr log with mode 0600, refusing a symlink and tightening the
+/// mode of an existing file too (P5-L6 / L-3).
+fn open_private_log(path: &Path) -> std::io::Result<std::fs::File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(file)
 }
 
 fn kill_group(pid: i64, signal: libc::c_int) {
@@ -238,11 +259,7 @@ impl SubprocessScreenHelper {
             }
         }
         let stderr = match log_path {
-            Some(path) => OpenOptions::new()
-                .create(true)
-                .append(true)
-                .mode(0o600)
-                .open(path)
+            Some(path) => open_private_log(path)
                 .map(Stdio::from)
                 .unwrap_or_else(|_| Stdio::null()),
             None => Stdio::null(),

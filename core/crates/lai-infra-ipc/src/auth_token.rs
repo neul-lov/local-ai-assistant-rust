@@ -152,11 +152,16 @@ pub fn read_token_file(path: &Path) -> LaiResult<SecretToken> {
         );
     }
     let mut buf = Vec::with_capacity(1024);
-    (&mut file).take(1024).read_to_end(&mut buf).map_err(|e| {
+    // Read one byte past the limit so a file larger than 1024 bytes is rejected, never silently
+    // cut to its first 1024 bytes (L-2).
+    (&mut file).take(1025).read_to_end(&mut buf).map_err(|e| {
         LaiError::security_policy("token file could not be opened safely")
             .detail("path", display(path))
             .detail("error", e.to_string())
     })?;
+    if buf.len() > 1024 {
+        return Err(LaiError::auth("token file is too large"));
+    }
     if !buf.is_ascii() {
         return Err(LaiError::auth("token file content is malformed"));
     }
@@ -275,4 +280,35 @@ mod tests {
         assert!(!constant_time_eq(b"abc", b"abd"));
         assert!(!constant_time_eq(b"abc", b"ab"));
     }
+    #[test]
+    fn rejects_a_token_file_larger_than_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("t");
+        let token = generate_token();
+        let mut content = token.expose_secret().as_bytes().to_vec();
+        content.resize(1025, b'a');
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap()
+            .write_all(&content)
+            .unwrap();
+        let err = read_token_file(&path).unwrap_err();
+        assert!(err.is(ErrorKind::Authentication));
+        assert!(err.message.contains("too large"), "{}", err.message);
+        // Exactly 1024 bytes (a valid token plus padding would fail shape, but the size itself is
+        // accepted: the boundary is strictly greater than 1024).
+        let mut exact = token.expose_secret().as_bytes().to_vec();
+        exact.resize(1024, b'a');
+        fs::write(&path, &exact).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_ne!(
+            read_token_file(&path).unwrap_err().message,
+            "token file is too large"
+        );
+    }
+
 }

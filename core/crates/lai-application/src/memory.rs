@@ -33,6 +33,14 @@ pub const KV_BYTES_PER_ELEMENT: i64 = 2;
 pub const F32: i64 = 4;
 const RECURRENT_STATE_DIM: i64 = 256;
 
+fn checked_prod(factors: &[i64]) -> Option<i64> {
+    factors.iter().try_fold(1_i64, |acc, &f| acc.checked_mul(f))
+}
+
+fn checked_sum(items: &[i64]) -> Option<i64> {
+    items.iter().try_fold(0_i64, |acc, &v| acc.checked_add(v))
+}
+
 pub fn estimate_model_memory(
     model: &ModelDescriptor,
     params: &InferenceParams,
@@ -47,22 +55,69 @@ pub fn estimate_model_memory(
     };
     let ctx = params.context_length;
     let weights = model.size_bytes;
-    let mut kv = arch.kv_layers
-        * arch.kv_heads
-        * (arch.key_dim + arch.value_dim)
-        * ctx
-        * KV_BYTES_PER_ELEMENT;
-    let recurrent_layers = (arch.layers - arch.kv_layers).max(0);
-    kv += recurrent_layers * arch.hidden_size * RECURRENT_STATE_DIM * F32;
-    let overhead =
-        config.engine_overhead_bytes + (weights as f64 * config.overhead_fraction) as i64;
     let batch = config.batch_tokens.min(ctx);
-    let q_heads = arch.kv_heads.max(arch.hidden_size / arch.key_dim.max(1));
-    let per_generation =
-        batch * (arch.vocab_size * F32 + arch.hidden_size * F32 * 4 + ctx * q_heads * F32);
     let parallel = config.parallel_generations;
-    let inference = per_generation * parallel;
-    let total = weights + kv + overhead + inference;
+    let inputs = [
+        arch.layers,
+        arch.kv_layers,
+        arch.kv_heads,
+        arch.key_dim,
+        arch.value_dim,
+        arch.hidden_size,
+        arch.vocab_size,
+        arch.native_context_length,
+        ctx,
+        weights,
+        config.engine_overhead_bytes,
+        batch,
+        parallel,
+    ];
+    if inputs.iter().any(|v| *v < 0) {
+        return Err(
+            LaiError::protocol("model architecture metadata is out of range")
+                .detail("model_id", model.id.clone()),
+        );
+    }
+    let overflow = || {
+        LaiError::protocol("model architecture metadata overflows the memory estimate")
+            .detail("model_id", model.id.clone())
+    };
+    // All products and sums are checked: corrupt GGUF metadata (e.g. a huge block_count) must
+    // fail the estimate instead of wrapping around (debug: panic, release: negative estimate that
+    // passes the fit check).
+    let dims = arch.key_dim.checked_add(arch.value_dim).ok_or_else(overflow)?;
+    let kv_attention = checked_prod(&[
+        arch.kv_layers,
+        arch.kv_heads,
+        dims,
+        ctx,
+        KV_BYTES_PER_ELEMENT,
+    ])
+    .ok_or_else(overflow)?;
+    let recurrent_layers = (arch.layers - arch.kv_layers).max(0);
+    let kv_recurrent = checked_prod(&[
+        recurrent_layers,
+        arch.hidden_size,
+        RECURRENT_STATE_DIM,
+        F32,
+    ])
+    .ok_or_else(overflow)?;
+    let kv = kv_attention.checked_add(kv_recurrent).ok_or_else(overflow)?;
+    let overhead_weight = (weights as f64 * config.overhead_fraction) as i64;
+    let overhead = config
+        .engine_overhead_bytes
+        .checked_add(overhead_weight)
+        .ok_or_else(overflow)?;
+    let q_heads = arch.kv_heads.max(arch.hidden_size / arch.key_dim.max(1));
+    let logits = arch.vocab_size.checked_mul(F32).ok_or_else(overflow)?;
+    let activations = checked_prod(&[arch.hidden_size, F32, 4]).ok_or_else(overflow)?;
+    let scores = checked_prod(&[ctx, q_heads, F32]).ok_or_else(overflow)?;
+    let per_generation_base = checked_sum(&[logits, activations, scores]).ok_or_else(overflow)?;
+    let per_generation = batch
+        .checked_mul(per_generation_base)
+        .ok_or_else(overflow)?;
+    let inference = per_generation.checked_mul(parallel).ok_or_else(overflow)?;
+    let total = checked_sum(&[weights, kv, overhead, inference]).ok_or_else(overflow)?;
     Ok(MemoryEstimate {
         weights_bytes: weights,
         kv_cache_bytes: kv,

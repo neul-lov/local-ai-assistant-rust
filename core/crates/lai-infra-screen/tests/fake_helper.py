@@ -115,6 +115,10 @@ for line in sys.stdin:
             "redacted_fields": frame.get("redacted_fields", 0),
         })
     elif op in ("keychain_set", "keychain_get", "keychain_delete"):
+        delay_ms = script.get("keychain_delay_ms", 0)
+        if delay_ms:
+            import time
+            time.sleep(delay_ms / 1000.0)
         service = args.get("service", "")
         if not service.startswith(KEYCHAIN_PREFIX) or len(service) == len(KEYCHAIN_PREFIX):
             reply(rid, error={"code": "permission_denied", "message": "not an assistant Keychain item"})

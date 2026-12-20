@@ -55,9 +55,8 @@ async fn make_dir(path: &Path, recursive: bool) -> LaiResult<()> {
     #[cfg(unix)]
     builder.mode(0o700);
     match builder.create(path).await {
-        // The mode above is filtered by the process-wide umask, which another thread may have
-        // narrowed for a moment (the IPC server binds its socket under `umask 0177`): set the
-        // new export folder's mode explicitly so it is always exactly 0700.
+        // The mode above is filtered by the process-wide umask; set the new export folder's
+        // mode explicitly afterwards so it is always exactly 0700 whatever the umask is.
         #[cfg(unix)]
         Ok(()) if !recursive => {
             use std::os::unix::fs::PermissionsExt;

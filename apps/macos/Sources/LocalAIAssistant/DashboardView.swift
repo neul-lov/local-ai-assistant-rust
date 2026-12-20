@@ -223,14 +223,19 @@ struct ApprovalRow: View {
                 LabeledContent("Agent task goal") { Text(goal).lineLimit(3) }.font(.caption)
             }
             if let preview = approval.preview {
-                Text(preview)
-                    .font(.caption.monospaced())
-                    .lineLimit(6)
-                    .textSelection(.enabled)
-                    .padding(6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.1)))
-                    .accessibilityLabel("Action preview")
+                // The whole preview scrolls instead of being cut after a few lines: a confirmed
+                // send or event must be readable in full before it is allowed.
+                ScrollView {
+                    Text(preview)
+                        .font(.caption.monospaced())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                }
+                .frame(maxHeight: 260)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.1)))
+                .accessibilityLabel("Action preview")
             } else if let resource = approval.resource {
                 Text(resource).font(.caption).textSelection(.enabled)
             }

@@ -8,13 +8,25 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use lai_contracts::components::accounts::{LoopbackCallback, LoopbackListener, LoopbackResult};
+use lai_contracts::components::accounts::{
+    LoopbackCallback, LoopbackListener, LoopbackResult, MAX_BAD_CALLBACK_REQUESTS,
+};
 use lai_contracts::errors::{LaiError, LaiResult};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 
 pub const CALLBACK_PATH: &str = "/oauth2callback";
 const MAX_REQUEST: usize = 16 * 1024;
+/// Reading one connection's request never blocks the listener for longer than this.
+const CONNECTION_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What one accepted loopback connection ended with.
+enum ConnectionOutcome {
+    /// A callback with the link's own state: the wait ends.
+    Final(LoopbackResult),
+    /// A callback with a foreign state (or none): ignored by the waiter.
+    BadState,
+}
 
 pub struct TcpLoopbackListener;
 
@@ -90,7 +102,7 @@ impl LoopbackCallback for TcpCallback {
         self.port
     }
 
-    async fn wait(&self, timeout_seconds: f64) -> LaiResult<LoopbackResult> {
+    async fn wait(&self, timeout_seconds: f64, expected_state: &str) -> LaiResult<LoopbackResult> {
         // Held for the whole wait: a second concurrent wait is refused, and a timeout leaves the
         // listener in place so the app can wait again.
         let Ok(mut guard) = self.listener.try_lock() else {
@@ -99,56 +111,47 @@ impl LoopbackCallback for TcpCallback {
         let Some(listener) = guard.as_ref() else {
             return Err(LaiError::conflict("this link was already completed"));
         };
+        let expected = expected_state.to_string();
         let wait = async {
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<ConnectionOutcome>(8);
+            // Each connection is read in its own task, so a client that sends nothing (or slowly)
+            // never holds up the browser's redirect. Dropping the set on timeout aborts them.
+            let mut tasks = tokio::task::JoinSet::new();
+            let mut bad = 0usize;
             loop {
-                let (mut stream, peer) = listener.accept().await.map_err(|e| {
-                    LaiError::internal("loopback accept failed").detail("error", e.to_string())
-                })?;
-                if !peer.ip().is_loopback() {
-                    continue;
-                }
-                let mut buf = vec![0u8; MAX_REQUEST];
-                let mut used = 0;
-                let head = loop {
-                    let read = tokio::time::timeout(
-                        Duration::from_secs(10),
-                        stream.read(&mut buf[used..]),
-                    )
-                    .await;
-                    match read {
-                        Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break None,
-                        Ok(Ok(n)) => {
-                            used += n;
-                            let text = String::from_utf8_lossy(&buf[..used]).to_string();
-                            if text.contains("\r\n\r\n") || used >= MAX_REQUEST {
-                                break Some(text);
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let (mut stream, peer) = accepted.map_err(|e| {
+                            LaiError::internal("loopback accept failed").detail("error", e.to_string())
+                        })?;
+                        if !peer.ip().is_loopback() {
+                            continue;
+                        }
+                        let tx = tx.clone();
+                        let expected = expected.clone();
+                        tasks.spawn(async move {
+                            if let Some(outcome) = handle_connection(&mut stream, &expected).await {
+                                let _ = tx.send(outcome).await;
                             }
+                        });
+                    }
+                    msg = rx.recv() => {
+                        match msg {
+                            Some(ConnectionOutcome::Final(result)) => return Ok(result),
+                            Some(ConnectionOutcome::BadState) => {
+                                bad += 1;
+                                if bad > MAX_BAD_CALLBACK_REQUESTS {
+                                    return Err(LaiError::security_policy(
+                                        "too many loopback requests carried another link's state",
+                                    )
+                                    .detail("reason", "state_mismatch"));
+                                }
+                            }
+                            None => {}
                         }
                     }
-                };
-                let Some(head) = head else { continue };
-                match parse_request_line(&head) {
-                    Some(Some(result)) => {
-                        let page = if matches!(result, LoopbackResult::Code { .. }) {
-                            OK_PAGE
-                        } else {
-                            DENIED_PAGE
-                        };
-                        let response = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
-                             Cache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{page}",
-                            page.len()
-                        );
-                        let _ = stream.write_all(response.as_bytes()).await;
-                        let _ = stream.shutdown().await;
-                        return Ok(result);
-                    }
-                    _ => {
-                        let _ = stream
-                            .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-                            .await;
-                    }
                 }
+                while tasks.try_join_next().is_some() {}
             }
         };
         match tokio::time::timeout(Duration::from_secs_f64(timeout_seconds.max(0.0)), wait).await {
@@ -159,6 +162,78 @@ impl LoopbackCallback for TcpCallback {
             Err(_) => Err(LaiError::timeout(
                 "the browser did not come back to the app in time",
             )),
+        }
+    }
+}
+
+async fn write_response(stream: &mut TcpStream, response: &str) {
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+/// Read one connection's request (at most [`CONNECTION_READ_TIMEOUT`]) and answer it. A callback
+/// carrying this link's state is returned; one with another state gets a 400 and is ignored by the
+/// waiter; anything else (another path, a bad request) gets a 404.
+async fn handle_connection(
+    stream: &mut TcpStream,
+    expected_state: &str,
+) -> Option<ConnectionOutcome> {
+    let mut buf = vec![0u8; MAX_REQUEST];
+    let mut used = 0;
+    let head = loop {
+        let read = tokio::time::timeout(
+            CONNECTION_READ_TIMEOUT,
+            stream.read(&mut buf[used..]),
+        )
+        .await;
+        match read {
+            Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break None,
+            Ok(Ok(n)) => {
+                used += n;
+                let text = String::from_utf8_lossy(&buf[..used]).to_string();
+                if text.contains("\r\n\r\n") || used >= MAX_REQUEST {
+                    break Some(text);
+                }
+            }
+        }
+    };
+    let Some(head) = head else { return None };
+    match parse_request_line(&head) {
+        Some(Some(result)) => {
+            let state_matches = match &result {
+                LoopbackResult::Code { state, .. } => state == expected_state,
+                LoopbackResult::Denied { state, .. } => {
+                    state.as_deref() == Some(expected_state)
+                }
+            };
+            if !state_matches {
+                write_response(
+                    stream,
+                    "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                )
+                .await;
+                return Some(ConnectionOutcome::BadState);
+            }
+            let page = if matches!(result, LoopbackResult::Code { .. }) {
+                OK_PAGE
+            } else {
+                DENIED_PAGE
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+                 Cache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{page}",
+                page.len()
+            );
+            write_response(stream, &response).await;
+            Some(ConnectionOutcome::Final(result))
+        }
+        _ => {
+            write_response(
+                stream,
+                "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            )
+            .await;
+            None
         }
     }
 }

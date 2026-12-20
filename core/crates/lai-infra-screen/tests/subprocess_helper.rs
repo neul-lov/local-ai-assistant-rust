@@ -214,17 +214,51 @@ async fn launcher_without_a_helper_reports_not_found() {
 }
 
 #[tokio::test]
+async fn the_launcher_finds_a_helper_that_appears_after_the_core_started() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let f = Fixture::new(json!({}));
+    let available = Arc::new(AtomicBool::new(false));
+    let flag = available.clone();
+    let command = f.command.clone();
+    let launcher = SubprocessHelperLauncher::with_resolver(
+        Arc::new(move || flag.load(Ordering::SeqCst).then(|| command.clone())),
+        None,
+    );
+    // Not built yet: unavailable, not a panic or a stale cached path.
+    assert_eq!(launcher.executable(), None);
+    assert_eq!(
+        launcher.launch().await.err().unwrap().code,
+        ErrorCode::NotFound
+    );
+    // The helper appears while the core is running: the next check/launch finds it.
+    available.store(true, Ordering::SeqCst);
+    assert!(launcher.executable().is_some());
+    let helper = launcher.launch().await.unwrap();
+    assert!(helper.is_running());
+    helper.stop().await;
+}
+
+#[tokio::test]
 async fn launcher_writes_helper_stderr_to_a_private_log() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let f = Fixture::new(json!({}));
     let log = f.dir.path().join("helper.log");
+    // An existing log created wider (e.g. by an older version) is tightened to 0600 on open.
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o644)
+        .open(&log)
+        .unwrap();
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o644)).unwrap();
     let launcher = SubprocessHelperLauncher::new(Some(f.command.clone()), Some(log.clone()));
     assert!(launcher.executable().unwrap().ends_with("env"));
     let helper = launcher.launch().await.unwrap();
     assert!(helper.is_running());
     helper.stop().await;
     let mode = std::fs::metadata(&log).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    assert_eq!(mode, 0o600, "existing helper log is tightened to 0600");
 }
 
 mod keychain {
@@ -310,6 +344,44 @@ mod keychain {
             assert_eq!(err.code, ErrorCode::PermissionDenied, "{op} {service}");
         }
         helper.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_idle_timer_from_an_earlier_call_does_not_stop_a_call_in_flight() {
+        // Each keychain call takes 250 ms while the idle timeout is 100 ms: the timer armed by
+        // the first call fires while the second is still running and must not stop its helper
+        // (P6-L1: generation is bumped when a call starts, not when it ends).
+        let fixture = Fixture::new(json!({"keychain_delay_ms": 250}));
+        let store = fixture.dir.path().join("keychain.json");
+        let command = HelperCommand::new("/usr/bin/env")
+            .arg(format!("LAI_FAKE_HELPER_KEYCHAIN={}", store.display()))
+            .arg(format!(
+                "LAI_FAKE_HELPER_SCRIPT={}",
+                fixture.dir.path().join("script.json").display()
+            ))
+            .arg(format!(
+                "LAI_FAKE_HELPER_LOG={}",
+                fixture.dir.path().join("ops.log").display()
+            ))
+            .arg("python3")
+            .arg(fake());
+        let keychain = NativeKeychain::with_idle(Some(command), None, Duration::from_millis(100));
+        keychain
+            .put(SERVICE_A, "refresh_token", &Secret::new("1//first"))
+            .await
+            .unwrap();
+        let pid = keychain.running_pid().await.expect("helper runs");
+        // Start a second call before the first call's 100 ms idle timer fires; this call runs
+        // for 250 ms, so that timer fires while it is in flight.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let second = keychain
+            .put(SERVICE_B, "refresh_token", &Secret::new("1//second"))
+            .await;
+        assert!(second.is_ok(), "in-flight call was not interrupted: {second:?}");
+        assert_eq!(keychain.running_pid().await, Some(pid));
+        let got = keychain.get(SERVICE_B, "refresh_token").await.unwrap();
+        assert_eq!(got.unwrap().expose(), "1//second");
+        keychain.stop().await;
     }
 
     #[tokio::test]

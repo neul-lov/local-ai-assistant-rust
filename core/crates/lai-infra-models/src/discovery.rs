@@ -263,6 +263,15 @@ pub fn find_quant(name: &str) -> Option<String> {
 
 // --------------------------------------------------------------------------- GGUF
 
+/// `ceil(layers / interval)` without the `layers + interval - 1` overflow on huge metadata.
+fn full_attention_layers(layers: i64, interval: i64) -> i64 {
+    if interval > 1 {
+        layers / interval + i64::from(layers % interval != 0)
+    } else {
+        layers
+    }
+}
+
 fn gguf_architecture(header: &GgufHeader) -> Result<ModelArchitecture, DescribeError> {
     let arch = match header.get_str("general.architecture") {
         Some(a) if !a.is_empty() => a.to_string(),
@@ -286,7 +295,7 @@ fn gguf_architecture(header: &GgufHeader) -> Result<ModelArchitecture, DescribeE
     let value_dim = nonzero(get("attention.value_length")).unwrap_or(key_dim);
     let interval = nonzero(get("full_attention_interval"));
     let kv_layers = match interval {
-        Some(i) if i > 1 => (layers + i - 1) / i,
+        Some(i) if i > 1 => full_attention_layers(layers, i),
         _ => layers,
     };
     let vocab = header
@@ -500,7 +509,7 @@ fn mlx_architecture(config: &Map<String, Value>) -> Result<ModelArchitecture, De
             }
         }
         (_, interval) => match json_int(interval) {
-            Some(i) if i > 1 => (layers + i - 1) / i,
+            Some(i) if i > 1 => full_attention_layers(layers, i),
             _ => layers,
         },
     };
@@ -862,4 +871,14 @@ mod tests {
             vec![PathBuf::from("/m/a.gguf")]
         );
     }
+    #[test]
+    fn full_attention_layers_does_not_overflow_on_huge_metadata() {
+        assert_eq!(full_attention_layers(32, 4), 8);
+        assert_eq!(full_attention_layers(31, 4), 8);
+        assert_eq!(full_attention_layers(1, 2), 1);
+        assert_eq!(full_attention_layers(i64::MAX, 2), i64::MAX / 2 + 1);
+        assert_eq!(full_attention_layers(i64::MAX, 1), i64::MAX);
+        assert_eq!(full_attention_layers(i64::MAX, i64::MAX), 1);
+    }
+
 }

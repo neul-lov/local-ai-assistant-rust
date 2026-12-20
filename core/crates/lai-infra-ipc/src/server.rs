@@ -3,8 +3,9 @@
 //! Security model
 //! --------------
 //! * Listens **only** on a Unix domain socket; no TCP/IP listener exists.
-//! * The socket lives in a private `0700` run directory and is `chmod 0600` (bound under
-//!   `umask 0177` so it is never briefly wider).
+//! * The socket lives in a private `0700` run directory (which keeps other users out even
+//!   before the chmod) and is `chmod 0600` right after binding. The process-wide umask is never
+//!   touched, so concurrent threads creating files are not affected.
 //! * Every connection is checked with kernel peer credentials and must belong to the allowed uid
 //!   (the server's own effective uid).
 //! * The first frame must be `auth.hello` carrying the per-launch random token (constant-time
@@ -48,7 +49,7 @@ use lai_contracts::lifecycle::{Component, HealthCheck};
 use lai_contracts::security::{PeerIdentity, PeerVerifier};
 use lai_infrastructure::correlation;
 use lai_infrastructure::logging::{log_event, log_exception, ExceptionInfo};
-use lai_platform::paths::{current_euid, with_umask};
+use lai_platform::paths::current_euid;
 use log::Level;
 use tokio::io::AsyncWriteExt;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
@@ -67,6 +68,9 @@ const LOGGER: &str = "lai_core.infrastructure.ipc.server";
 const ACTOR: &str = "ipc_server";
 /// How long `stop` waits for connection handlers to finish before aborting them.
 const HANDLER_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long writing one frame to one client may take before that client is closed (a stalled UI
+/// must not hold up event delivery to everyone else or shutdown).
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Called with the connection id after a connection closed.
 pub type DisconnectListener = Arc<dyn Fn(Uuid) -> BoxFuture<'static, ()> + Send + Sync>;
@@ -469,12 +473,13 @@ impl Inner {
     }
 
     fn bind(&self) -> LaiResult<UnixListener> {
-        let listener =
-            with_umask(0o177, || UnixListener::bind(&self.socket_path)).map_err(|e| {
-                LaiError::lifecycle("could not bind the IPC socket")
-                    .detail("path", self.socket_path.display().to_string())
-                    .detail("error", e.to_string())
-            })?;
+        // The socket is created inside the 0700 run directory, so no other user can reach it even
+        // before the chmod below; no process-wide umask toggle (which raced other threads).
+        let listener = UnixListener::bind(&self.socket_path).map_err(|e| {
+            LaiError::lifecycle("could not bind the IPC socket")
+                .detail("path", self.socket_path.display().to_string())
+                .detail("error", e.to_string())
+        })?;
         fs::set_permissions(&self.socket_path, fs::Permissions::from_mode(0o600)).map_err(|e| {
             LaiError::security_policy("could not set socket file mode")
                 .detail("error", e.to_string())
@@ -557,7 +562,16 @@ impl Inner {
                 "ipc.drain_cancelled",
                 fields! {"count" => pending.len()},
             );
-            futures::future::join_all(pending.iter().map(|r| r.wait_done())).await;
+            // Bounded wait as well: a handler that ignores cancellation cannot hang shutdown.
+            let waiting = futures::future::join_all(pending.iter().map(|r| r.wait_done()));
+            if tokio::time::timeout(HANDLER_STOP_TIMEOUT, waiting).await.is_err() {
+                let stuck = pending.iter().filter(|r| !r.is_done()).count();
+                log(
+                    Level::Warn,
+                    "ipc.drain_abandoned",
+                    fields! {"count" => stuck},
+                );
+            }
         }
     }
 
@@ -1226,12 +1240,22 @@ impl Inner {
             if !conn.authenticated.load(Ordering::SeqCst) || conn.is_closing() {
                 continue;
             }
-            if let Err(e) = conn.write(&frame).await {
-                log(
-                    Level::Info,
-                    "ipc.broadcast_failed",
-                    fields! {"error" => format!("{:?}", e.kind())},
-                );
+            // Each client gets its own bounded write: a stalled reader is closed instead of
+            // blocking delivery to the others or the publishing task.
+            match tokio::time::timeout(WRITE_TIMEOUT, conn.write(&frame)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    log(
+                        Level::Info,
+                        "ipc.broadcast_failed",
+                        fields! {"error" => format!("{:?}", e.kind())},
+                    );
+                    conn.close();
+                }
+                Err(_) => {
+                    log(Level::Warn, "ipc.broadcast_timeout", JsonMap::new());
+                    conn.close();
+                }
             }
         }
     }
@@ -1253,15 +1277,23 @@ impl Inner {
             log(Level::Error, "ipc.event_too_large", JsonMap::new());
             return false;
         };
-        if let Err(e) = conn.write(&frame).await {
-            log(
-                Level::Info,
-                "ipc.send_failed",
-                fields! {"error" => format!("{:?}", e.kind())},
-            );
-            return false;
+        match tokio::time::timeout(WRITE_TIMEOUT, conn.write(&frame)).await {
+            Ok(Ok(())) => true,
+            Ok(Err(e)) => {
+                log(
+                    Level::Info,
+                    "ipc.send_failed",
+                    fields! {"error" => format!("{:?}", e.kind())},
+                );
+                conn.close();
+                false
+            }
+            Err(_) => {
+                log(Level::Warn, "ipc.send_timeout", JsonMap::new());
+                conn.close();
+                false
+            }
         }
-        true
     }
 }
 

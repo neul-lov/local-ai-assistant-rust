@@ -1,6 +1,8 @@
-# Architecture (Phases 1–5)
+# Architecture (Phases 1–6)
 
-Two processes on one machine, one user:
+One user on one machine: the SwiftUI app talks to the Rust core over a Unix socket, and the core
+starts short-lived Swift helper subprocesses only when needed (`LAINativeHelper` for screen capture
+and Keychain access, plus the browser worker and the Python engine worker):
 
 ```
 ┌──────────────────────────┐   AF_UNIX stream socket (0600, dir 0700)   ┌─────────────────────────────┐
@@ -19,8 +21,8 @@ the listening socket family).
 | Layer | Crate(s) | Contains | May depend on |
 |---|---|---|---|
 | `contracts` | `lai-contracts` | serde models, traits, error taxonomy, IPC message schema, config schema, component interfaces | no workspace crate |
-| `application` | `lai-application`, `lai-agent` | lifecycle manager, request router, request handlers (use cases); agent, tools, browser, screen service and phase 3–5 handlers | `lai-contracts` (`lai-agent` also `lai-application`) |
-| `infrastructure` | `lai-infrastructure`, `lai-infra-ipc`, `lai-infra-db`, `lai-infra-models`, `lai-infra-browser` | settings loading, JSON logging, SQLite (connection, migrations, backup/recovery, repositories), IPC server/client/codec/framing/token, engine host, browser worker | `lai-contracts` (see [core/CONVENTIONS.md](../core/CONVENTIONS.md)) |
+| `application` | `lai-application`, `lai-agent` | lifecycle manager, request router, request handlers (use cases); agent, tools, browser manager, screen service, account service and phase 3–6 handlers | `lai-contracts` (`lai-agent` also `lai-application`) |
+| `infrastructure` | `lai-infrastructure`, `lai-infra-ipc`, `lai-infra-db`, `lai-infra-models`, `lai-infra-browser`, `lai-infra-screen`, `lai-infra-accounts` | settings loading, JSON logging, SQLite (connection, migrations, backup/recovery, repositories), IPC server/client/codec/framing/token, engine host, browser worker, native helper host (`lai-infra-screen`: screen helper process and Keychain helper client), Google OAuth / Gmail / Calendar REST and loopback redirect (`lai-infra-accounts`) | `lai-contracts` (see [core/CONVENTIONS.md](../core/CONVENTIONS.md)) |
 | `platform` | `lai-platform` | macOS specifics: `getpeereid`/`LOCAL_PEERPID`, private directories, `flock` instance lock | `lai-contracts` |
 | `bootstrap` | `lai-core` (binary) | composition root: builds components, wires handlers, CLI, schema export | everything |
 
@@ -44,9 +46,11 @@ strict serde request/response models:
 | Context/Memory Manager | `ContextMemoryManager` (`memory.rs`) | sessions, `append`, `context_window`, FTS `search`, `roll_over` |
 | Task Scheduler | `TaskScheduler` (`scheduler.rs`) | `schedule`, `cancel`, `list_tasks` |
 
-Running components (instance lock, database, audit marker, IPC server) implement the `Component` trait
+Running components (instance lock, database, audit marker, IPC server, model runtime, browser manager,
+screen engine, account hub, Keychain helper, notifications) implement the `Component` trait
 (`name`, `start`, `stop`, `check_health`). `LifecycleManager` starts them in order, rolls back already-started
-components if one fails, and stops in reverse order: `ipc_server → audit_marker → database → instance_lock`.
+components if one fails, and stops in reverse order: `ipc_server → notifications → accounts → keychain → screen →
+browser → model_service → settings_service → audit_marker → database → instance_lock`.
 
 ## Swift package (`apps/macos`)
 
@@ -190,3 +194,7 @@ All writes: MemoryManager (the only API) ─▶ SqliteMemoryStore (SQLite = sing
 | `<base>/run/browser-worker.pgid` | 0600 | browser worker process group, swept after a crash |
 | `<base>/logs/browser.log` | 0600 | browser worker stderr |
 | `<base>/logs/screen-helper.log` | 0600 | screen helper stderr (no screen content) |
+
+OAuth refresh tokens are kept only in the macOS Keychain (generic passwords, this device only,
+service names under `com.localaiassistant.accounts.`, reached through `LAINativeHelper`), never in
+these files or in SQLite.

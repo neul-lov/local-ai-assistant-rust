@@ -131,6 +131,11 @@ impl ToolContext {
     }
 }
 
+/// Longest approval preview carried over IPC. It holds a full schema-allowed `gmail_send` body
+/// (20,000 characters) or `calendar_create_event` description (4,000 characters) with its header,
+/// so a confirmed write is shown in full.
+pub const MAX_PREVIEW_CHARS: usize = 24_000;
+
 /// What a tool's `preflight` found needs the user's approval before the call may run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ApprovalNeed {
@@ -487,7 +492,7 @@ impl ToolRegistry {
             request.request_id = ctx.request_id;
             request.task_id = Some(ctx.task_id);
             request.goal = (!goal.is_empty()).then_some(goal);
-            request.preview = Some(truncate_chars(&need.preview, 2000));
+            request.preview = Some(truncate_chars(&need.preview, MAX_PREVIEW_CHARS));
             request.confirm = need.confirm;
             let decision = permissions.request(request).await;
             if let Some(on_waiting) = &ctx.on_waiting {

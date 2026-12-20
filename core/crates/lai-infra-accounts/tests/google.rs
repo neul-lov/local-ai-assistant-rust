@@ -22,10 +22,12 @@ async fn linked(
     let oauth = GoogleOAuth::new(google.config()).unwrap();
     let callback = TcpLoopbackListener.bind().await.unwrap();
     let redirect_uri = format!("http://127.0.0.1:{}/oauth2callback", callback.port());
-    let url = oauth.authorization_url(CHALLENGE, "state-1", &redirect_uri, &google_scopes(true));
+    let url = oauth
+        .authorization_url(CHALLENGE, "state-1", &redirect_uri, &google_scopes(true))
+        .unwrap();
     let redirect = google.consent(&url);
     let browser = tokio::spawn(follow_redirect(redirect));
-    let LoopbackResult::Code { code, state } = callback.wait(5.0).await.unwrap() else {
+    let LoopbackResult::Code { code, state } = callback.wait(5.0, "state-1").await.unwrap() else {
         panic!("expected a code")
     };
     assert_eq!(state, "state-1");
@@ -42,12 +44,14 @@ async fn pkce_loopback_link_and_refresh() {
     let google = FakeGoogle::start("me@example.com").await;
     let oauth = GoogleOAuth::new(google.config()).unwrap();
     assert!(oauth.configured());
-    let url = oauth.authorization_url(
-        CHALLENGE,
-        "s",
-        "http://127.0.0.1:5555/oauth2callback",
-        &google_scopes(true),
-    );
+    let url = oauth
+        .authorization_url(
+            CHALLENGE,
+            "s",
+            "http://127.0.0.1:5555/oauth2callback",
+            &google_scopes(true),
+        )
+        .unwrap();
     for part in [
         "code_challenge_method=S256",
         "access_type=offline",
@@ -91,12 +95,14 @@ async fn pkce_loopback_link_and_refresh() {
 async fn a_wrong_verifier_or_redirect_is_refused() {
     let google = FakeGoogle::start("me@example.com").await;
     let oauth = GoogleOAuth::new(google.config()).unwrap();
-    let url = oauth.authorization_url(
-        CHALLENGE,
-        "s",
-        "http://127.0.0.1:5555/oauth2callback",
-        &google_scopes(true),
-    );
+    let url = oauth
+        .authorization_url(
+            CHALLENGE,
+            "s",
+            "http://127.0.0.1:5555/oauth2callback",
+            &google_scopes(true),
+        )
+        .unwrap();
     let redirect = google.consent(&url);
     let code = url::Url::parse(&redirect)
         .unwrap()
@@ -122,14 +128,14 @@ async fn a_wrong_verifier_or_redirect_is_refused() {
 #[tokio::test]
 async fn loopback_timeout_keeps_waiting_and_denial_is_reported() {
     let callback = TcpLoopbackListener.bind().await.unwrap();
-    let err = callback.wait(0.2).await.unwrap_err();
+    let err = callback.wait(0.2, "s1").await.unwrap_err();
     assert_eq!(err.code, ErrorCode::Timeout);
     // Still listening after a timeout.
     let port = callback.port();
     let browser = tokio::spawn(follow_redirect(format!(
         "http://127.0.0.1:{port}/oauth2callback?error=access_denied&state=s1"
     )));
-    match callback.wait(5.0).await.unwrap() {
+    match callback.wait(5.0, "s1").await.unwrap() {
         LoopbackResult::Denied { error, state } => {
             assert_eq!(error, "access_denied");
             assert_eq!(state.as_deref(), Some("s1"));
@@ -139,9 +145,121 @@ async fn loopback_timeout_keeps_waiting_and_denial_is_reported() {
     browser.await.unwrap();
     // Done: a further wait is refused.
     assert_eq!(
-        callback.wait(0.1).await.unwrap_err().code,
+        callback.wait(0.1, "s1").await.unwrap_err().code,
         ErrorCode::Conflict
     );
+}
+
+#[tokio::test]
+async fn loopback_ignores_a_foreign_state_and_does_not_wait_on_a_silent_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let callback = TcpLoopbackListener.bind().await.unwrap();
+    let port = callback.port();
+    let listening = tokio::spawn(async move {
+        let result = callback.wait(5.0, "right-state").await;
+        (callback, result)
+    });
+    // Wait for the listener to be taken by the wait task.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // A connection that never sends its request must not block the real redirect.
+    let silent = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    // A local process sending a wrong state gets a 400 and the link stays alive.
+    let mut forged = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    forged
+        .write_all(b"GET /oauth2callback?code=evil&state=wrong HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        .await
+        .unwrap();
+    let mut reply = vec![0u8; 1024];
+    let n = forged.read(&mut reply).await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&reply[..n]).starts_with("HTTP/1.1 400"),
+        "{}",
+        String::from_utf8_lossy(&reply[..n])
+    );
+    // The real browser redirect (with the right state) still completes the link quickly.
+    let started = std::time::Instant::now();
+    let mut good = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    good.write_all(b"GET /oauth2callback?code=good&state=right-state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        .await
+        .unwrap();
+    let mut page = vec![0u8; 1024];
+    let n = good.read(&mut page).await.unwrap();
+    assert!(String::from_utf8_lossy(&page[..n]).starts_with("HTTP/1.1 200"));
+    let (callback, result) = listening.await.unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    match result.unwrap() {
+        LoopbackResult::Code { code, state } => {
+            assert_eq!(code, "good");
+            assert_eq!(state, "right-state");
+        }
+        other => panic!("{other:?}"),
+    }
+    drop(silent);
+    // Done: a further wait is refused.
+    assert_eq!(
+        callback.wait(0.1, "right-state").await.unwrap_err().code,
+        ErrorCode::Conflict
+    );
+}
+
+#[tokio::test]
+async fn loopback_errors_when_too_many_foreign_states_arrive() {
+    use lai_contracts::components::accounts::MAX_BAD_CALLBACK_REQUESTS;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let callback = TcpLoopbackListener.bind().await.unwrap();
+    let port = callback.port();
+    let waiting = tokio::spawn(async move { callback.wait(10.0, "right").await.map(|_| ()) });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    for _ in 0..=MAX_BAD_CALLBACK_REQUESTS {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let _ = s
+            .write_all(b"GET /oauth2callback?error=access_denied&state=nope HTTP/1.1\r\n\r\n")
+            .await;
+        let mut buf = vec![0u8; 256];
+        let _ = s.read(&mut buf).await;
+    }
+    let err = waiting.await.unwrap().unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    assert_eq!(
+        err.details.get("reason").and_then(|v| v.as_str()),
+        Some("state_mismatch")
+    );
+}
+
+#[tokio::test]
+async fn authorization_url_refuses_an_unusable_endpoint() {
+    let google = FakeGoogle::start("me@example.com").await;
+    let mut config = google.config();
+    config.google_auth_endpoint = "not a url".into();
+    let oauth = GoogleOAuth::new(config).unwrap();
+    let err = oauth
+        .authorization_url(
+            CHALLENGE,
+            "s",
+            "http://127.0.0.1:5555/oauth2callback",
+            &google_scopes(true),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::ConfigInvalid);
+    let mut config = google.config();
+    config.google_auth_endpoint = "ftp://example.com/auth".into();
+    let oauth = GoogleOAuth::new(config).unwrap();
+    assert!(oauth
+        .authorization_url(
+            CHALLENGE,
+            "s",
+            "http://127.0.0.1:5555/oauth2callback",
+            &google_scopes(true),
+        )
+        .is_err());
 }
 
 #[tokio::test]

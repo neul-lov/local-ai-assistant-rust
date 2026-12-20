@@ -430,7 +430,6 @@ impl ChatService {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&session.id);
             let made = self.plan(session.id, text, reserve).await?;
-            self.context.screen_used(&made).await;
             let messages = made.messages.clone();
             plan = Some(made);
             let user_tokens = self
@@ -481,8 +480,18 @@ impl ChatService {
                 .models
                 .generate(messages, overrides, actor, request_id, &title)
                 .await?;
+            // The screen capture's text is only consumed once the model actually answered
+            // (first output, or completion): a generation that fails before producing anything
+            // leaves the capture for the next try (P5-L2).
+            let mut screen_marked = false;
             while let Some(chunk) = chunks.next().await {
                 let chunk = chunk?;
+                if !screen_marked {
+                    if let Some(made) = &plan {
+                        self.context.screen_used(made).await;
+                    }
+                    screen_marked = true;
+                }
                 if chunk.finished {
                     return Ok(Some(chunk));
                 }

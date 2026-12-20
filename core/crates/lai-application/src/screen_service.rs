@@ -269,6 +269,12 @@ impl ScreenService {
             return Err(Self::disabled_error());
         }
         let helper = launcher.launch().await?;
+        // The switch may have been turned off while the helper was starting: stop it at once and
+        // keep nothing (P5-M3).
+        if !self.enabled() {
+            helper.stop().await;
+            return Err(Self::disabled_error());
+        }
         *self.inner.helper_pid.lock().expect("screen pid lock") = helper.pid();
         *slot = Some(helper.clone());
         drop(slot);
@@ -356,6 +362,12 @@ impl ScreenService {
         let _guard = self.inner.capture_lock.lock().await;
         self.state().last_attempt = Some(self.now());
         let result = self.capture_locked(trigger).await;
+        // A capture interrupted because the switch went off is reported as "disabled", not as a
+        // failure (P5-M3).
+        let result = match result {
+            Err(_) if !self.enabled() => Err(Self::disabled_error()),
+            other => other,
+        };
         if let Err(err) = &result {
             if err
                 .details
@@ -378,12 +390,21 @@ impl ScreenService {
 
     async fn capture_locked(&self, trigger: &str) -> LaiResult<CaptureResult> {
         let helper = self.ensure_helper().await?;
+        if !self.enabled() {
+            return Err(Self::disabled_error());
+        }
         self.checked_permissions(&helper).await?;
+        if !self.enabled() {
+            return Err(Self::disabled_error());
+        }
         let excluded = self.excluded();
         // Exclusion before reading: no capture request is sent for an excluded frontmost app.
         let front = helper.frontmost().await?;
         if is_excluded(&excluded, &front) {
             return Ok(self.excluded_result(trigger, front).await);
+        }
+        if !self.enabled() {
+            return Err(Self::disabled_error());
         }
         let previous_hash = self.state().last_hashes.as_ref().map(|(p, _)| p.clone());
         let captured = helper
@@ -583,14 +604,36 @@ impl ScreenService {
     pub async fn status(&self) -> ScreenStatus {
         self.apply().await;
         if self.enabled() {
-            match self.ensure_helper().await {
-                Ok(helper) => match helper.permissions().await {
-                    Ok(p) => self.state().permissions = Some(p),
-                    Err(err) => self.record_failure(&err),
-                },
-                Err(err) => {
-                    if self.inner.launcher.is_some() {
-                        self.record_failure(&err);
+            // Only an available helper is started/asked. A missing helper executable is shown as
+            // `available: false`, not as a repeated failure (P5-L1).
+            let available = self
+                .inner
+                .launcher
+                .as_ref()
+                .and_then(|l| l.executable())
+                .is_some();
+            if available {
+                match self.ensure_helper().await {
+                    Ok(helper) => {
+                        // A capture in progress owns the helper for up to a minute; report the
+                        // cached permissions meanwhile instead of blocking behind it (P5-M4).
+                        match self.inner.capture_lock.try_lock() {
+                            Ok(_capture) => match helper.permissions().await {
+                                Ok(p) => self.state().permissions = Some(p),
+                                Err(err) => self.record_failure(&err),
+                            },
+                            Err(_) => {}
+                        }
+                    }
+                    Err(err) => {
+                        let disabled = err
+                            .details
+                            .get("reason")
+                            .and_then(JsonValue::as_str)
+                            .is_some_and(|r| r == REASON_DISABLED);
+                        if !disabled {
+                            self.record_failure(&err);
+                        }
                     }
                 }
             }

@@ -312,7 +312,15 @@ impl CoreApplication {
             audit.clone(),
         );
         let sc = screen.clone();
-        settings_service.add_listener(Arc::new(move |keys| sc.settings_changed(keys)));
+        settings_service.add_listener(Arc::new(move |keys| {
+            sc.settings_changed(keys);
+            if keys.iter().any(|k| k.starts_with("screen.")) {
+                // Turn-off must not wait for a running capture or the loop's next tick: stop the
+                // helper and discard captures right away (P5-M3).
+                let sc = sc.clone();
+                tokio::spawn(async move { sc.apply().await });
+            }
+        }));
 
         // ---- Phase 6: Account Hub (tokens only in the Keychain and in memory)
         let keychain = Arc::new(Self::keychain(&settings));
@@ -476,21 +484,25 @@ impl CoreApplication {
         Arc::new(SubprocessEngineHostFactory::new(config))
     }
 
-    fn screen_launcher(settings: &AppSettings) -> Arc<dyn ScreenHelperLauncher> {
+    /// Find the helper again on every check and launch (a helper built after the core started is
+    /// still found without restarting the core, P5-L8).
+    fn helper_resolver() -> lai_infra_screen::HelperResolver {
         let exe = std::env::current_exe().ok();
-        let helper = native_helper(exe.as_deref(), &process_env());
-        Arc::new(SubprocessHelperLauncher::new(
-            helper.map(HelperCommand::new),
+        let env = process_env();
+        Arc::new(move || native_helper(exe.as_deref(), &env).map(HelperCommand::new))
+    }
+
+    fn screen_launcher(settings: &AppSettings) -> Arc<dyn ScreenHelperLauncher> {
+        Arc::new(SubprocessHelperLauncher::with_resolver(
+            Self::helper_resolver(),
             Some(settings.screen_helper_log_path()),
         ))
     }
 
     /// The Keychain goes through its own helper process (started on use, stopped when idle).
     fn keychain(settings: &AppSettings) -> NativeKeychain {
-        let exe = std::env::current_exe().ok();
-        let helper = native_helper(exe.as_deref(), &process_env());
-        NativeKeychain::new(
-            helper.map(HelperCommand::new),
+        NativeKeychain::with_resolver(
+            Self::helper_resolver(),
             Some(settings.screen_helper_log_path()),
         )
     }
