@@ -1,5 +1,5 @@
 //! Payloads of the Phase 2+ IPC messages (model runtime, chat, settings, tasks, approvals, power,
-//! agent, long-term memory, context lifecycle, browser, UI push).
+//! agent, long-term memory, context lifecycle, browser, UI push, screen).
 //!
 //! Kept apart from [`crate::ipc`] so the envelope module stays readable; every payload is a closed
 //! schema. Field constraints are enforced by the JSON Schema the codec validates inbound frames
@@ -25,6 +25,9 @@ use crate::components::model_runtime::{
 use crate::components::native_ui::UIPushNotification;
 use crate::components::permissions::{GrantScope, PendingApproval, PermissionGrant};
 use crate::components::resources::ResourceSnapshot;
+use crate::components::screen::{
+    NativePermission, ScreenCaptureInfo, ScreenCaptureOutcome, ScreenStatus,
+};
 use crate::lifecycle::OverallHealth;
 use crate::tasks::TaskInfo;
 
@@ -635,4 +638,50 @@ pub struct UIAckPayload {
 #[serde(deny_unknown_fields)]
 pub struct UIAckedPayload {
     pub acked: i64,
+}
+
+// ---------------------------------------------------------------------------- Phase 5: screen
+
+/// `screen.status`: the Screen Engine's state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenStatusResultPayload {
+    pub status: ScreenStatus,
+}
+
+/// `screen.capture_now`: one capture attempt, now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenCapturedPayload {
+    pub outcome: ScreenCaptureOutcome,
+    /// The kept capture (`captured`), or the previous one (`unchanged`); `None` when excluded.
+    pub capture: Option<ScreenCaptureInfo>,
+    /// The text of `capture`, as the model would see it (before the prompt cap); `None` when
+    /// excluded or when its text was already discarded.
+    pub text: Option<String>,
+    /// Bundle id of the frontmost app.
+    pub frontmost_app: Option<String>,
+}
+
+/// `screen.clear_history`: every kept capture is discarded.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenHistoryClearedPayload {
+    pub cleared: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenRequestPermissionPayload {
+    pub permission: NativePermission,
+}
+
+/// `screen.request_permission`: macOS shows its prompt at most once; after that the user grants
+/// the permission in System Settings (`settings_url`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenPermissionResultPayload {
+    pub permission: NativePermission,
+    pub granted: bool,
+    pub settings_url: String,
 }

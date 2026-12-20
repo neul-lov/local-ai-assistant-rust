@@ -107,6 +107,7 @@ fn serve_ping_health_and_sigterm() {
             "settings",
             "model_runtime",
             "browser",
+            "screen",
             "ui_notifications",
             "ipc_server"
         ]

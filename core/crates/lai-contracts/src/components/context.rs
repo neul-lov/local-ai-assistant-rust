@@ -35,6 +35,8 @@ pub struct ContextBreakdown {
     pub history: i64,
     pub input: i64,
     pub reserve: i64,
+    /// The untrusted `<screen>` section (Phase 5).
+    pub screen: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

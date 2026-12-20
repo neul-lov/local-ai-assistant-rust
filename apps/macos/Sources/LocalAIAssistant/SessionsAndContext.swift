@@ -113,7 +113,7 @@ struct ContextGauge: View {
         let b = status.breakdown
         return """
         System \(b.system) · Summary \(b.summary) · Handoff \(b.handoff) · Memories \(b.memories)
-        Tools \(b.tools) · History \(b.history) · Reserved for reply \(b.reserve)
+        Tools \(b.tools) · Screen \(b.screen) · History \(b.history) · Reserved for reply \(b.reserve)
         Level: \(status.level.rawValue) (prepare at \(status.prepareTokens), urgent at \(status.urgentTokens))
         """
     }

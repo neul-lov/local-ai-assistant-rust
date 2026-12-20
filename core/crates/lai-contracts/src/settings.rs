@@ -464,6 +464,12 @@ fn registry() -> Vec<RegisteredSetting> {
         json!(0),
         "How long screen captures are kept (0 = discard immediately after use).",
     );
+    register(
+        "screen.capture_interval_seconds",
+        T::Int { min: 0, max: 3600 },
+        json!(30),
+        "Capture the screen every this many seconds while capture is on (0 = only when asked).",
+    );
     // --- accounts
     register(
         "accounts.require_send_approval",
@@ -669,7 +675,7 @@ mod tests {
             .iter()
             .map(|d| d.key.as_str())
             .collect();
-        assert_eq!(keys.len(), 40);
+        assert_eq!(keys.len(), 41);
         assert_eq!(keys[0], "ui.launch_at_login");
         assert_eq!(keys[keys.len() - 1], "ui.approval_disconnect_grace_seconds");
         for d in setting_definitions() {

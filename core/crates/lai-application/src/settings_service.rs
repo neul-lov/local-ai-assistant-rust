@@ -16,12 +16,15 @@ use lai_contracts::{JsonMap, JsonValue};
 use crate::util::truthy;
 
 pub type ReservedSource = Arc<dyn Fn() -> i64 + Send + Sync>;
+/// Called after `update` stored new values, with the keys that were written.
+pub type SettingsListener = Arc<dyn Fn(&[String]) + Send + Sync>;
 
 pub struct SettingsService {
     store: Arc<dyn SettingsStore>,
     config_budget: i64,
     values: RwLock<JsonMap>,
     reserved_bytes: RwLock<Option<ReservedSource>>,
+    listeners: RwLock<Vec<SettingsListener>>,
 }
 
 fn defaults() -> JsonMap {
@@ -60,11 +63,20 @@ impl SettingsService {
             config_budget: config_budget_bytes,
             values: RwLock::new(defaults()),
             reserved_bytes: RwLock::new(None),
+            listeners: RwLock::new(Vec::new()),
         }
     }
 
     pub fn set_reserved_source(&self, reserved: ReservedSource) {
         *self.reserved_bytes.write().expect("settings lock") = Some(reserved);
+    }
+
+    /// Run `listener` after every successful `update` (the Screen Engine reacts to its switch).
+    pub fn add_listener(&self, listener: SettingsListener) {
+        self.listeners
+            .write()
+            .expect("settings lock")
+            .push(listener);
     }
 
     // ------------------------------------------------------------------ reads
@@ -178,12 +190,17 @@ impl SettingsService {
                 .detail("reserved_bytes", reserved()));
             }
         }
+        let keys: Vec<String> = validated.keys().cloned().collect();
         for (key, value) in validated {
             self.store.set(&key, value.clone(), actor).await?;
             self.values
                 .write()
                 .expect("settings lock")
                 .insert(key, value);
+        }
+        let listeners = self.listeners.read().expect("settings lock").clone();
+        for listener in listeners {
+            listener(&keys);
         }
         Ok(self.values.read().expect("settings lock").clone())
     }

@@ -79,6 +79,10 @@ public final class AppState {
     /// Notifications the core pushed, most recent last.
     public internal(set) var notifications: [UIPushNotification] = []
     public internal(set) var browser: BrowserStatus?
+    // Phase 5: Screen Engine (actions in AppState+Phase5.swift)
+    public internal(set) var screen: ScreenStatus?
+    /// The last `screen.capture_now` result (shown in Settings so the user sees what the model sees).
+    public internal(set) var lastScreenCapture: ScreenCapturedPayload?
     /// Posts macOS notifications; nil = none (tests, or no app bundle).
     public var notifier: UserNotifier?
     var handledNotificationSeqs: Set<Int> = []
@@ -190,6 +194,7 @@ public final class AppState {
         await refreshContext()
         await refreshAgents()
         await refreshBrowser()
+        await refreshScreen()
     }
 
     public func refreshModels() async {

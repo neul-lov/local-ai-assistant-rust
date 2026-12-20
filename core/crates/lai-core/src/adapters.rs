@@ -104,6 +104,19 @@ pub fn engine_python(exe: Option<&Path>, env: &HashMap<String, String>) -> Engin
     EnginePython { python, env }
 }
 
+// --------------------------------------------------------------------------- screen helper
+
+/// The native screen helper (`LAINativeHelper`): `$LAI_NATIVE_HELPER`, next to `exe`, then the
+/// SwiftPM build folders of the checkout `exe` runs from.
+pub fn native_helper(exe: Option<&Path>, env: &HashMap<String, String>) -> Option<PathBuf> {
+    let root = exe.and_then(find_repo_root);
+    lai_infra_screen::find_helper(
+        env.get(lai_infra_screen::HELPER_ENV).map(String::as_str),
+        exe,
+        root.as_deref(),
+    )
+}
+
 /// The current process environment (UTF-8 entries only).
 pub fn process_env() -> HashMap<String, String> {
     std::env::vars_os()

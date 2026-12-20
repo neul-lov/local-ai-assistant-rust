@@ -8,6 +8,7 @@ members = [
     "crates/lai-infra-db",
     "crates/lai-infra-models",
     "crates/lai-infra-browser",
+    "crates/lai-infra-screen",
     "crates/lai-application",
     "crates/lai-agent",
     "crates/lai-core",
@@ -30,6 +31,7 @@ lai-infra-ipc = { path = "crates/lai-infra-ipc" }
 lai-infra-db = { path = "crates/lai-infra-db" }
 lai-infra-models = { path = "crates/lai-infra-models" }
 lai-infra-browser = { path = "crates/lai-infra-browser" }
+lai-infra-screen = { path = "crates/lai-infra-screen" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 uuid = { version = "1", features = ["v4", "serde"] }

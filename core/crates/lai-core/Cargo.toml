@@ -17,6 +17,7 @@ lai-infra-ipc.workspace = true
 lai-infra-db.workspace = true
 lai-infra-models.workspace = true
 lai-infra-browser.workspace = true
+lai-infra-screen.workspace = true
 async-trait.workspace = true
 futures.workspace = true
 log.workspace = true

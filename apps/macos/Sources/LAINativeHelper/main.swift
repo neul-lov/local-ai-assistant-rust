@@ -1,0 +1,10 @@
+import Foundation
+import LAINativeHelperKit
+
+// LAINativeHelper: the Screen Engine's native helper. Started by the Agent Core only while screen
+// capture is on; speaks JSON lines on stdin/stdout (see HelperServer); exits when stdin closes.
+// Images stay in this process; only text and hashes are sent to the core.
+
+signal(SIGPIPE, SIG_DFL)
+HelperServer().start()
+RunLoop.main.run()

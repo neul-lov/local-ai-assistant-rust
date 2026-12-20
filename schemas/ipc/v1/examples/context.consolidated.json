@@ -24,6 +24,7 @@
         "input": 18,
         "memories": 96,
         "reserve": 1024,
+        "screen": 0,
         "summary": 0,
         "system": 182,
         "tools": 0

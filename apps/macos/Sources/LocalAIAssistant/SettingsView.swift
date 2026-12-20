@@ -241,16 +241,60 @@ struct ModelRow: View {
 struct ScreenPrivacyTab: View {
     @Bindable var state: AppState
     @State private var newApp = ""
+    @State private var showText = false
 
     var body: some View {
         Form {
             Section {
-                SettingToggle(state: state, key: "screen.capture_enabled", title: "Allow screen capture")
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle("Allow screen capture", isOn: Binding(
+                        get: { state.setting("screen.capture_enabled")?.boolValue ?? false },
+                        set: { value in Task { await state.setScreenCapture(enabled: value) } }
+                    ))
+                    Text("Off by default. While it is off, no screen helper runs and nothing is captured. Turning it off discards every kept capture.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                SettingInt(state: state, key: "screen.capture_interval_seconds", title: "Capture every", range: 0...3600, step: 5, unit: " s")
                 SettingToggle(state: state, key: "screen.redact_secure_fields", title: "Black out password fields")
                 SettingInt(state: state, key: "screen.retention_hours", title: "Keep captures for", range: 0...168, unit: " h")
             } footer: {
-                Text("Screen capture itself arrives with the Screen Engine; these rules are stored now and enforced by it.")
+                Text("Captured text goes into the assistant's prompt only as untrusted data, at most 5 % of the context. Images never leave the helper; text is kept in memory only, never on disk.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("macOS permissions") {
+                ScreenStatusRows(state: state)
+                PermissionRow(state: state, permission: .screenRecording, title: "Screen Recording",
+                              detail: "Needed to read the screen.")
+                PermissionRow(state: state, permission: .accessibility, title: "Accessibility",
+                              detail: "Needed to find password fields and black them out.")
+                Text("""
+                macOS asks once. If you said no, or nothing appears, open System Settings → Privacy & Security, \
+                turn on the app that runs the assistant (LocalAIAssistant, or Terminal when you started it from a terminal) \
+                under Screen Recording and Accessibility, then quit and reopen it.
+                """)
+                .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Captures") {
+                HStack {
+                    Button("Capture now") { Task { await state.captureScreenNow() } }
+                        .disabled(!(state.screen?.enabled ?? false))
+                    Button("Delete kept captures", role: .destructive) { Task { await state.clearScreenHistory() } }
+                        .disabled((state.screen?.history ?? 0) == 0 && state.lastScreenCapture == nil)
+                    Spacer()
+                    if let counters = state.screen?.counters {
+                        Text("\(counters.captured) read · \(counters.unchanged) unchanged · \(counters.excluded) excluded")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if let last = state.lastScreenCapture {
+                    LabeledContent("Last attempt", value: Self.describe(last))
+                    if let text = last.text, !text.isEmpty {
+                        DisclosureGroup("What the assistant sees (\(text.count) characters)", isExpanded: $showText) {
+                            ScrollView { Text(text).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                                .frame(maxHeight: 140)
+                        }
+                    }
+                }
             }
             Section("Never capture these apps (bundle identifiers)") {
                 let apps = excluded
@@ -271,9 +315,21 @@ struct ScreenPrivacyTab: View {
                         newApp = ""
                     }
                 }
+                Text("Checked before anything is read: while one of these apps is in front, nothing is captured, and its windows are left out of every capture.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
+        .task { await state.refreshScreen() }
+    }
+
+    static func describe(_ captured: ScreenCapturedPayload) -> String {
+        let app = captured.capture?.appName ?? captured.frontmostApp ?? "unknown app"
+        switch captured.outcome {
+        case .captured: return "Read \(app)"
+        case .unchanged: return "\(app): nothing new on screen"
+        case .excluded: return "Skipped \(app) (excluded)"
+        }
     }
 
     private var excluded: [String] {
@@ -283,6 +339,59 @@ struct ScreenPrivacyTab: View {
 
     private func save(_ apps: [String]) {
         Task { await state.updateSettings(["screen.excluded_apps": .array(apps.map { .string($0) })]) }
+    }
+}
+
+struct ScreenStatusRows: View {
+    let state: AppState
+
+    var body: some View {
+        if let screen = state.screen {
+            if !screen.available {
+                Label("Screen helper not found. Build it with `swift build` in apps/macos.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            } else if screen.helperRunning, let pid = screen.helperPID {
+                LabeledContent("Screen helper", value: "running (pid \(pid))")
+            } else {
+                LabeledContent("Screen helper", value: screen.enabled ? "not started" : "off")
+            }
+            if let error = screen.lastError {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+        }
+    }
+}
+
+struct PermissionRow: View {
+    let state: AppState
+    let permission: NativePermission
+    let title: String
+    let detail: String
+
+    private var granted: Bool? {
+        switch permission {
+        case .screenRecording: state.screen?.permissions.screenRecording
+        case .accessibility: state.screen?.permissions.accessibility
+        }
+    }
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            switch granted {
+            case .some(true):
+                Label("Granted", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            case .some(false):
+                Button("Ask macOS") { Task { await state.requestScreenPermission(permission) } }
+                Button("Open Settings") { NSWorkspace.shared.open(permission.settingsURL) }
+            case .none:
+                Text("Turn on capture to check").font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 

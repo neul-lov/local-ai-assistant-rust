@@ -18,6 +18,7 @@ pub mod memory_manager;
 pub mod model_service;
 pub mod notifications;
 pub mod permissions;
+pub mod screen_service;
 pub mod settings_service;
 pub mod tasks;
 

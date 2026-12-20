@@ -10,8 +10,9 @@ What stays the same:
 * the SQLite schema and migrations,
 * the layer rules (contracts → application / infrastructure / platform → bootstrap), now as Cargo crates.
 
-Status: the port is in progress and lands in stages. Differences from the Python core are listed in
-[docs/PORTING.md](docs/PORTING.md).
+Status: Phases 1 to 4 of the original project are ported. Phase 5 (Screen Engine, `LAINativeHelper`) exists
+in this repository only, see [docs/PHASE5_REPORT.md](docs/PHASE5_REPORT.md). Differences from the Python core are
+listed in [docs/PORTING.md](docs/PORTING.md).
 
 ## Layout
 
@@ -19,7 +20,7 @@ Status: the port is in progress and lands in stages. Differences from the Python
 |---|---|
 | `core/` | Cargo workspace: the `lai-core` binary and its crates (`core/crates/*`, see [core/CONVENTIONS.md](core/CONVENTIONS.md)) |
 | `core/engines/` | Python package `lai_engines`: the model engine worker (MLX / llama.cpp), started by the core |
-| `apps/macos/` | SwiftUI menu bar app (SwiftPM) |
+| `apps/macos/` | SwiftUI menu bar app and the Screen Engine helper `LAINativeHelper` (SwiftPM) |
 | `schemas/ipc/v1/` | IPC JSON Schemas and canonical examples |
 | `scripts/` | `bootstrap.sh`, `export_schemas.sh`, `tiny_models.py` |
 
@@ -55,6 +56,12 @@ scripts/export_schemas.sh                         # regenerate schemas/ipc/v1 fr
 cd apps/macos && swift build && .build/debug/LocalAIAssistant   # menu bar app; launches lai-core if not running
 ```
 
+`swift build` also builds `LAINativeHelper`, the Screen Engine helper. The core starts it only while screen
+capture is on (Settings → Screen privacy; off by default) and finds it through `$LAI_NATIVE_HELPER`, next to
+`lai-core`, or in `apps/macos/.build/{release,debug}`. macOS asks for Screen Recording (and Accessibility, to
+black out password fields) for the app that started the core: grant them in System Settings → Privacy &
+Security, then restart that app.
+
 The core runs engine workers with `$LAI_ENGINE_PYTHON`, else `<repo>/.venv/bin/python`, else `python3`
 on `PATH`, and puts `core/engines/src` on `PYTHONPATH`. The app finds the core through `$LAI_CORE_BINARY`,
 else a checkout (a directory with `core/Cargo.toml`) above the app executable or at `$LAI_REPO_ROOT`,
@@ -81,4 +88,5 @@ The Swift end-to-end suites are skipped (with a recorded reason) when `lai-core`
 * Port notes and differences: [docs/PORTING.md](docs/PORTING.md)
 * Phase reports of the original project: [Phase 1](docs/PHASE1_REPORT.md), [Phase 2](docs/PHASE2_REPORT.md),
   [Phase 3](docs/PHASE3_REPORT.md), [Phase 3.5](docs/PHASE3_5_REPORT.md), [Phase 4](docs/PHASE4_REPORT.md)
+* Phase 5 (this repository only): [Screen Engine](docs/PHASE5_REPORT.md)
 * IPC JSON Schemas: [schemas/ipc/v1](schemas/ipc/v1)

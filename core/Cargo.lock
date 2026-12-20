@@ -694,12 +694,14 @@ dependencies = [
  "async-trait",
  "caseless",
  "futures",
+ "hex",
  "indexmap",
  "lai-contracts",
  "log",
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "uuid",
@@ -737,6 +739,7 @@ dependencies = [
  "lai-infra-db",
  "lai-infra-ipc",
  "lai-infra-models",
+ "lai-infra-screen",
  "lai-infrastructure",
  "lai-platform",
  "log",
@@ -820,6 +823,20 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "lai-infra-screen"
+version = "0.2.0"
+dependencies = [
+ "async-trait",
+ "lai-contracts",
+ "libc",
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

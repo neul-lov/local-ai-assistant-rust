@@ -165,7 +165,7 @@ pub fn looks_like_instruction(text: &str) -> bool {
 
 static CONTROL_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| re(r"<\|([^|<>]{1,40})\|>"));
 static DELIMITER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)</?\s*(?:data|memory|memories|tool_result|document|observation)\b[^>]*>")
+    re(r"(?i)</?\s*(?:data|memory|memories|tool_result|document|observation|screen)\b[^>]*>")
 });
 
 /// Make `text` safe to embed in a prompt as data.

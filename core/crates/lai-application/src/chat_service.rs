@@ -430,6 +430,7 @@ impl ChatService {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&session.id);
             let made = self.plan(session.id, text, reserve).await?;
+            self.context.screen_used(&made).await;
             let messages = made.messages.clone();
             plan = Some(made);
             let user_tokens = self

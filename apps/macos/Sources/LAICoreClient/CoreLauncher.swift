@@ -64,6 +64,13 @@ public final class CoreLauncher: @unchecked Sendable {
         return nil
     }
 
+    /// `LAINativeHelper` in the folder of the running executable, if it is there.
+    public static func helperNextToApp() -> URL? {
+        guard let dir = Bundle.main.executableURL?.deletingLastPathComponent() else { return nil }
+        let helper = dir.appendingPathComponent("LAINativeHelper")
+        return FileManager.default.isExecutableFile(atPath: helper.path) ? helper : nil
+    }
+
     public var isRunning: Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -76,6 +83,11 @@ public final class CoreLauncher: @unchecked Sendable {
         process.arguments = command.arguments
         var env = ProcessInfo.processInfo.environment
         env["LAI_LOGGING__STDERR"] = "false"
+        // The Screen Engine helper built next to the app (`swift build` puts both in one folder).
+        // The core also looks in a checkout's build folders itself.
+        if env["LAI_NATIVE_HELPER"] == nil, let helper = Self.helperNextToApp() {
+            env["LAI_NATIVE_HELPER"] = helper.path
+        }
         process.environment = env
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice

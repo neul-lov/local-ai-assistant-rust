@@ -8,6 +8,7 @@ pub mod browser_tools;
 mod handler_util;
 pub mod phase3_handlers;
 pub mod phase4_handlers;
+pub mod phase5_handlers;
 pub mod runtime_handlers;
 pub mod tools;
 mod util;

@@ -2151,6 +2151,11 @@
           "title": "Reserve",
           "type": "integer"
         },
+        "screen": {
+          "minimum": 0,
+          "title": "Screen",
+          "type": "integer"
+        },
         "summary": {
           "minimum": 0,
           "title": "Summary",
@@ -2175,7 +2180,8 @@
         "tools",
         "history",
         "input",
-        "reserve"
+        "reserve",
+        "screen"
       ],
       "title": "ContextBreakdown",
       "type": "object"
@@ -4335,6 +4341,15 @@
       "title": "ModelUnregisteredResponse",
       "type": "object"
     },
+    "NativePermission": {
+      "description": "A macOS privacy permission (TCC) the helper needs.",
+      "enum": [
+        "screen_recording",
+        "accessibility"
+      ],
+      "title": "NativePermission",
+      "type": "string"
+    },
     "NotificationLevel": {
       "enum": [
         "info",
@@ -4927,6 +4942,539 @@
       ],
       "title": "RetrievalMethod",
       "type": "string"
+    },
+    "ScreenCaptureInfo": {
+      "additionalProperties": false,
+      "description": "A kept capture, without its text.",
+      "properties": {
+        "app_bundle_id": {
+          "anyOf": [
+            {
+              "maxLength": 255,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "App Bundle Id"
+        },
+        "app_name": {
+          "anyOf": [
+            {
+              "maxLength": 255,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "App Name"
+        },
+        "captured_at": {
+          "format": "date-time",
+          "title": "Captured At",
+          "type": "string"
+        },
+        "content_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Content Hash",
+          "type": "string"
+        },
+        "display_id": {
+          "title": "Display Id",
+          "type": "integer"
+        },
+        "height": {
+          "minimum": 0,
+          "title": "Height",
+          "type": "integer"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "perceptual_hash": {
+          "pattern": "^[0-9a-f]{16}$",
+          "title": "Perceptual Hash",
+          "type": "string"
+        },
+        "redacted_fields": {
+          "minimum": 0,
+          "title": "Redacted Fields",
+          "type": "integer"
+        },
+        "text_chars": {
+          "minimum": 0,
+          "title": "Text Chars",
+          "type": "integer"
+        },
+        "used_in_prompt": {
+          "title": "Used In Prompt",
+          "type": "boolean"
+        },
+        "width": {
+          "minimum": 0,
+          "title": "Width",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "captured_at",
+        "display_id",
+        "width",
+        "height",
+        "app_bundle_id",
+        "app_name",
+        "text_chars",
+        "content_hash",
+        "perceptual_hash",
+        "redacted_fields",
+        "used_in_prompt"
+      ],
+      "title": "ScreenCaptureInfo",
+      "type": "object"
+    },
+    "ScreenCaptureOutcome": {
+      "description": "What one capture attempt produced.",
+      "enum": [
+        "captured",
+        "unchanged",
+        "excluded"
+      ],
+      "title": "ScreenCaptureOutcome",
+      "type": "string"
+    },
+    "ScreenCapturedPayload": {
+      "additionalProperties": false,
+      "description": "``screen.capture_now``: one capture attempt, now.",
+      "properties": {
+        "capture": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenCaptureInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "frontmost_app": {
+          "anyOf": [
+            {
+              "maxLength": 255,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Frontmost App"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ScreenCaptureOutcome"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "maxLength": 20000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Text"
+        }
+      },
+      "required": [
+        "outcome",
+        "capture",
+        "text",
+        "frontmost_app"
+      ],
+      "title": "ScreenCapturedPayload",
+      "type": "object"
+    },
+    "ScreenCapturedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ScreenCapturedPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "screen.captured",
+          "default": "screen.captured",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ScreenCapturedResponse",
+      "type": "object"
+    },
+    "ScreenCounters": {
+      "additionalProperties": false,
+      "description": "Capture attempts since the core started.",
+      "properties": {
+        "captured": {
+          "minimum": 0,
+          "title": "Captured",
+          "type": "integer"
+        },
+        "excluded": {
+          "minimum": 0,
+          "title": "Excluded",
+          "type": "integer"
+        },
+        "failed": {
+          "minimum": 0,
+          "title": "Failed",
+          "type": "integer"
+        },
+        "unchanged": {
+          "minimum": 0,
+          "title": "Unchanged",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "captured",
+        "unchanged",
+        "excluded",
+        "failed"
+      ],
+      "title": "ScreenCounters",
+      "type": "object"
+    },
+    "ScreenHistoryClearedPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "cleared": {
+          "minimum": 0,
+          "title": "Cleared",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cleared"
+      ],
+      "title": "ScreenHistoryClearedPayload",
+      "type": "object"
+    },
+    "ScreenHistoryClearedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ScreenHistoryClearedPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "screen.history_cleared",
+          "default": "screen.history_cleared",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ScreenHistoryClearedResponse",
+      "type": "object"
+    },
+    "ScreenPermissionResultPayload": {
+      "additionalProperties": false,
+      "description": "macOS shows its prompt at most once; after that the user grants the permission in System Settings.",
+      "properties": {
+        "granted": {
+          "title": "Granted",
+          "type": "boolean"
+        },
+        "permission": {
+          "$ref": "#/$defs/NativePermission"
+        },
+        "settings_url": {
+          "maxLength": 512,
+          "title": "Settings Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "permission",
+        "granted",
+        "settings_url"
+      ],
+      "title": "ScreenPermissionResultPayload",
+      "type": "object"
+    },
+    "ScreenPermissionResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ScreenPermissionResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "screen.permission_result",
+          "default": "screen.permission_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ScreenPermissionResultResponse",
+      "type": "object"
+    },
+    "ScreenPermissionState": {
+      "additionalProperties": false,
+      "description": "TCC permissions as last reported by the helper; null while no helper runs (capture off).",
+      "properties": {
+        "accessibility": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Accessibility"
+        },
+        "screen_recording": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Screen Recording"
+        }
+      },
+      "required": [
+        "screen_recording",
+        "accessibility"
+      ],
+      "title": "ScreenPermissionState",
+      "type": "object"
+    },
+    "ScreenStatus": {
+      "additionalProperties": false,
+      "description": "The Screen Engine's state.",
+      "properties": {
+        "available": {
+          "title": "Available",
+          "type": "boolean"
+        },
+        "capture_interval_seconds": {
+          "minimum": 0,
+          "title": "Capture Interval Seconds",
+          "type": "integer"
+        },
+        "counters": {
+          "$ref": "#/$defs/ScreenCounters"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "executable": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Executable"
+        },
+        "helper_pid": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Helper Pid"
+        },
+        "helper_running": {
+          "title": "Helper Running",
+          "type": "boolean"
+        },
+        "history": {
+          "minimum": 0,
+          "title": "History",
+          "type": "integer"
+        },
+        "last_capture": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenCaptureInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_error": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Last Error"
+        },
+        "permissions": {
+          "$ref": "#/$defs/ScreenPermissionState"
+        },
+        "retention_hours": {
+          "minimum": 0,
+          "title": "Retention Hours",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "enabled",
+        "available",
+        "executable",
+        "helper_running",
+        "helper_pid",
+        "permissions",
+        "capture_interval_seconds",
+        "retention_hours",
+        "history",
+        "last_capture",
+        "last_error",
+        "counters"
+      ],
+      "title": "ScreenStatus",
+      "type": "object"
+    },
+    "ScreenStatusResultPayload": {
+      "additionalProperties": false,
+      "description": "``screen.status``: the Screen Engine's state.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/ScreenStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "ScreenStatusResultPayload",
+      "type": "object"
+    },
+    "ScreenStatusResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ScreenStatusResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "screen.status_result",
+          "default": "screen.status_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ScreenStatusResultResponse",
+      "type": "object"
     },
     "Sensitivity": {
       "enum": [
@@ -5646,6 +6194,10 @@
       "permissions.revoked": "#/$defs/PermissionRevokedResponse",
       "request.cancel_ack": "#/$defs/CancelAckResponse",
       "resources.snapshot_result": "#/$defs/ResourcesSnapshotResultResponse",
+      "screen.captured": "#/$defs/ScreenCapturedResponse",
+      "screen.history_cleared": "#/$defs/ScreenHistoryClearedResponse",
+      "screen.permission_result": "#/$defs/ScreenPermissionResultResponse",
+      "screen.status_result": "#/$defs/ScreenStatusResultResponse",
       "settings.values": "#/$defs/SettingsValuesResponse",
       "storage.backup_result": "#/$defs/BackupResultResponse",
       "system.health_report": "#/$defs/HealthReportResponse",
@@ -5785,6 +6337,18 @@
     },
     {
       "$ref": "#/$defs/UIAckedResponse"
+    },
+    {
+      "$ref": "#/$defs/ScreenStatusResultResponse"
+    },
+    {
+      "$ref": "#/$defs/ScreenCapturedResponse"
+    },
+    {
+      "$ref": "#/$defs/ScreenHistoryClearedResponse"
+    },
+    {
+      "$ref": "#/$defs/ScreenPermissionResultResponse"
     },
     {
       "$ref": "#/$defs/ChatDeltaEvent"

@@ -83,6 +83,9 @@ impl AppSettings {
     pub fn browser_log_path(&self) -> PathBuf {
         self.log_dir().join("browser.log")
     }
+    pub fn screen_helper_log_path(&self) -> PathBuf {
+        self.log_dir().join("screen-helper.log")
+    }
     pub fn engine_log_path(&self) -> PathBuf {
         self.log_dir().join("engine.log")
     }

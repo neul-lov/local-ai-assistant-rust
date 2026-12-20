@@ -54,6 +54,13 @@ Schemas and the documents were copied and kept, apart from the changes listed be
   * A CDP message over 64 MiB is treated as Chromium having exited.
   * Rotated log files are also 0600.
 
+## Added after the port: Phase 5 Screen Engine
+
+Phase 5 exists only in this repository (see [PHASE5_REPORT.md](PHASE5_REPORT.md)). It adds the crate
+`lai-infra-screen`, the `screen.*` IPC messages, the setting `screen.capture_interval_seconds`, the field
+`breakdown.screen` of `ContextStatus`, and the Swift helper `LAINativeHelper`. A Python core does not know the
+new messages and would reject them; the database schema is unchanged.
+
 ## Bugs found during the port
 
 * `is_private_host("::")` overflowed (Rust port only, fixed).
@@ -63,7 +70,7 @@ Schemas and the documents were copied and kept, apart from the changes listed be
 
 ## Tests
 
-`cd core && cargo test --workspace` on Linux: 453 passed, 0 failed, 3 ignored.
+`cd core && cargo test --workspace` on Linux: 491 passed, 0 failed, 3 ignored (453 before Phase 5).
 `cd core/engines && python3 -m pytest -q`: 8 passed.
 
 Ignored, because they need things this Linux build machine does not have:

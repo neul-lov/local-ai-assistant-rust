@@ -13,6 +13,7 @@ use lai_agent::browser::{BrowserConfig, BrowserManager, HostFactory};
 use lai_agent::browser_tools::build_browser_tools;
 use lai_agent::phase3_handlers::Phase3Handlers;
 use lai_agent::phase4_handlers::Phase4Handlers;
+use lai_agent::phase5_handlers::Phase5Handlers;
 use lai_agent::runtime_handlers::{RuntimeHandlers, RuntimeHandlersConfig};
 use lai_agent::tools::{build_default_tools, ToolRegistry};
 use lai_application::chat_service::ChatService;
@@ -27,12 +28,14 @@ use lai_application::memory_manager::MemoryManager;
 use lai_application::model_service::ModelService;
 use lai_application::notifications::NotificationService;
 use lai_application::permissions::PermissionService;
+use lai_application::screen_service::ScreenService;
 use lai_application::settings_service::SettingsService;
 use lai_application::tasks::TaskRegistry;
 use lai_contracts::audit::AuditSink;
 use lai_contracts::components::browser::BrowserWorkerHost;
 use lai_contracts::components::context::ContextStore;
 use lai_contracts::components::model_runtime::{EngineHostFactory, ModelCatalog};
+use lai_contracts::components::screen::{ScreenContextSource, ScreenHelperLauncher};
 use lai_contracts::errors::{LaiError, LaiResult};
 use lai_contracts::lifecycle::Component;
 use lai_contracts::security::PeerVerifier;
@@ -46,6 +49,7 @@ use lai_infra_db::{
 };
 use lai_infra_ipc::UnixSocketIpcServer;
 use lai_infra_models::{EngineHostConfig, FilesystemModelCatalog, SubprocessEngineHostFactory};
+use lai_infra_screen::{HelperCommand, SubprocessHelperLauncher};
 use lai_infrastructure::logging::{log_exception, ExceptionInfo};
 use lai_infrastructure::{log_event, AppSettings};
 use lai_platform::paths::ensure_private_dir;
@@ -54,7 +58,9 @@ use lai_platform::process_memory::{
 };
 use lai_platform::{require_darwin, DarwinPeerVerifier};
 
-use crate::adapters::{engine_python, process_env, ModelRegistryAdapter, ServerConnections};
+use crate::adapters::{
+    engine_python, native_helper, process_env, ModelRegistryAdapter, ServerConnections,
+};
 
 const LOGGER: &str = "lai_core.bootstrap.app";
 /// Set to `1` to run `serve` on a platform other than macOS (tests and development only).
@@ -104,7 +110,7 @@ fn log_error(event: &str, err: &LaiError) {
 
 /// Component graph (start order):
 ///
-/// instance_lock -> database -> audit_marker -> settings -> model_runtime -> browser ->
+/// instance_lock -> database -> audit_marker -> settings -> model_runtime -> browser -> screen ->
 /// notifications -> ipc_server
 ///
 /// Stopped in reverse: the IPC server stops accepting work before the model is unloaded.
@@ -130,6 +136,7 @@ pub struct CoreApplication {
     pub chromium: Option<String>,
     pub browser: BrowserManager,
     pub notifications: Arc<NotificationService>,
+    pub screen: ScreenService,
     pub agent_store: Arc<SqliteAgentStore>,
     pub agent: AgentService,
     pub context_store: Arc<SqliteContextStore>,
@@ -290,6 +297,15 @@ impl CoreApplication {
             }
             .boxed()
         }));
+
+        // ---- Phase 5: Screen Engine (helper started only while capture is on)
+        let screen = ScreenService::new(
+            Some(Self::screen_launcher(&settings)),
+            Arc::new(value.clone()),
+            audit.clone(),
+        );
+        let sc = screen.clone();
+        settings_service.add_listener(Arc::new(move |keys| sc.settings_changed(keys)));
         let agent_store = Arc::new(SqliteAgentStore::new(database.clone()));
         let agent = AgentService::with_limits(
             agent_store.clone(),
@@ -325,7 +341,8 @@ impl CoreApplication {
                 llm.clone(),
                 Arc::new(int("memory.context_token_budget")),
             )
-            .with_retrieval_max(Arc::new(int("memory.retrieval_max_items"))),
+            .with_retrieval_max(Arc::new(int("memory.retrieval_max_items")))
+            .with_screen(Arc::new(screen.clone()) as Arc<dyn ScreenContextSource>),
         );
         let consolidation = ConsolidationService::new(
             context_store.clone(),
@@ -353,6 +370,7 @@ impl CoreApplication {
             settings_service.clone(),
             model_service.clone(),
             Arc::new(browser.clone()),
+            Arc::new(screen.clone()),
             notifications.clone(),
             ipc_server.clone(),
         ];
@@ -376,6 +394,7 @@ impl CoreApplication {
             chromium,
             browser,
             notifications,
+            screen,
             agent_store,
             agent,
             context_store,
@@ -431,6 +450,15 @@ impl CoreApplication {
         Arc::new(SubprocessEngineHostFactory::new(config))
     }
 
+    fn screen_launcher(settings: &AppSettings) -> Arc<dyn ScreenHelperLauncher> {
+        let exe = std::env::current_exe().ok();
+        let helper = native_helper(exe.as_deref(), &process_env());
+        Arc::new(SubprocessHelperLauncher::new(
+            helper.map(HelperCommand::new),
+            Some(settings.screen_helper_log_path()),
+        ))
+    }
+
     fn browser_host_factory(settings: &AppSettings, executable: String) -> LaiResult<HostFactory> {
         let worker = WorkerCommand::current_exe().map_err(|e| {
             LaiError::config("could not locate the core executable for the browser worker")
@@ -483,9 +511,11 @@ impl CoreApplication {
             self.browser.clone(),
             self.notifications.clone(),
         ));
+        let p5 = Arc::new(Phase5Handlers::new(self.screen.clone()));
         h.register_plain(&self.router)?;
         p3.register_plain(&self.router)?;
         p4.register(&self.router)?;
+        p5.register(&self.router)?;
         h.register_streaming(&self.router)?;
         p3.register_streaming(&self.router)?;
         Ok(())

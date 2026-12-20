@@ -221,6 +221,14 @@ message_enum! {
         /// events (request id = this request's id) until the connection closes.
         UISubscribe(UISubscribePayload) = "ui.subscribe",
         UIAck(UIAckPayload) = "ui.ack",
+        // Phase 5: Screen Engine
+        /// The Screen Engine's state; starts the helper (for its permissions) only while capture is on.
+        ScreenStatus(EmptyPayload) = "screen.status",
+        /// One capture attempt now (needs `screen.capture_enabled`).
+        ScreenCaptureNow(EmptyPayload) = "screen.capture_now",
+        ScreenClearHistory(EmptyPayload) = "screen.clear_history",
+        /// Ask macOS for a permission the helper needs (needs `screen.capture_enabled`).
+        ScreenRequestPermission(ScreenRequestPermissionPayload) = "screen.request_permission",
     }
 }
 
@@ -291,6 +299,11 @@ message_enum! {
         UIAcked(UIAckedPayload) = "ui.acked",
         /// A notification pushed by the core to a subscribed app (acknowledge it with `ui.ack`).
         UINotification(UINotificationPayload) = "ui.notification",
+        // Phase 5
+        ScreenStatusResult(ScreenStatusResultPayload) = "screen.status_result",
+        ScreenCaptured(ScreenCapturedPayload) = "screen.captured",
+        ScreenHistoryCleared(ScreenHistoryClearedPayload) = "screen.history_cleared",
+        ScreenPermissionResult(ScreenPermissionResultPayload) = "screen.permission_result",
     }
 }
 
@@ -356,6 +369,10 @@ pub const RESPONSE_TYPE_FOR_REQUEST: &[(&str, &str)] = &[
     ("browser.close_session", "browser.session_closed"),
     ("ui.subscribe", "ui.subscribed"),
     ("ui.ack", "ui.acked"),
+    ("screen.status", "screen.status_result"),
+    ("screen.capture_now", "screen.captured"),
+    ("screen.clear_history", "screen.history_cleared"),
+    ("screen.request_permission", "screen.permission_result"),
 ];
 
 /// Look up [`RESPONSE_TYPE_FOR_REQUEST`].
@@ -650,7 +667,7 @@ mod tests {
         for t in EVENT_TYPES {
             assert!(ServerMessage::TYPES.contains(t));
         }
-        assert_eq!(ServerMessage::TYPES.len(), 46);
+        assert_eq!(ServerMessage::TYPES.len(), 50);
     }
 
     #[test]

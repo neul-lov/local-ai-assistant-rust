@@ -551,8 +551,10 @@ public struct ContextBreakdown: WirePayload {
     public var history: Int
     public var input: Int
     public var reserve: Int
+    /// The untrusted screen section (Phase 5).
+    public var screen: Int
     enum CodingKeys: String, CodingKey, CaseIterable {
-        case system, summary, handoff, memories, tools, history, input, reserve
+        case system, summary, handoff, memories, tools, history, input, reserve, screen
     }
     public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
 }

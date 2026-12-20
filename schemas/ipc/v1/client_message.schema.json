@@ -2963,6 +2963,15 @@
       "title": "ModelUnregisterCustomRequest",
       "type": "object"
     },
+    "NativePermission": {
+      "description": "A macOS privacy permission (TCC) the helper needs.",
+      "enum": [
+        "screen_recording",
+        "accessibility"
+      ],
+      "title": "NativePermission",
+      "type": "string"
+    },
     "PermissionRevokePayload": {
       "additionalProperties": false,
       "properties": {
@@ -3333,6 +3342,227 @@
         }
       },
       "title": "SamplingOverrides",
+      "type": "object"
+    },
+    "ScreenCaptureNowRequest": {
+      "additionalProperties": false,
+      "description": "One capture attempt now (needs screen.capture_enabled).",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/EmptyPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "screen.capture_now",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ScreenCaptureNowRequest",
+      "type": "object"
+    },
+    "ScreenClearHistoryRequest": {
+      "additionalProperties": false,
+      "description": "Discard every kept screen capture.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/EmptyPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "screen.clear_history",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ScreenClearHistoryRequest",
+      "type": "object"
+    },
+    "ScreenRequestPermissionPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "permission": {
+          "$ref": "#/$defs/NativePermission"
+        }
+      },
+      "required": [
+        "permission"
+      ],
+      "title": "ScreenRequestPermissionPayload",
+      "type": "object"
+    },
+    "ScreenRequestPermissionRequest": {
+      "additionalProperties": false,
+      "description": "Ask macOS for a permission the helper needs (needs screen.capture_enabled).",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ScreenRequestPermissionPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "screen.request_permission",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ScreenRequestPermissionRequest",
+      "type": "object"
+    },
+    "ScreenStatusRequest": {
+      "additionalProperties": false,
+      "description": "The Screen Engine's state. Starts the helper (to report its permissions) only while capture is on.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/EmptyPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "screen.status",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ScreenStatusRequest",
       "type": "object"
     },
     "SettingsGetPayload": {
@@ -3817,6 +4047,10 @@
       "permissions.revoke": "#/$defs/PermissionRevokeRequest",
       "request.cancel": "#/$defs/CancelRequest",
       "resources.snapshot": "#/$defs/ResourcesSnapshotRequest",
+      "screen.capture_now": "#/$defs/ScreenCaptureNowRequest",
+      "screen.clear_history": "#/$defs/ScreenClearHistoryRequest",
+      "screen.request_permission": "#/$defs/ScreenRequestPermissionRequest",
+      "screen.status": "#/$defs/ScreenStatusRequest",
       "settings.get": "#/$defs/SettingsGetRequest",
       "settings.update": "#/$defs/SettingsUpdateRequest",
       "storage.backup": "#/$defs/BackupRequest",
@@ -3980,6 +4214,18 @@
     },
     {
       "$ref": "#/$defs/UIAckRequest"
+    },
+    {
+      "$ref": "#/$defs/ScreenStatusRequest"
+    },
+    {
+      "$ref": "#/$defs/ScreenCaptureNowRequest"
+    },
+    {
+      "$ref": "#/$defs/ScreenClearHistoryRequest"
+    },
+    {
+      "$ref": "#/$defs/ScreenRequestPermissionRequest"
     }
   ],
   "title": "LocalAIAssistant IPC v1 client->server message"

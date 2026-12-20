@@ -1,4 +1,4 @@
-# Architecture (Phases 1–4)
+# Architecture (Phases 1–5)
 
 Two processes on one machine, one user:
 
@@ -19,7 +19,7 @@ the listening socket family).
 | Layer | Crate(s) | Contains | May depend on |
 |---|---|---|---|
 | `contracts` | `lai-contracts` | serde models, traits, error taxonomy, IPC message schema, config schema, component interfaces | no workspace crate |
-| `application` | `lai-application`, `lai-agent` | lifecycle manager, request router, request handlers (use cases); agent, tools, browser and phase 3–4 handlers | `lai-contracts` (`lai-agent` also `lai-application`) |
+| `application` | `lai-application`, `lai-agent` | lifecycle manager, request router, request handlers (use cases); agent, tools, browser, screen service and phase 3–5 handlers | `lai-contracts` (`lai-agent` also `lai-application`) |
 | `infrastructure` | `lai-infrastructure`, `lai-infra-ipc`, `lai-infra-db`, `lai-infra-models`, `lai-infra-browser` | settings loading, JSON logging, SQLite (connection, migrations, backup/recovery, repositories), IPC server/client/codec/framing/token, engine host, browser worker | `lai-contracts` (see [core/CONVENTIONS.md](../core/CONVENTIONS.md)) |
 | `platform` | `lai-platform` | macOS specifics: `getpeereid`/`LOCAL_PEERPID`, private directories, `flock` instance lock | `lai-contracts` |
 | `bootstrap` | `lai-core` (binary) | composition root: builds components, wires handlers, CLI, schema export | everything |
@@ -141,6 +141,21 @@ All writes: MemoryManager (the only API) ─▶ SqliteMemoryStore (SQLite = sing
     them with `ui.ack`.
   * With no UI subscribed for the grace period, pending approvals are denied, and new ones are denied at once.
 
+## Screen Engine (Phase 5, Rust only)
+
+* **Helper** (`apps/macos` `LAINativeHelper`, `lai-infra-screen`): one Swift subprocess with ScreenCaptureKit,
+  Vision OCR and Accessibility, in its own process group, JSON lines over stdin/stdout. Started lazily and only
+  while `screen.capture_enabled` is on; stopped (and its group killed) when capture is turned off or the core
+  stops; it exits by itself when stdin closes.
+* **Service** (`lai-application` `screen_service.rs`): the frontmost app is checked against
+  `screen.excluded_apps` before any pixel is read, excluded apps' windows are filtered out of the frame, password
+  fields are blacked out, unchanged frames (difference hash within 4 bits, or identical text) are skipped before
+  OCR. Text stays in memory (`screen.retention_hours`, 0 = discard after use); audit events carry no text.
+* **Prompt** (`context_manager.rs`): the newest fresh capture is an untrusted `<screen trust="untrusted">`
+  section at the end of the system prompt, at most 5 % of the context limit (`breakdown.screen`).
+* **IPC**: `screen.status`, `screen.capture_now`, `screen.clear_history`, `screen.request_permission`.
+  See [PHASE5_REPORT.md](PHASE5_REPORT.md).
+
 ## Data locations (`<base>` = `LAI_BASE_DIR` or `~/Library/Application Support/LocalAIAssistant`)
 
 | Path | Mode | Content |
@@ -159,3 +174,4 @@ All writes: MemoryManager (the only API) ─▶ SqliteMemoryStore (SQLite = sing
 | `<base>/run/browser/<uuid>/` | 0700 | throw-away Chromium profile of the running browser worker, removed on exit |
 | `<base>/run/browser-worker.pgid` | 0600 | browser worker process group, swept after a crash |
 | `<base>/logs/browser.log` | 0600 | browser worker stderr |
+| `<base>/logs/screen-helper.log` | 0600 | screen helper stderr (no screen content) |

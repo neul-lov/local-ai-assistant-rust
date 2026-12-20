@@ -1,0 +1,43 @@
+{
+  "payload": {
+    "status": {
+      "available": true,
+      "capture_interval_seconds": 30,
+      "counters": {
+        "captured": 3,
+        "excluded": 1,
+        "failed": 0,
+        "unchanged": 12
+      },
+      "enabled": true,
+      "executable": "/Users/me/local-ai-assistant-rust/apps/macos/.build/release/LAINativeHelper",
+      "helper_pid": 5151,
+      "helper_running": true,
+      "history": 1,
+      "last_capture": {
+        "app_bundle_id": "com.apple.Safari",
+        "app_name": "Safari",
+        "captured_at": "2026-12-18T09:30:14.900000Z",
+        "content_hash": "0791ece005207e70fa138fb84169f692e2174d3f82694189aac735385becdcfe",
+        "display_id": 1,
+        "height": 1117,
+        "id": "12345678-9abc-4def-8123-456789abcdef",
+        "perceptual_hash": "c3e1f0f8783c1e0f",
+        "redacted_fields": 0,
+        "text_chars": 63,
+        "used_in_prompt": false,
+        "width": 1728
+      },
+      "last_error": null,
+      "permissions": {
+        "accessibility": true,
+        "screen_recording": true
+      },
+      "retention_hours": 0
+    }
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "screen.status_result"
+}

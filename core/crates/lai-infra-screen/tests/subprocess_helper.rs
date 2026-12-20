@@ -1,0 +1,228 @@
+//! The helper host against a scripted fake helper (`tests/fake_helper.py`): protocol, errors,
+//! and that stopping leaves no helper process (nor anything it started) behind.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use lai_contracts::components::screen::{
+    HelperCaptureRequest, NativePermission, ScreenCaptureOutcome, ScreenHelper,
+    ScreenHelperLauncher,
+};
+use lai_contracts::errors::ErrorCode;
+use lai_infra_screen::{HelperCommand, SubprocessHelperLauncher, SubprocessScreenHelper};
+use serde_json::{json, Value};
+
+fn fake() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_helper.py")
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    command: HelperCommand,
+}
+
+impl Fixture {
+    /// The fake reads `LAI_FAKE_HELPER_*` from its environment: pass them as interpreter
+    /// arguments instead (tests run in parallel and must not share process env).
+    fn new(script: Value) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let script_path = dir.path().join("script.json");
+        std::fs::write(&script_path, script.to_string()).unwrap();
+        let log = dir.path().join("ops.log");
+        let command = HelperCommand::new("/usr/bin/env")
+            .arg(format!("LAI_FAKE_HELPER_SCRIPT={}", script_path.display()))
+            .arg(format!("LAI_FAKE_HELPER_LOG={}", log.display()))
+            .arg("python3")
+            .arg(fake());
+        Self { dir, command }
+    }
+
+    fn ops(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.path().join("ops.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn pids(&self, prefix: &str) -> Vec<i64> {
+        self.ops()
+            .iter()
+            .filter_map(|l| l.strip_prefix(prefix)?.trim().parse().ok())
+            .collect()
+    }
+}
+
+fn alive(pid: i64) -> bool {
+    // A zombie still answers kill(0); ask ps for the state instead.
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout);
+    let stat = stat.trim();
+    !stat.is_empty() && !stat.starts_with('Z')
+}
+
+async fn eventually_dead(pid: i64) -> bool {
+    for _ in 0..50 {
+        if !alive(pid) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+fn request(previous: Option<&str>) -> HelperCaptureRequest {
+    HelperCaptureRequest {
+        excluded_bundle_ids: vec!["com.apple.Passwords".into()],
+        redact_secure_fields: true,
+        extract_text: true,
+        previous_hash: previous.map(str::to_string),
+        unchanged_distance: 4,
+        max_text_chars: 20_000,
+    }
+}
+
+#[tokio::test]
+async fn speaks_the_protocol() {
+    let f = Fixture::new(json!({
+        "permissions": {"screen_recording": false, "accessibility": true},
+        "frames": [
+            {"hash": "00000000000000ff", "text": "Inbox (3)"},
+            {"hash": "00000000000000fe", "text": "Inbox (3)"},
+            {"frontmost": {"bundle_id": "com.apple.Passwords", "name": "Passwords"},
+             "hash": "ffff000000000000", "text": "secret"},
+        ],
+    }));
+    let helper = SubprocessScreenHelper::start(&f.command, None)
+        .await
+        .unwrap();
+    assert!(helper.is_running());
+    let pid = helper.pid().unwrap();
+    assert!(alive(pid));
+
+    let p = helper.permissions().await.unwrap();
+    assert!(!p.screen_recording && p.accessibility);
+    let err = helper.capture(request(None)).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    assert!(helper
+        .request_permission(NativePermission::ScreenRecording)
+        .await
+        .unwrap());
+    assert!(helper.permissions().await.unwrap().screen_recording);
+
+    let front = helper.frontmost().await.unwrap();
+    assert_eq!(front.bundle_id.as_deref(), Some("com.apple.Safari"));
+
+    let first = helper.capture(request(None)).await.unwrap();
+    assert_eq!(first.outcome, ScreenCaptureOutcome::Captured);
+    assert_eq!(first.text.as_deref(), Some("Inbox (3)"));
+    assert_eq!(first.perceptual_hash.as_deref(), Some("00000000000000ff"));
+    let second = helper
+        .capture(request(Some("00000000000000ff")))
+        .await
+        .unwrap();
+    assert_eq!(second.outcome, ScreenCaptureOutcome::Unchanged);
+    assert_eq!(second.text, None);
+    let third = helper
+        .capture(request(Some("00000000000000ff")))
+        .await
+        .unwrap();
+    assert_eq!(third.outcome, ScreenCaptureOutcome::Excluded);
+    assert_eq!(third.text, None);
+
+    helper.stop().await;
+    assert!(!helper.is_running());
+    assert!(eventually_dead(pid).await);
+    assert!(f.ops().contains(&"shutdown".to_string()));
+    let err = helper.frontmost().await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::InternalError);
+}
+
+#[tokio::test]
+async fn stop_kills_a_helper_that_ignores_shutdown_and_its_children() {
+    let f = Fixture::new(json!({"ignore_shutdown": true, "linger": true, "spawn_child": true}));
+    let helper = SubprocessScreenHelper::start(&f.command, None)
+        .await
+        .unwrap();
+    let pid = helper.pid().unwrap();
+    let child = f.pids("child ")[0];
+    assert!(alive(pid) && alive(child));
+    let started = std::time::Instant::now();
+    helper.stop().await;
+    assert!(started.elapsed() < Duration::from_secs(8));
+    assert!(eventually_dead(pid).await, "helper {pid} survived");
+    assert!(
+        eventually_dead(child).await,
+        "helper child {child} survived"
+    );
+}
+
+#[tokio::test]
+async fn dropping_the_host_kills_the_helper() {
+    let f = Fixture::new(json!({"linger": true, "spawn_child": true}));
+    let helper = SubprocessScreenHelper::start(&f.command, None)
+        .await
+        .unwrap();
+    let pid = helper.pid().unwrap();
+    let child = f.pids("child ")[0];
+    drop(helper);
+    assert!(eventually_dead(pid).await);
+    assert!(eventually_dead(child).await);
+}
+
+#[tokio::test]
+async fn a_crash_fails_the_pending_call_and_marks_it_stopped() {
+    let f = Fixture::new(json!({"crash_on": "capture"}));
+    let helper = SubprocessScreenHelper::start(&f.command, None)
+        .await
+        .unwrap();
+    let pid = helper.pid().unwrap();
+    let err = helper.capture(request(None)).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::InternalError);
+    assert!(eventually_dead(pid).await);
+    for _ in 0..50 {
+        if !helper.is_running() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!helper.is_running());
+    helper.stop().await;
+}
+
+#[tokio::test]
+async fn wrong_protocol_version_is_refused_and_nothing_is_left() {
+    let f = Fixture::new(json!({"protocol": 2}));
+    let err = SubprocessScreenHelper::start(&f.command, None)
+        .await
+        .err()
+        .expect("refused");
+    assert_eq!(err.code, ErrorCode::InternalError);
+    let pid = f.pids("pid ")[0];
+    assert!(eventually_dead(pid).await);
+}
+
+#[tokio::test]
+async fn launcher_without_a_helper_reports_not_found() {
+    let launcher = SubprocessHelperLauncher::new(None, None);
+    assert_eq!(launcher.executable(), None);
+    let err = launcher.launch().await.err().expect("no helper");
+    assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn launcher_writes_helper_stderr_to_a_private_log() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new(json!({}));
+    let log = f.dir.path().join("helper.log");
+    let launcher = SubprocessHelperLauncher::new(Some(f.command.clone()), Some(log.clone()));
+    assert!(launcher.executable().unwrap().ends_with("env"));
+    let helper = launcher.launch().await.unwrap();
+    assert!(helper.is_running());
+    helper.stop().await;
+    let mode = std::fs::metadata(&log).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+}
