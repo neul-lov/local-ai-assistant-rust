@@ -5,10 +5,13 @@ import Foundation
 /// helper exits, so it never outlives the core.
 public final class HelperServer: Sendable {
     public let engine: CaptureEngine
+    public let keychain: SecretVault
     public let version: String
 
-    public init(engine: CaptureEngine = CaptureEngine(), version: String = "1.0") {
+    public init(engine: CaptureEngine = CaptureEngine(), keychain: SecretVault = SystemKeychain(),
+                version: String = "1.0") {
         self.engine = engine
+        self.keychain = keychain
         self.version = version
     }
 
@@ -59,6 +62,24 @@ public final class HelperServer: Sendable {
             case "capture":
                 let request = try decoder.decode(WithArgs<CaptureRequest>.self, from: line).args
                 return (try encodeOK(header.id, try await engine.capture(request)), false)
+            case "keychain_set":
+                let args = try decoder.decode(WithArgs<KeychainSetArgs>.self, from: line).args
+                try KeychainNames.checkService(args.service)
+                try KeychainNames.checkAccount(args.account)
+                guard !args.secret.isEmpty else { throw HelperError("invalid", "an empty secret cannot be stored") }
+                try keychain.set(service: args.service, account: args.account, secret: args.secret)
+                return (try encodeOK(header.id, Empty()), false)
+            case "keychain_get":
+                let args = try decoder.decode(WithArgs<KeychainItemArgs>.self, from: line).args
+                try KeychainNames.checkService(args.service)
+                try KeychainNames.checkAccount(args.account)
+                let secret = try keychain.get(service: args.service, account: args.account)
+                return (try encodeOK(header.id, SecretReply(secret: secret)), false)
+            case "keychain_delete":
+                let args = try decoder.decode(WithArgs<KeychainServiceArgs>.self, from: line).args
+                try KeychainNames.checkService(args.service)
+                let deleted = try keychain.deleteService(args.service)
+                return (try encodeOK(header.id, Deleted(deleted: deleted)), false)
             case "shutdown":
                 return (try encodeOK(header.id, Empty()), true)
             default:
@@ -93,6 +114,19 @@ private struct PermissionArgs: Decodable { let permission: NativePermission }
 private struct Hello: Encodable { let `protocol`: Int; let pid: Int; let version: String }
 private struct Granted: Encodable { let granted: Bool }
 private struct Empty: Encodable {}
+private struct KeychainSetArgs: Decodable { let service: String; let account: String; let secret: String }
+private struct KeychainItemArgs: Decodable { let service: String; let account: String }
+private struct KeychainServiceArgs: Decodable { let service: String }
+/// `secret` is left out when there is none (the core reads a missing key as "no item").
+private struct SecretReply: Encodable {
+    let secret: String?
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        try c.encodeIfPresent(secret, forKey: .secret)
+    }
+    enum Key: String, CodingKey { case secret }
+}
+private struct Deleted: Encodable { let deleted: Int }
 private struct OKReply<T: Encodable>: Encodable { let id: UInt64; var ok = true; let result: T }
 private struct ErrorBody: Encodable { let code: String; let message: String }
 private struct ErrorReply: Encodable { let id: UInt64; var ok = false; let error: ErrorBody }

@@ -552,3 +552,74 @@ mod tests {
         assert!(serde_json::from_str::<IPCConfig>(r#"{"bogus": 1}"#).is_err());
     }
 }
+
+/// Account Hub (Phase 6): the OAuth client and the Google endpoints (config file / environment
+/// only; never changeable over IPC). Endpoints must be `https://`, or `http://127.0.0.1` (tests).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AccountsConfig {
+    /// OAuth client id of a Google Cloud "Desktop app" client. Without it, linking is disabled.
+    pub google_client_id: Option<String>,
+    /// The client secret Google issues to desktop clients (not confidential for installed apps,
+    /// but never printed: `check-config` shows `***`).
+    #[serde(serialize_with = "redact_opt")]
+    pub google_client_secret: Option<String>,
+    pub google_auth_endpoint: String,
+    pub google_token_endpoint: String,
+    pub google_revoke_endpoint: String,
+    pub google_userinfo_endpoint: String,
+    pub gmail_api_base: String,
+    pub calendar_api_base: String,
+}
+
+fn redact_opt<S: serde::Serializer>(value: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(_) => s.serialize_some("***"),
+        None => s.serialize_none(),
+    }
+}
+
+impl Default for AccountsConfig {
+    fn default() -> Self {
+        Self {
+            google_client_id: None,
+            google_client_secret: None,
+            google_auth_endpoint: "https://accounts.google.com/o/oauth2/v2/auth".into(),
+            google_token_endpoint: "https://oauth2.googleapis.com/token".into(),
+            google_revoke_endpoint: "https://oauth2.googleapis.com/revoke".into(),
+            google_userinfo_endpoint: "https://openidconnect.googleapis.com/v1/userinfo".into(),
+            gmail_api_base: "https://gmail.googleapis.com".into(),
+            calendar_api_base: "https://www.googleapis.com".into(),
+        }
+    }
+}
+
+impl AccountsConfig {
+    pub fn validate(&self, issues: &mut Issues) {
+        for (field, value) in [
+            ("google_auth_endpoint", &self.google_auth_endpoint),
+            ("google_token_endpoint", &self.google_token_endpoint),
+            ("google_revoke_endpoint", &self.google_revoke_endpoint),
+            ("google_userinfo_endpoint", &self.google_userinfo_endpoint),
+            ("gmail_api_base", &self.gmail_api_base),
+            ("calendar_api_base", &self.calendar_api_base),
+        ] {
+            if !(value.starts_with("https://") || value.starts_with("http://127.0.0.1:")) {
+                issues.push(
+                    field,
+                    "Value error, must be an https:// URL (or http://127.0.0.1:<port> for tests)",
+                    "value_error",
+                );
+            }
+        }
+        if let Some(id) = &self.google_client_id {
+            if id.is_empty() || id.len() > 256 || id.chars().any(char::is_whitespace) {
+                issues.push(
+                    "google_client_id",
+                    "Value error, not a client id",
+                    "value_error",
+                );
+            }
+        }
+    }
+}

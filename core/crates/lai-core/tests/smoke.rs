@@ -108,6 +108,8 @@ fn serve_ping_health_and_sigterm() {
             "model_runtime",
             "browser",
             "screen",
+            "keychain",
+            "accounts",
             "ui_notifications",
             "ipc_server"
         ]

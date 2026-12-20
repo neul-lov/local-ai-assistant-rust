@@ -1,5 +1,445 @@
 {
   "$defs": {
+    "AccountInfo": {
+      "additionalProperties": false,
+      "description": "An account as the UI sees it. Never holds a token.",
+      "properties": {
+        "access_expires_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Access Expires At"
+        },
+        "can_write": {
+          "title": "Can Write",
+          "type": "boolean"
+        },
+        "display_name": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Display Name"
+        },
+        "email": {
+          "maxLength": 320,
+          "title": "Email",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "last_error": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Last Error"
+        },
+        "last_refreshed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Last Refreshed At"
+        },
+        "linked_at": {
+          "format": "date-time",
+          "title": "Linked At",
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/AccountProvider"
+        },
+        "scopes": {
+          "items": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Scopes",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/AccountStatus"
+        }
+      },
+      "required": [
+        "id",
+        "provider",
+        "email",
+        "display_name",
+        "scopes",
+        "status",
+        "can_write",
+        "linked_at",
+        "last_refreshed_at",
+        "access_expires_at",
+        "last_error"
+      ],
+      "title": "AccountInfo",
+      "type": "object"
+    },
+    "AccountInfoPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "account": {
+          "$ref": "#/$defs/AccountInfo"
+        }
+      },
+      "required": [
+        "account"
+      ],
+      "title": "AccountInfoPayload",
+      "type": "object"
+    },
+    "AccountProvider": {
+      "enum": [
+        "google"
+      ],
+      "title": "AccountProvider",
+      "type": "string"
+    },
+    "AccountStatus": {
+      "enum": [
+        "linked",
+        "needs_relink"
+      ],
+      "title": "AccountStatus",
+      "type": "string"
+    },
+    "AccountsLinkStartedPayload": {
+      "additionalProperties": false,
+      "description": "Open authorization_url in the browser; Google redirects to redirect_uri (127.0.0.1), then call accounts.complete_link.",
+      "properties": {
+        "authorization_url": {
+          "maxLength": 4096,
+          "pattern": "^(https://|http://127\\.0\\.0\\.1:)",
+          "title": "Authorization Url",
+          "type": "string"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "link_id": {
+          "format": "uuid",
+          "title": "Link Id",
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/AccountProvider"
+        },
+        "redirect_uri": {
+          "maxLength": 200,
+          "pattern": "^http://127\\.0\\.0\\.1:[0-9]{1,5}/",
+          "title": "Redirect Uri",
+          "type": "string"
+        },
+        "scopes": {
+          "items": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Scopes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "link_id",
+        "provider",
+        "authorization_url",
+        "redirect_uri",
+        "scopes",
+        "expires_at"
+      ],
+      "title": "AccountsLinkStartedPayload",
+      "type": "object"
+    },
+    "AccountsLinkStartedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AccountsLinkStartedPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "accounts.link_started",
+          "default": "accounts.link_started",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AccountsLinkStartedResponse",
+      "type": "object"
+    },
+    "AccountsLinkedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AccountInfoPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "accounts.linked",
+          "default": "accounts.linked",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AccountsLinkedResponse",
+      "type": "object"
+    },
+    "AccountsListResultPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "accounts": {
+          "items": {
+            "$ref": "#/$defs/AccountInfo"
+          },
+          "title": "Accounts",
+          "type": "array"
+        },
+        "configured": {
+          "title": "Configured",
+          "type": "boolean"
+        },
+        "read_only": {
+          "title": "Read Only",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "accounts",
+        "configured",
+        "read_only"
+      ],
+      "title": "AccountsListResultPayload",
+      "type": "object"
+    },
+    "AccountsListResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AccountsListResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "accounts.list_result",
+          "default": "accounts.list_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AccountsListResultResponse",
+      "type": "object"
+    },
+    "AccountsRefreshedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AccountInfoPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "accounts.refreshed",
+          "default": "accounts.refreshed",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AccountsRefreshedResponse",
+      "type": "object"
+    },
+    "AccountsUnlinkedPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "format": "uuid",
+          "title": "Account Id",
+          "type": "string"
+        },
+        "grants_revoked": {
+          "minimum": 0,
+          "title": "Grants Revoked",
+          "type": "integer"
+        },
+        "keychain_items_deleted": {
+          "minimum": 0,
+          "title": "Keychain Items Deleted",
+          "type": "integer"
+        },
+        "removed": {
+          "title": "Removed",
+          "type": "boolean"
+        },
+        "revoked": {
+          "title": "Revoked",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "account_id",
+        "removed",
+        "revoked",
+        "keychain_items_deleted",
+        "grants_revoked"
+      ],
+      "title": "AccountsUnlinkedPayload",
+      "type": "object"
+    },
+    "AccountsUnlinkedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AccountsUnlinkedPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "accounts.unlinked",
+          "default": "accounts.unlinked",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AccountsUnlinkedResponse",
+      "type": "object"
+    },
     "AgentDetailPayload": {
       "additionalProperties": false,
       "properties": {
@@ -6158,6 +6598,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "discriminator": {
     "mapping": {
+      "accounts.link_started": "#/$defs/AccountsLinkStartedResponse",
+      "accounts.linked": "#/$defs/AccountsLinkedResponse",
+      "accounts.list_result": "#/$defs/AccountsListResultResponse",
+      "accounts.refreshed": "#/$defs/AccountsRefreshedResponse",
+      "accounts.unlinked": "#/$defs/AccountsUnlinkedResponse",
       "agent.detail": "#/$defs/AgentDetailResponse",
       "agent.list_result": "#/$defs/AgentListResultResponse",
       "agent.result": "#/$defs/AgentResultResponse",
@@ -6349,6 +6794,21 @@
     },
     {
       "$ref": "#/$defs/ScreenPermissionResultResponse"
+    },
+    {
+      "$ref": "#/$defs/AccountsListResultResponse"
+    },
+    {
+      "$ref": "#/$defs/AccountsLinkStartedResponse"
+    },
+    {
+      "$ref": "#/$defs/AccountsLinkedResponse"
+    },
+    {
+      "$ref": "#/$defs/AccountsUnlinkedResponse"
+    },
+    {
+      "$ref": "#/$defs/AccountsRefreshedResponse"
     },
     {
       "$ref": "#/$defs/ChatDeltaEvent"

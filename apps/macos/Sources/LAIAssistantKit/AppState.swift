@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import LAICoreClient
 import Observation
@@ -83,6 +84,13 @@ public final class AppState {
     public internal(set) var screen: ScreenStatus?
     /// The last `screen.capture_now` result (shown in Settings so the user sees what the model sees).
     public internal(set) var lastScreenCapture: ScreenCapturedPayload?
+    // Phase 6: Account Hub (actions in AppState+Phase6.swift)
+    public internal(set) var accounts: AccountsListResultPayload?
+    /// A link waiting for the browser (consent page open).
+    public internal(set) var pendingLink: AccountsLinkStartedPayload?
+    var linkTask: Task<Void, Never>?
+    /// Opens the consent page (the default browser; tests record the URL instead).
+    public var openURL: @MainActor (URL) -> Void = { url in NSWorkspace.shared.open(url) }
     /// Posts macOS notifications; nil = none (tests, or no app bundle).
     public var notifier: UserNotifier?
     var handledNotificationSeqs: Set<Int> = []
@@ -195,6 +203,7 @@ public final class AppState {
         await refreshAgents()
         await refreshBrowser()
         await refreshScreen()
+        await refreshAccounts()
     }
 
     public func refreshModels() async {

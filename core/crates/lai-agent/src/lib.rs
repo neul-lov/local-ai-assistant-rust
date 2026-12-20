@@ -1,6 +1,7 @@
 //! Application layer, part 2 (port of `lai_core.application` agent, tools, browser and browser
 //! tools). Depends only on the contracts crate and `lai-application`.
 
+pub mod account_tools;
 pub mod agent;
 mod args;
 pub mod browser;
@@ -9,6 +10,7 @@ mod handler_util;
 pub mod phase3_handlers;
 pub mod phase4_handlers;
 pub mod phase5_handlers;
+pub mod phase6_handlers;
 pub mod runtime_handlers;
 pub mod tools;
 mod util;

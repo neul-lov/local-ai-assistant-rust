@@ -1,5 +1,315 @@
 {
   "$defs": {
+    "AccountProvider": {
+      "enum": [
+        "google"
+      ],
+      "title": "AccountProvider",
+      "type": "string"
+    },
+    "AccountRefPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "format": "uuid",
+          "title": "Account Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id"
+      ],
+      "title": "AccountRefPayload",
+      "type": "object"
+    },
+    "AccountsBeginLinkPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/AccountProvider"
+        }
+      },
+      "required": [
+        "provider"
+      ],
+      "title": "AccountsBeginLinkPayload",
+      "type": "object"
+    },
+    "AccountsBeginLinkRequest": {
+      "additionalProperties": false,
+      "description": "Start an OAuth 2.0 PKCE link: a 127.0.0.1 loopback listener and the consent URL to open.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AccountsBeginLinkPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "accounts.begin_link",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AccountsBeginLinkRequest",
+      "type": "object"
+    },
+    "AccountsCompleteLinkPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "link_id": {
+          "format": "uuid",
+          "title": "Link Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "link_id"
+      ],
+      "title": "AccountsCompleteLinkPayload",
+      "type": "object"
+    },
+    "AccountsCompleteLinkRequest": {
+      "additionalProperties": false,
+      "description": "Wait for the browser redirect, exchange the code and keep the refresh token in the Keychain.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AccountsCompleteLinkPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "accounts.complete_link",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AccountsCompleteLinkRequest",
+      "type": "object"
+    },
+    "AccountsListRequest": {
+      "additionalProperties": false,
+      "description": "Linked accounts. Never returns a token.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/EmptyPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "accounts.list",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AccountsListRequest",
+      "type": "object"
+    },
+    "AccountsRefreshRequest": {
+      "additionalProperties": false,
+      "description": "Get a new access token now.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AccountRefPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "accounts.refresh",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AccountsRefreshRequest",
+      "type": "object"
+    },
+    "AccountsUnlinkRequest": {
+      "additionalProperties": false,
+      "description": "Revoke the token, delete the Keychain items, the account row and its permission grants.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AccountRefPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "accounts.unlink",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AccountsUnlinkRequest",
+      "type": "object"
+    },
     "AgentCancelRequest": {
       "additionalProperties": false,
       "properties": {
@@ -4007,6 +4317,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "discriminator": {
     "mapping": {
+      "accounts.begin_link": "#/$defs/AccountsBeginLinkRequest",
+      "accounts.complete_link": "#/$defs/AccountsCompleteLinkRequest",
+      "accounts.list": "#/$defs/AccountsListRequest",
+      "accounts.refresh": "#/$defs/AccountsRefreshRequest",
+      "accounts.unlink": "#/$defs/AccountsUnlinkRequest",
       "agent.cancel": "#/$defs/AgentCancelRequest",
       "agent.get": "#/$defs/AgentGetRequest",
       "agent.list": "#/$defs/AgentListRequest",
@@ -4226,6 +4541,21 @@
     },
     {
       "$ref": "#/$defs/ScreenRequestPermissionRequest"
+    },
+    {
+      "$ref": "#/$defs/AccountsListRequest"
+    },
+    {
+      "$ref": "#/$defs/AccountsBeginLinkRequest"
+    },
+    {
+      "$ref": "#/$defs/AccountsCompleteLinkRequest"
+    },
+    {
+      "$ref": "#/$defs/AccountsUnlinkRequest"
+    },
+    {
+      "$ref": "#/$defs/AccountsRefreshRequest"
     }
   ],
   "title": "LocalAIAssistant IPC v1 client->server message"

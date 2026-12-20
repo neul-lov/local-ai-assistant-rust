@@ -229,6 +229,14 @@ message_enum! {
         ScreenClearHistory(EmptyPayload) = "screen.clear_history",
         /// Ask macOS for a permission the helper needs (needs `screen.capture_enabled`).
         ScreenRequestPermission(ScreenRequestPermissionPayload) = "screen.request_permission",
+        // Phase 6: Account Hub
+        AccountsList(EmptyPayload) = "accounts.list",
+        /// Start an OAuth 2.0 PKCE link: a 127.0.0.1 loopback listener and the consent URL.
+        AccountsBeginLink(AccountsBeginLinkPayload) = "accounts.begin_link",
+        /// Wait for the browser redirect, exchange the code, keep the refresh token in the Keychain.
+        AccountsCompleteLink(AccountsCompleteLinkPayload) = "accounts.complete_link",
+        AccountsUnlink(AccountRefPayload) = "accounts.unlink",
+        AccountsRefresh(AccountRefPayload) = "accounts.refresh",
     }
 }
 
@@ -304,6 +312,12 @@ message_enum! {
         ScreenCaptured(ScreenCapturedPayload) = "screen.captured",
         ScreenHistoryCleared(ScreenHistoryClearedPayload) = "screen.history_cleared",
         ScreenPermissionResult(ScreenPermissionResultPayload) = "screen.permission_result",
+        // Phase 6
+        AccountsListResult(AccountsListResultPayload) = "accounts.list_result",
+        AccountsLinkStarted(AccountsLinkStartedPayload) = "accounts.link_started",
+        AccountsLinked(AccountInfoPayload) = "accounts.linked",
+        AccountsUnlinked(AccountsUnlinkedPayload) = "accounts.unlinked",
+        AccountsRefreshed(AccountInfoPayload) = "accounts.refreshed",
     }
 }
 
@@ -373,6 +387,11 @@ pub const RESPONSE_TYPE_FOR_REQUEST: &[(&str, &str)] = &[
     ("screen.capture_now", "screen.captured"),
     ("screen.clear_history", "screen.history_cleared"),
     ("screen.request_permission", "screen.permission_result"),
+    ("accounts.list", "accounts.list_result"),
+    ("accounts.begin_link", "accounts.link_started"),
+    ("accounts.complete_link", "accounts.linked"),
+    ("accounts.unlink", "accounts.unlinked"),
+    ("accounts.refresh", "accounts.refreshed"),
 ];
 
 /// Look up [`RESPONSE_TYPE_FOR_REQUEST`].
@@ -667,7 +686,7 @@ mod tests {
         for t in EVENT_TYPES {
             assert!(ServerMessage::TYPES.contains(t));
         }
-        assert_eq!(ServerMessage::TYPES.len(), 50);
+        assert_eq!(ServerMessage::TYPES.len(), 55);
     }
 
     #[test]

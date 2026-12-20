@@ -226,3 +226,106 @@ async fn launcher_writes_helper_stderr_to_a_private_log() {
     let mode = std::fs::metadata(&log).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
 }
+
+mod keychain {
+    use super::*;
+    use lai_contracts::components::accounts::{Secret, SecretStore};
+    use lai_infra_screen::NativeKeychain;
+
+    const SERVICE_A: &str = "com.localaiassistant.accounts.11111111-1111-4111-8111-111111111111";
+    const SERVICE_B: &str = "com.localaiassistant.accounts.22222222-2222-4222-8222-222222222222";
+
+    fn keychain_fixture(idle: Duration) -> (Fixture, NativeKeychain, PathBuf) {
+        let fixture = Fixture::new(json!({}));
+        let store = fixture.dir.path().join("keychain.json");
+        let command = HelperCommand::new("/usr/bin/env")
+            .arg(format!("LAI_FAKE_HELPER_KEYCHAIN={}", store.display()))
+            .arg(format!(
+                "LAI_FAKE_HELPER_LOG={}",
+                fixture.dir.path().join("ops.log").display()
+            ))
+            .arg("python3")
+            .arg(fake());
+        let keychain = NativeKeychain::with_idle(Some(command), None, idle);
+        (fixture, keychain, store)
+    }
+
+    #[tokio::test]
+    async fn items_are_kept_per_account_and_deleted_by_service() {
+        let (fixture, keychain, store) = keychain_fixture(Duration::from_secs(30));
+        keychain
+            .put(SERVICE_A, "refresh_token", &Secret::new("1//token-a"))
+            .await
+            .unwrap();
+        keychain
+            .put(SERVICE_B, "refresh_token", &Secret::new("1//token-b"))
+            .await
+            .unwrap();
+        let a = keychain.get(SERVICE_A, "refresh_token").await.unwrap();
+        assert_eq!(a.unwrap().expose(), "1//token-a");
+        assert_eq!(keychain.delete_service(SERVICE_A).await.unwrap(), 1);
+        assert!(keychain
+            .get(SERVICE_A, "refresh_token")
+            .await
+            .unwrap()
+            .is_none());
+        // The other account is untouched.
+        let b = keychain.get(SERVICE_B, "refresh_token").await.unwrap();
+        assert_eq!(b.unwrap().expose(), "1//token-b");
+        // Nothing secret in the helper's log.
+        let log = fixture.ops().join("\n");
+        assert!(!log.contains("token-"), "{log}");
+        assert!(std::fs::read_to_string(store).unwrap().contains("token-b"));
+        keychain.stop().await;
+    }
+
+    #[tokio::test]
+    async fn foreign_services_are_refused_before_and_inside_the_helper() {
+        let (fixture, keychain, _) = keychain_fixture(Duration::from_secs(30));
+        let err = keychain
+            .get("com.apple.account.Google", "refresh_token")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::PermissionDenied);
+        // Refused on our side: no helper was even started.
+        assert!(keychain.running_pid().await.is_none());
+        assert!(fixture.ops().is_empty());
+
+        // The helper refuses on its own too (a host bug must not reach other items).
+        let helper = SubprocessScreenHelper::start(&fixture.command, None)
+            .await
+            .unwrap();
+        for (op, service) in [
+            ("keychain_get", "com.apple.account.Google"),
+            ("keychain_delete", "com.localaiassistant.accounts."),
+            ("keychain_set", "login"),
+        ] {
+            let err = helper
+                .raw_request(
+                    op,
+                    json!({"service": service, "account": "refresh_token", "secret": "x"}),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::PermissionDenied, "{op} {service}");
+        }
+        helper.stop().await;
+    }
+
+    #[tokio::test]
+    async fn the_keychain_helper_stops_when_idle() {
+        let (_fixture, keychain, _) = keychain_fixture(Duration::from_millis(300));
+        keychain
+            .put(SERVICE_A, "refresh_token", &Secret::new("1//x"))
+            .await
+            .unwrap();
+        let pid = keychain.running_pid().await.expect("helper runs");
+        assert!(alive(pid));
+        assert!(eventually_dead(pid).await, "idle helper still running");
+        assert!(keychain.running_pid().await.is_none());
+        // It starts again on the next use and the item is still there.
+        let again = keychain.get(SERVICE_A, "refresh_token").await.unwrap();
+        assert_eq!(again.unwrap().expose(), "1//x");
+        keychain.stop().await;
+    }
+}

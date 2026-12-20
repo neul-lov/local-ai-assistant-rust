@@ -61,6 +61,13 @@ Phase 5 exists only in this repository (see [PHASE5_REPORT.md](PHASE5_REPORT.md)
 `breakdown.screen` of `ContextStatus`, and the Swift helper `LAINativeHelper`. A Python core does not know the
 new messages and would reject them; the database schema is unchanged.
 
+## Added after the port: Phase 6 Account Hub
+
+Phase 6 exists only in this repository (see [PHASE6_REPORT.md](PHASE6_REPORT.md)). It adds the crate
+`lai-infra-accounts`, the `accounts.*` IPC messages, the `[accounts]` config section, five agent tools and the
+Keychain operations of `LAINativeHelper`. It also adds **migration 0006** (`accounts`): the Python core does not
+know it, so a database this core has opened is no longer usable by the Python core.
+
 ## Bugs found during the port
 
 * `is_private_host("::")` overflowed (Rust port only, fixed).
@@ -70,7 +77,8 @@ new messages and would reject them; the database schema is unchanged.
 
 ## Tests
 
-`cd core && cargo test --workspace` on Linux: 491 passed, 0 failed, 3 ignored (453 before Phase 5).
+`cd core && cargo test --workspace` on Linux: 530 passed, 0 failed, 3 ignored (453 before Phase 5, 491
+before Phase 6).
 `cd core/engines && python3 -m pytest -q`: 8 passed.
 
 Ignored, because they need things this Linux build machine does not have:

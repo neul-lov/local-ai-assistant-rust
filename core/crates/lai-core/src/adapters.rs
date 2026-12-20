@@ -124,6 +124,34 @@ pub fn process_env() -> HashMap<String, String> {
         .collect()
 }
 
+/// Stops the Keychain helper with the core.
+pub struct KeychainComponent(pub Arc<lai_infra_screen::NativeKeychain>);
+
+#[async_trait::async_trait]
+impl lai_contracts::lifecycle::Component for KeychainComponent {
+    fn name(&self) -> &str {
+        "keychain"
+    }
+
+    async fn start(&self) -> lai_contracts::errors::LaiResult<()> {
+        Ok(())
+    }
+
+    async fn stop(&self) -> lai_contracts::errors::LaiResult<()> {
+        self.0.stop().await;
+        Ok(())
+    }
+
+    async fn check_health(&self) -> lai_contracts::lifecycle::HealthCheck {
+        match self.0.running_pid().await {
+            Some(pid) => {
+                lai_contracts::lifecycle::HealthCheck::ok_with(format!("helper pid {pid}"))
+            }
+            None => lai_contracts::lifecycle::HealthCheck::ok_with("helper not running"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

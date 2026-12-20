@@ -8,14 +8,17 @@ use futures::FutureExt;
 use log::Level;
 use tokio::task::JoinHandle;
 
+use lai_agent::account_tools::build_account_tools;
 use lai_agent::agent::AgentService;
 use lai_agent::browser::{BrowserConfig, BrowserManager, HostFactory};
 use lai_agent::browser_tools::build_browser_tools;
 use lai_agent::phase3_handlers::Phase3Handlers;
 use lai_agent::phase4_handlers::Phase4Handlers;
 use lai_agent::phase5_handlers::Phase5Handlers;
+use lai_agent::phase6_handlers::Phase6Handlers;
 use lai_agent::runtime_handlers::{RuntimeHandlers, RuntimeHandlersConfig};
 use lai_agent::tools::{build_default_tools, ToolRegistry};
+use lai_application::account_service::{AccountGrants, AccountService, AccountServiceDeps};
 use lai_application::chat_service::ChatService;
 use lai_application::consolidation::ConsolidationService;
 use lai_application::context_manager::ContextManager;
@@ -41,15 +44,16 @@ use lai_contracts::lifecycle::Component;
 use lai_contracts::security::PeerVerifier;
 use lai_contracts::version::CORE_VERSION;
 use lai_contracts::{json_map, JsonValue};
+use lai_infra_accounts::{GoogleOAuth, GoogleRest, TcpLoopbackListener};
 use lai_infra_browser::{find_chromium, SubprocessBrowserHost, WorkerCommand};
 use lai_infra_db::{
-    SqliteAgentStore, SqliteAuditLog, SqliteChatStore, SqliteContextStore, SqliteDatabase,
-    SqliteMemoryStore, SqliteModelRegistry, SqliteNotificationOutbox, SqlitePermissionGrantStore,
-    SqliteSettingsStore,
+    SqliteAccountStore, SqliteAgentStore, SqliteAuditLog, SqliteChatStore, SqliteContextStore,
+    SqliteDatabase, SqliteMemoryStore, SqliteModelRegistry, SqliteNotificationOutbox,
+    SqlitePermissionGrantStore, SqliteSettingsStore,
 };
 use lai_infra_ipc::UnixSocketIpcServer;
 use lai_infra_models::{EngineHostConfig, FilesystemModelCatalog, SubprocessEngineHostFactory};
-use lai_infra_screen::{HelperCommand, SubprocessHelperLauncher};
+use lai_infra_screen::{HelperCommand, NativeKeychain, SubprocessHelperLauncher};
 use lai_infrastructure::logging::{log_exception, ExceptionInfo};
 use lai_infrastructure::{log_event, AppSettings};
 use lai_platform::paths::ensure_private_dir;
@@ -59,7 +63,8 @@ use lai_platform::process_memory::{
 use lai_platform::{require_darwin, DarwinPeerVerifier};
 
 use crate::adapters::{
-    engine_python, native_helper, process_env, ModelRegistryAdapter, ServerConnections,
+    engine_python, native_helper, process_env, KeychainComponent, ModelRegistryAdapter,
+    ServerConnections,
 };
 
 const LOGGER: &str = "lai_core.bootstrap.app";
@@ -111,7 +116,7 @@ fn log_error(event: &str, err: &LaiError) {
 /// Component graph (start order):
 ///
 /// instance_lock -> database -> audit_marker -> settings -> model_runtime -> browser -> screen ->
-/// notifications -> ipc_server
+/// keychain -> accounts -> notifications -> ipc_server
 ///
 /// Stopped in reverse: the IPC server stops accepting work before the model is unloaded.
 ///
@@ -137,6 +142,8 @@ pub struct CoreApplication {
     pub browser: BrowserManager,
     pub notifications: Arc<NotificationService>,
     pub screen: ScreenService,
+    pub keychain: Arc<NativeKeychain>,
+    pub accounts: AccountService,
     pub agent_store: Arc<SqliteAgentStore>,
     pub agent: AgentService,
     pub context_store: Arc<SqliteContextStore>,
@@ -306,6 +313,21 @@ impl CoreApplication {
         );
         let sc = screen.clone();
         settings_service.add_listener(Arc::new(move |keys| sc.settings_changed(keys)));
+
+        // ---- Phase 6: Account Hub (tokens only in the Keychain and in memory)
+        let keychain = Arc::new(Self::keychain(&settings));
+        let accounts = AccountService::new(AccountServiceDeps {
+            store: Arc::new(SqliteAccountStore::new(database.clone())),
+            secrets: keychain.clone(),
+            oauth: Arc::new(GoogleOAuth::new(settings.accounts.clone())?),
+            google: Arc::new(GoogleRest::new(&settings.accounts)?),
+            loopback: Arc::new(TcpLoopbackListener),
+            grants: Some(permissions.clone() as Arc<dyn AccountGrants>),
+            audit: audit.clone(),
+            settings: Arc::new(value.clone()),
+            clock: Arc::new(lai_contracts::base::Timestamp::now),
+        });
+        build_account_tools(&tools, accounts.clone())?;
         let agent_store = Arc::new(SqliteAgentStore::new(database.clone()));
         let agent = AgentService::with_limits(
             agent_store.clone(),
@@ -371,6 +393,8 @@ impl CoreApplication {
             model_service.clone(),
             Arc::new(browser.clone()),
             Arc::new(screen.clone()),
+            Arc::new(KeychainComponent(keychain.clone())),
+            Arc::new(accounts.clone()),
             notifications.clone(),
             ipc_server.clone(),
         ];
@@ -395,6 +419,8 @@ impl CoreApplication {
             browser,
             notifications,
             screen,
+            keychain,
+            accounts,
             agent_store,
             agent,
             context_store,
@@ -459,6 +485,16 @@ impl CoreApplication {
         ))
     }
 
+    /// The Keychain goes through its own helper process (started on use, stopped when idle).
+    fn keychain(settings: &AppSettings) -> NativeKeychain {
+        let exe = std::env::current_exe().ok();
+        let helper = native_helper(exe.as_deref(), &process_env());
+        NativeKeychain::new(
+            helper.map(HelperCommand::new),
+            Some(settings.screen_helper_log_path()),
+        )
+    }
+
     fn browser_host_factory(settings: &AppSettings, executable: String) -> LaiResult<HostFactory> {
         let worker = WorkerCommand::current_exe().map_err(|e| {
             LaiError::config("could not locate the core executable for the browser worker")
@@ -512,10 +548,12 @@ impl CoreApplication {
             self.notifications.clone(),
         ));
         let p5 = Arc::new(Phase5Handlers::new(self.screen.clone()));
+        let p6 = Arc::new(Phase6Handlers::new(self.accounts.clone()));
         h.register_plain(&self.router)?;
         p3.register_plain(&self.router)?;
         p4.register(&self.router)?;
         p5.register(&self.router)?;
+        p6.register(&self.router)?;
         h.register_streaming(&self.router)?;
         p3.register_streaming(&self.router)?;
         Ok(())

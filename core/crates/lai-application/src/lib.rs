@@ -4,6 +4,7 @@
 //! to the infrastructure implementations. Every service is meant to be shared as an `Arc` and uses
 //! interior locking, so all methods take `&self`.
 
+pub mod account_service;
 pub mod chat_service;
 pub mod consolidation;
 pub mod content_safety;

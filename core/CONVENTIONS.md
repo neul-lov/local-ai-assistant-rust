@@ -18,8 +18,9 @@ files verbatim), same config file / env var names, same file layout under the ba
 | `lai_core.infrastructure.models` | `lai-infra-models` | contracts |
 | `lai_core.infrastructure.browser` | `lai-infra-browser` | contracts |
 | (Rust only, Phase 5) screen helper host | `lai-infra-screen` | contracts |
+| (Rust only, Phase 6) Google OAuth, Gmail, Calendar, loopback | `lai-infra-accounts` | contracts |
 | `lai_core.application`  | `lai-application`     | contracts only                                  |
-| `lai_core.application` (agent, tools, browser, phase 3-5 handlers) | `lai-agent` | contracts, lai-application |
+| `lai_core.application` (agent, tools, browser, phase 3-6 handlers) | `lai-agent` | contracts, lai-application |
 | `lai_core.bootstrap`    | `lai-core` (binary)   | everything (composition root)                   |
 
 Python `Protocol`s become `#[async_trait] pub trait X: Send + Sync` in contracts; implementations
