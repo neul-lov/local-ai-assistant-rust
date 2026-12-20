@@ -22,6 +22,9 @@ pub const KEYCHAIN_SERVICE_PREFIX: &str = "com.localaiassistant.accounts.";
 pub const REFRESH_TOKEN_ITEM: &str = "refresh_token";
 /// A link must be completed within this time.
 pub const LINK_TIMEOUT_SECONDS: f64 = 600.0;
+/// Loopback requests carrying another link's `state` are ignored; after this many, the link is
+/// abandoned (so a local process cannot end or indefinitely occupy it with one wrong request).
+pub const MAX_BAD_CALLBACK_REQUESTS: usize = 20;
 
 pub const SCOPE_OPENID: &str = "openid";
 pub const SCOPE_EMAIL: &str = "email";
@@ -134,9 +137,13 @@ pub struct AccountInfo {
 }
 
 impl AccountRecord {
+    pub fn has_scope(&self, scope: &str) -> bool {
+        self.scopes.iter().any(|s| s == scope)
+    }
+
+    /// Whether every write scope (mail send and calendar write) was granted.
     pub fn can_write(&self) -> bool {
-        self.scopes.iter().any(|s| s == SCOPE_GMAIL_SEND)
-            && self.scopes.iter().any(|s| s == SCOPE_CALENDAR_WRITE)
+        self.has_scope(SCOPE_GMAIL_SEND) && self.has_scope(SCOPE_CALENDAR_WRITE)
     }
 
     pub fn info(&self, access_expires_at: Option<Timestamp>) -> AccountInfo {
@@ -240,6 +247,8 @@ pub trait AccountStore: Send + Sync {
         email: &str,
     ) -> LaiResult<Option<AccountRecord>>;
     async fn upsert(&self, record: &AccountRecord) -> LaiResult<()>;
+    /// Change an existing row only; returns `false` (and inserts nothing) when the row is gone.
+    async fn update(&self, record: &AccountRecord) -> LaiResult<bool>;
     async fn delete(&self, id: Uuid) -> LaiResult<bool>;
 }
 
@@ -248,14 +257,15 @@ pub trait AccountStore: Send + Sync {
 pub trait OAuthClient: Send + Sync {
     /// Whether a client id is configured (`accounts.google_client_id` in the config file).
     fn configured(&self) -> bool;
-    /// The consent page URL (PKCE S256, offline access).
+    /// The consent page URL (PKCE S256, offline access). An error when the configured
+    /// authorization endpoint is not a usable URL (a link is never started with an empty URL).
     fn authorization_url(
         &self,
         code_challenge: &str,
         state: &str,
         redirect_uri: &str,
         scopes: &[String],
-    ) -> String;
+    ) -> LaiResult<String>;
     async fn exchange_code(
         &self,
         code: &str,
@@ -286,7 +296,9 @@ pub enum LoopbackResult {
 pub trait LoopbackCallback: Send + Sync {
     fn port(&self) -> u16;
     /// Waits for the redirect (at most `timeout_seconds`); the socket is closed afterwards.
-    async fn wait(&self, timeout_seconds: f64) -> LaiResult<LoopbackResult>;
+    /// A callback whose `state` is not `expected_state` must be ignored (bounded by
+    /// [`MAX_BAD_CALLBACK_REQUESTS`]), never end the link.
+    async fn wait(&self, timeout_seconds: f64, expected_state: &str) -> LaiResult<LoopbackResult>;
 }
 
 #[async_trait]

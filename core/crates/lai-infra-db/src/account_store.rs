@@ -166,6 +166,39 @@ impl AccountStore for SqliteAccountStore {
             .await
     }
 
+    async fn update(&self, record: &AccountRecord) -> LaiResult<bool> {
+        if !record.keychain_service.starts_with(KEYCHAIN_SERVICE_PREFIX) {
+            return Err(LaiError::validation(
+                "keychain service outside the accounts prefix",
+            ));
+        }
+        let r = record.clone();
+        let scopes = serde_json::to_string(&r.scopes)
+            .map_err(|e| LaiError::internal("bad scopes").detail("error", e.to_string()))?;
+        let n = self
+            .db
+            .run(move |conn| {
+                transaction(conn, |conn| {
+                    conn.execute(
+                        "UPDATE accounts SET email = ?, display_name = ?, scopes_json = ?, \
+                         status = ?, last_refreshed_at = ?, last_error = ? WHERE id = ?",
+                        params![
+                            r.email,
+                            r.display_name,
+                            scopes,
+                            r.status.as_str(),
+                            iso_opt(r.last_refreshed_at.as_ref()),
+                            r.last_error,
+                            r.id.to_string(),
+                        ],
+                    )
+                    .map_err(|e| storage_error("could not update account", &e))
+                })
+            })
+            .await?;
+        Ok(n > 0)
+    }
+
     async fn delete(&self, id: Uuid) -> LaiResult<bool> {
         let n = self
             .db

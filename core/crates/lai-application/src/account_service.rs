@@ -18,6 +18,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::task::JoinHandle;
+
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -32,7 +34,8 @@ use lai_contracts::components::accounts::{
     google_scopes, keychain_service, AccountInfo, AccountProvider, AccountRecord, AccountStatus,
     AccountStore, CalendarEvent, GoogleApi, LoopbackCallback, LoopbackListener, LoopbackResult,
     MailMessage, MailMessageSummary, NewCalendarEvent, OAuthClient, OutgoingMail, Secret,
-    SecretStore, TokenSet, LINK_TIMEOUT_SECONDS, REFRESH_TOKEN_ITEM,
+    SecretStore, TokenSet, LINK_TIMEOUT_SECONDS, REFRESH_TOKEN_ITEM, SCOPE_CALENDAR_WRITE,
+    SCOPE_GMAIL_SEND,
 };
 use lai_contracts::errors::{LaiError, LaiResult};
 use lai_contracts::ipc_payloads::{AccountsLinkStartedPayload, AccountsUnlinkedPayload};
@@ -58,6 +61,8 @@ pub const REASON_INVALID_GRANT: &str = "invalid_grant";
 const REFRESH_MARGIN_SECONDS: f64 = 60.0;
 /// At most this many links may wait for the browser at once.
 const MAX_PENDING_LINKS: usize = 3;
+/// How often expired links (and their loopback sockets) are swept without a new `begin_link`.
+const LINK_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 const ACTOR: &str = "accounts";
 const LOG_TARGET: &str = "lai_core.application.accounts";
 
@@ -142,10 +147,16 @@ pub struct AccountServiceDeps {
 
 struct Inner {
     deps: AccountServiceDeps,
-    links: Mutex<HashMap<Uuid, Arc<LinkSession>>>,
+    /// Links waiting for the browser; `None` is a slot reserved while the loopback socket binds.
+    links: Mutex<HashMap<Uuid, Option<Arc<LinkSession>>>>,
     tokens: Mutex<HashMap<Uuid, CachedToken>>,
     /// One refresh at a time (Google may rotate the refresh token).
     refreshing: tokio::sync::Mutex<()>,
+    /// One lock per account, shared by unlink, refresh and link completion so a refresh in
+    /// flight can never write a token or a row back after the account was unlinked.
+    account_locks: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
+    link_sweep_interval: Mutex<Duration>,
+    sweep_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 #[derive(Clone)]
@@ -161,8 +172,48 @@ impl AccountService {
                 links: Mutex::new(HashMap::new()),
                 tokens: Mutex::new(HashMap::new()),
                 refreshing: tokio::sync::Mutex::new(()),
+                account_locks: Mutex::new(HashMap::new()),
+                link_sweep_interval: Mutex::new(LINK_SWEEP_INTERVAL),
+                sweep_task: Mutex::new(None),
             }),
         }
+    }
+
+    /// Change how often expired links are swept (tests). Must be called before sharing.
+    pub fn with_link_sweep_interval(self, interval: Duration) -> Self {
+        let inner = match Arc::try_unwrap(self.inner) {
+            Ok(inner) => inner,
+            Err(shared) => {
+                *shared.link_sweep_interval.lock().expect("sweep interval") = interval;
+                return Self { inner: shared };
+            }
+        };
+        *inner.link_sweep_interval.lock().expect("sweep interval") = interval;
+        Self {
+            inner: Arc::new(inner),
+        }
+    }
+
+    fn account_lock(&self, id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
+        self.inner
+            .account_locks
+            .lock()
+            .expect("account locks")
+            .entry(id)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    fn prune_expired_links(&self) -> usize {
+        let now = self.now();
+        let mut links = self.inner.links.lock().expect("links lock");
+        let before = links.len();
+        links.retain(|_, s| match s {
+            // A placeholder is a bind in progress: keep it until it finishes or fails.
+            None => true,
+            Some(s) => s.expires_at > now,
+        });
+        before - links.len()
     }
 
     fn now(&self) -> Timestamp {
@@ -237,40 +288,72 @@ impl AccountService {
             .detail("reason", REASON_NOT_CONFIGURED));
         }
         let now = self.now();
+        let link_id = Uuid::new_v4();
         {
             let mut links = self.inner.links.lock().expect("links lock");
-            links.retain(|_, s| s.expires_at > now);
+            links.retain(|_, s| match s {
+                None => true,
+                Some(s) => s.expires_at > now,
+            });
             if links.len() >= MAX_PENDING_LINKS {
                 return Err(LaiError::conflict(
                     "too many account links are waiting; finish or let one expire first",
                 ));
             }
+            // Reserve the slot before awaiting the bind so concurrent calls cannot exceed the cap.
+            links.insert(link_id, None);
         }
-        let callback = self.inner.deps.loopback.bind().await?;
+        let callback = match self.inner.deps.loopback.bind().await {
+            Ok(callback) => callback,
+            Err(err) => {
+                self.end_link(link_id);
+                return Err(err);
+            }
+        };
         let redirect_uri = format!("http://127.0.0.1:{}/oauth2callback", callback.port());
         let verifier = pkce_verifier();
         let state = random_token(24);
         let scopes = google_scopes(self.read_only());
-        let authorization_url = self.inner.deps.oauth.authorization_url(
+        let authorization_url = match self.inner.deps.oauth.authorization_url(
             &pkce_challenge(&verifier),
             &state,
             &redirect_uri,
             &scopes,
-        );
-        let link_id = Uuid::new_v4();
+        ) {
+            Ok(url) if !url.is_empty() => url,
+            Ok(_) => {
+                self.end_link(link_id);
+                return Err(LaiError::config(
+                    "the Google sign-in URL could not be built (accounts.google_auth_endpoint)",
+                ));
+            }
+            Err(err) => {
+                self.end_link(link_id);
+                return Err(err);
+            }
+        };
         let expires_at = Timestamp::from_unix(now.timestamp_seconds() + LINK_TIMEOUT_SECONDS);
-        self.inner.links.lock().expect("links lock").insert(
-            link_id,
-            Arc::new(LinkSession {
-                provider,
-                verifier: Secret::new(verifier),
-                state: Secret::new(state),
-                redirect_uri: redirect_uri.clone(),
-                scopes: scopes.clone(),
-                callback,
-                expires_at,
-            }),
-        );
+        {
+            let mut links = self.inner.links.lock().expect("links lock");
+            if !links.contains_key(&link_id) {
+                // Stopped while the socket was binding.
+                return Err(LaiError::lifecycle(
+                    "the accounts service stopped while starting a link",
+                ));
+            }
+            links.insert(
+                link_id,
+                Some(Arc::new(LinkSession {
+                    provider,
+                    verifier: Secret::new(verifier),
+                    state: Secret::new(state),
+                    redirect_uri: redirect_uri.clone(),
+                    scopes: scopes.clone(),
+                    callback,
+                    expires_at,
+                })),
+            );
+        }
         self.audit(
             "account.link_started",
             AuditOutcome::Success,
@@ -301,6 +384,7 @@ impl AccountService {
             .expect("links lock")
             .get(&link_id)
             .cloned()
+            .flatten()
             .ok_or_else(|| LaiError::not_found("no such account link (it may have expired)"))?;
         let now = self.now();
         let remaining = session.expires_at.timestamp_seconds() - now.timestamp_seconds();
@@ -309,7 +393,7 @@ impl AccountService {
             return Err(LaiError::timeout("the account link expired; start again"));
         }
         let wait = remaining.min(timeout_seconds.max(0.0));
-        let result = session.callback.wait(wait).await;
+        let result = session.callback.wait(wait, session.state.expose()).await;
         let result = match result {
             Err(err) if err.is(lai_contracts::errors::ErrorKind::RequestTimeout) => {
                 return Err(LaiError::timeout("the browser has not come back yet")
@@ -409,20 +493,31 @@ impl AccountService {
             .find_by_email(session.provider, &email)
             .await?;
         let id = existing.as_ref().map_or_else(Uuid::new_v4, |r| r.id);
-        let service = keychain_service(id);
-        let now = self.now();
-        let record = AccountRecord {
-            id,
-            provider: session.provider,
-            email,
-            display_name,
-            scopes: granted,
-            keychain_service: service.clone(),
-            status: AccountStatus::Linked,
-            linked_at: existing.as_ref().map_or(now, |r| r.linked_at),
-            last_refreshed_at: Some(now),
-            last_error: None,
+        // Serialized with unlink/refresh of the same account.
+        let lock = self.account_lock(id);
+        let _account_guard = lock.lock().await;
+        // The row seen before the lock may have been unlinked while we waited.
+        let existing = match existing {
+            Some(old) if self.inner.deps.store.get(id).await?.is_some() => Some(old),
+            _ => None,
         };
+        let record = {
+            let service = keychain_service(id);
+            let now = self.now();
+            AccountRecord {
+                id,
+                provider: session.provider,
+                email,
+                display_name,
+                scopes: granted,
+                keychain_service: service.clone(),
+                status: AccountStatus::Linked,
+                linked_at: existing.as_ref().map_or(now, |r| r.linked_at),
+                last_refreshed_at: Some(now),
+                last_error: None,
+            }
+        };
+        let service = record.keychain_service.clone();
         // Keychain first: a row never points at a missing token.
         self.inner
             .deps
@@ -440,6 +535,10 @@ impl AccountService {
     }
 
     pub async fn unlink(&self, account_id: Uuid) -> LaiResult<AccountsUnlinkedPayload> {
+        // Waits for an in-flight refresh of this account to finish (and blocks new ones), so a
+        // rotated token or a state update can never land after the delete.
+        let lock = self.account_lock(account_id);
+        let account_guard = lock.lock().await;
         let record = self.record(account_id).await?;
         let secrets = &self.inner.deps.secrets;
         // Revoke the refresh token (this also ends its access tokens) at Google, best effort.
@@ -456,7 +555,7 @@ impl AccountService {
             Err(err) => {
                 let mut kept = record.clone();
                 kept.last_error = Some("could not delete the Keychain item; try again".into());
-                let _ = self.inner.deps.store.upsert(&kept).await;
+                let _ = self.inner.deps.store.update(&kept).await;
                 self.audit(
                     "account.unlink",
                     AuditOutcome::Failure,
@@ -488,6 +587,13 @@ impl AccountService {
             },
         )
         .await;
+        drop(account_guard);
+        drop(lock);
+        let mut locks = self.inner.account_locks.lock().expect("account locks");
+        if locks.get(&account_id).is_some_and(|l| Arc::strong_count(l) == 1) {
+            locks.remove(&account_id);
+        }
+        drop(locks);
         Ok(AccountsUnlinkedPayload {
             account_id,
             removed,
@@ -500,7 +606,7 @@ impl AccountService {
     /// Get a new access token now.
     pub async fn refresh(&self, account_id: Uuid) -> LaiResult<AccountInfo> {
         let record = self.record(account_id).await?;
-        let record = self.refresh_record(record).await?;
+        let record = self.refresh_record(record, true).await?;
         Ok(self.info(&record))
     }
 
@@ -513,6 +619,7 @@ impl AccountService {
         })
     }
 
+    /// Change an existing row only (never inserts): an account unlinked meanwhile stays gone.
     async fn mark(
         &self,
         mut record: AccountRecord,
@@ -521,14 +628,50 @@ impl AccountService {
     ) -> AccountRecord {
         record.status = status;
         record.last_error = error;
-        if let Err(err) = self.inner.deps.store.upsert(&record).await {
-            warn!(target: LOG_TARGET, "could not save the account state: {}", err.message);
+        match self.inner.deps.store.update(&record).await {
+            Ok(true) => {}
+            Ok(false) => {
+                warn!(target: LOG_TARGET, "account row disappeared before the state update");
+            }
+            Err(err) => {
+                warn!(target: LOG_TARGET, "could not save the account state: {}", err.message);
+            }
         }
         record
     }
 
-    async fn refresh_record(&self, record: AccountRecord) -> LaiResult<AccountRecord> {
+    /// `force = false` (a tool call needing a token) reuses a token another caller refreshed
+    /// while this one waited for the lock; `force = true` (`accounts.refresh`) always asks Google.
+    async fn refresh_record(
+        &self,
+        record: AccountRecord,
+        force: bool,
+    ) -> LaiResult<AccountRecord> {
         let _one = self.inner.refreshing.lock().await;
+        let lock = self.account_lock(record.id);
+        let _account_guard = lock.lock().await;
+        // Under the lock the row is authoritative: it may have been unlinked while we waited.
+        let mut record = match self.inner.deps.store.get(record.id).await? {
+            Some(current) => current,
+            None => {
+                self.forget_token(record.id);
+                return Err(LaiError::not_found("no such linked account")
+                    .detail("account_id", record.id.to_string()));
+            }
+        };
+        if !force {
+            let now = self.now().timestamp_seconds();
+            let fresh = self
+                .inner
+                .tokens
+                .lock()
+                .expect("token cache lock")
+                .get(&record.id)
+                .is_some_and(|t| t.expires_at.timestamp_seconds() - now > REFRESH_MARGIN_SECONDS);
+            if fresh {
+                return Ok(record);
+            }
+        }
         let refresh_token = self
             .inner
             .deps
@@ -548,6 +691,12 @@ impl AccountService {
         };
         match self.inner.deps.oauth.refresh(&refresh_token).await {
             Ok(tokens) => {
+                // Never write a token or a row back for an account that is gone.
+                if self.inner.deps.store.get(record.id).await?.is_none() {
+                    self.forget_token(record.id);
+                    return Err(LaiError::not_found("no such linked account")
+                        .detail("account_id", record.id.to_string()));
+                }
                 if let Some(rotated) = &tokens.refresh_token {
                     self.inner
                         .deps
@@ -556,7 +705,6 @@ impl AccountService {
                         .await?;
                 }
                 self.cache(record.id, &tokens);
-                let mut record = record;
                 record.last_refreshed_at = Some(self.now());
                 let record = self.mark(record, AccountStatus::Linked, None).await;
                 self.audit(
@@ -619,7 +767,7 @@ impl AccountService {
         {
             return Ok(cached.token.clone());
         }
-        self.refresh_record(record.clone()).await?;
+        self.refresh_record(record.clone(), false).await?;
         self.inner
             .tokens
             .lock()
@@ -679,7 +827,33 @@ impl AccountService {
         Ok(record)
     }
 
-    /// Writes need `accounts.read_only` off and the write scopes.
+    /// A write needs `accounts.read_only` off and the scope of that particular action only
+    /// (`SCOPE_GMAIL_SEND` for mail, `SCOPE_CALENDAR_WRITE` for events), so a partial consent
+    /// (e.g. mail only) still allows the action it covers.
+    pub fn ensure_writable_for(&self, record: &AccountRecord, scope: &str) -> LaiResult<()> {
+        if self.read_only() {
+            return Err(LaiError::permission_denied(
+                "linked accounts are read-only (Settings > Accounts > Read only)",
+            )
+            .detail("reason", REASON_READ_ONLY));
+        }
+        if !record.has_scope(scope) {
+            let action = match scope {
+                SCOPE_GMAIL_SEND => "sending mail",
+                SCOPE_CALENDAR_WRITE => "changing the calendar",
+                _ => "writing",
+            };
+            return Err(LaiError::permission_denied(format!(
+                "{} was not linked with the scope for {action}; link it again to allow it",
+                record.email
+            ))
+            .detail("reason", REASON_SCOPE_MISSING)
+            .detail("scope", scope));
+        }
+        Ok(())
+    }
+
+    /// Whether both write scopes were granted (the account information's `can_write`).
     pub fn ensure_writable(&self, record: &AccountRecord) -> LaiResult<()> {
         if self.read_only() {
             return Err(LaiError::permission_denied(
@@ -748,7 +922,7 @@ impl AccountService {
         record: &AccountRecord,
         mail: &OutgoingMail,
     ) -> LaiResult<String> {
-        self.ensure_writable(record)?;
+        self.ensure_writable_for(record, SCOPE_GMAIL_SEND)?;
         let google = self.inner.deps.google.clone();
         let from = record.email.clone();
         let result = self
@@ -777,7 +951,7 @@ impl AccountService {
         record: &AccountRecord,
         event: &NewCalendarEvent,
     ) -> LaiResult<CalendarEvent> {
-        self.ensure_writable(record)?;
+        self.ensure_writable_for(record, SCOPE_CALENDAR_WRITE)?;
         let google = self.inner.deps.google.clone();
         let result = self
             .with_token(record, |t| {
@@ -815,10 +989,34 @@ impl Component for AccountService {
     }
 
     async fn start(&self) -> LaiResult<()> {
+        let interval = *self.inner.link_sweep_interval.lock().expect("sweep interval");
+        let service = self.clone();
+        let task = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(interval.max(Duration::from_millis(5)));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                service.prune_expired_links();
+            }
+        });
+        if let Some(old) = self
+            .inner
+            .sweep_task
+            .lock()
+            .expect("sweep task")
+            .replace(task)
+        {
+            old.abort();
+        }
         Ok(())
     }
 
     async fn stop(&self) -> LaiResult<()> {
+        let task = self.inner.sweep_task.lock().expect("sweep task").take();
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
+        }
         self.inner.links.lock().expect("links lock").clear();
         self.inner.tokens.lock().expect("token cache lock").clear();
         Ok(())

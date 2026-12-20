@@ -101,6 +101,16 @@ impl AccountStore for Rows {
         rows.push(r.clone());
         Ok(())
     }
+    async fn update(&self, r: &AccountRecord) -> LaiResult<bool> {
+        let mut rows = self.0.lock().unwrap();
+        match rows.iter_mut().find(|x| x.id == r.id) {
+            Some(row) => {
+                *row = r.clone();
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
     async fn delete(&self, id: Uuid) -> LaiResult<bool> {
         let mut rows = self.0.lock().unwrap();
         let before = rows.len();
@@ -116,8 +126,8 @@ impl OAuthClient for OAuth {
     fn configured(&self) -> bool {
         true
     }
-    fn authorization_url(&self, _: &str, _: &str, _: &str, _: &[String]) -> String {
-        String::new()
+    fn authorization_url(&self, _: &str, _: &str, _: &str, _: &[String]) -> LaiResult<String> {
+        Ok(String::new())
     }
     async fn exchange_code(&self, _: &str, _: &str, _: &str) -> LaiResult<TokenSet> {
         Err(LaiError::internal("not used"))

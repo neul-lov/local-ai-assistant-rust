@@ -470,7 +470,11 @@ impl Inner {
             .append(true)
             .create(true)
             .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&self.log_path)
+            .map_err(|e| fail(e, Some(&log_path)))?;
+        // An existing log file is tightened too (`.mode` only applies on creation, L-3).
+        log.set_permissions(std::fs::Permissions::from_mode(0o600))
             .map_err(|e| fail(e, Some(&log_path)))?;
         let log2 = log.try_clone().map_err(|e| fail(e, Some(&log_path)))?;
         let mut cmd = tokio::process::Command::new(&self.worker.program);

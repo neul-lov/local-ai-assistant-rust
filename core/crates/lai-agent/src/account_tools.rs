@@ -18,6 +18,7 @@ use lai_application::account_service::{account_resource, AccountService};
 use lai_contracts::base::Timestamp;
 use lai_contracts::components::accounts::{
     AccountRecord, CalendarEvent, MailMessage, MailMessageSummary, NewCalendarEvent, OutgoingMail,
+    SCOPE_CALENDAR_WRITE, SCOPE_GMAIL_SEND,
 };
 use lai_contracts::components::agent_core::ToolErrorCode;
 use lai_contracts::components::permissions::Capability;
@@ -26,6 +27,12 @@ use lai_contracts::errors::{ErrorCode, LaiError, LaiResult};
 use crate::args::ArgsModel;
 use crate::tools::{ApprovalNeed, ToolContext, ToolError, ToolFailure, ToolRegistry, ToolSpec};
 use crate::util::truncate_chars;
+
+/// Room for every schema-allowed mail (10 recipients + subject + 20,000-character body) or
+/// calendar event (title + times + location + 4,000-character description) plus its header, so a
+/// confirmed write shows the user the exact text that will be sent. Anything longer is cut with
+/// an explicit note saying how much was left out.
+pub const CONFIRM_PREVIEW_MAX_CHARS: usize = crate::tools::MAX_PREVIEW_CHARS;
 
 pub const GMAIL_SEARCH_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"account": {"default": null, "anyOf": [{"maxLength": 320, "type": "string"}, {"type": "null"}], "title": "Account"}, "query": {"maxLength": 500, "minLength": 1, "title": "Query", "type": "string"}, "limit": {"default": 10, "maximum": 20, "minimum": 1, "title": "Limit", "type": "integer"}}, "required": ["query"], "title": "GmailSearchArgs", "type": "object"}"##;
 pub const GMAIL_READ_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"account": {"default": null, "anyOf": [{"maxLength": 320, "type": "string"}, {"type": "null"}], "title": "Account"}, "message_id": {"maxLength": 128, "minLength": 1, "pattern": "^[A-Za-z0-9_-]+$", "title": "Message Id", "type": "string"}}, "required": ["message_id"], "title": "GmailReadArgs", "type": "object"}"##;
@@ -169,16 +176,38 @@ fn check_recipients(to: &[String]) -> Result<(), ToolError> {
     Ok(())
 }
 
+/// Cut `text` to `max` characters, keeping the head and appending an explicit marker with how
+/// many characters were left out (never a silent cut).
+fn bounded_preview(text: &str, max: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max {
+        return text.to_string();
+    }
+    let mut keep = max;
+    loop {
+        let omitted = chars.len() - keep;
+        let marker = format!("\n… [{omitted} more characters omitted]");
+        let total = keep + marker.chars().count();
+        if total <= max {
+            let mut out: String = chars[..keep].iter().collect();
+            out.push_str(&marker);
+            return out;
+        }
+        if keep == 0 {
+            return chars[..max].iter().collect();
+        }
+        keep = keep.saturating_sub(total - max);
+    }
+}
+
 fn mail_preview(from: &str, args: &GmailSendArgs) -> String {
-    truncate_chars(
-        &format!(
-            "Send mail (cannot be undone)\nFrom: {from}\nTo: {}\nSubject: {}\n\n{}",
-            args.to.join(", "),
-            args.subject,
-            args.body
-        ),
-        2000,
-    )
+    let text = format!(
+        "Send mail (cannot be undone)\nFrom: {from}\nTo: {}\nSubject: {}\n\n{}",
+        args.to.join(", "),
+        args.subject,
+        args.body
+    );
+    bounded_preview(&text, CONFIRM_PREVIEW_MAX_CHARS)
 }
 
 fn event_preview(from: &str, args: &CalendarCreateArgs) -> String {
@@ -192,7 +221,7 @@ fn event_preview(from: &str, args: &CalendarCreateArgs) -> String {
     if let Some(description) = &args.description {
         text.push_str(&format!("\n\n{description}"));
     }
-    truncate_chars(&text, 2000)
+    bounded_preview(&text, CONFIRM_PREVIEW_MAX_CHARS)
 }
 
 /// The confirmed approval must have been for this account.
@@ -369,7 +398,8 @@ pub fn build_account_tools(registry: &ToolRegistry, accounts: AccountService) ->
         async move {
             check_recipients(&args.to)?;
             let record = resolve(&s, &args.account).await?;
-            s.ensure_writable(&record).map_err(failure)?;
+            s.ensure_writable_for(&record, SCOPE_GMAIL_SEND)
+                .map_err(failure)?;
             let resource = account_resource(&record.email);
             Ok(Some(ApprovalNeed {
                 capability: Capability::MailSend,
@@ -432,7 +462,8 @@ pub fn build_account_tools(registry: &ToolRegistry, accounts: AccountService) ->
                 return Err(invalid("end must be after start"));
             }
             let record = resolve(&s, &args.account).await?;
-            s.ensure_writable(&record).map_err(failure)?;
+            s.ensure_writable_for(&record, SCOPE_CALENDAR_WRITE)
+                .map_err(failure)?;
             let resource = account_resource(&record.email);
             Ok(Some(ApprovalNeed {
                 capability: Capability::CalendarWrite,
@@ -522,5 +553,53 @@ mod tests {
         ] {
             serde_json::from_str::<serde_json::Value>(s).unwrap();
         }
+    }
+
+    #[test]
+    fn confirm_preview_holds_a_whole_schema_allowed_mail_and_event() {
+        // The longest body the schema allows (20,000 characters) is fully shown, not cut at 2000.
+        let body = format!("{}END-OF-BODY", "가".repeat(20_000 - 11));
+        assert_eq!(body.chars().count(), 20_000);
+        let to: Vec<String> = (0..10).map(|i| format!("recipient{i}@example.com")).collect();
+        let mail = GmailSendArgs {
+            account: None,
+            to,
+            subject: "제".repeat(300),
+            body: body.clone(),
+        };
+        let preview = mail_preview("me@example.com", &mail);
+        assert!(preview.contains(&body), "the whole body is in the preview");
+        assert!(preview.contains("END-OF-BODY"));
+        assert!(!preview.contains("omitted"));
+        assert!(preview.chars().count() <= CONFIRM_PREVIEW_MAX_CHARS);
+
+        let event = CalendarCreateArgs {
+            account: None,
+            title: "제".repeat(300),
+            start: "2026-12-21T15:00:00+09:00".into(),
+            end: "2026-12-21T16:00:00+09:00".into(),
+            location: Some("위".repeat(500)),
+            description: Some(format!("{}끝", "가".repeat(3_999))),
+        };
+        let preview = event_preview("me@example.com", &event);
+        assert!(preview.contains("끝") && !preview.contains("omitted"));
+        assert!(preview.chars().count() <= CONFIRM_PREVIEW_MAX_CHARS);
+    }
+
+    #[test]
+    fn an_oversized_preview_states_how_much_was_left_out() {
+        let text = "x".repeat(CONFIRM_PREVIEW_MAX_CHARS + 123);
+        let cut = bounded_preview(&text, CONFIRM_PREVIEW_MAX_CHARS);
+        assert!(cut.chars().count() <= CONFIRM_PREVIEW_MAX_CHARS);
+        let (head, marker) = cut.split_once('\n').unwrap();
+        assert!(marker.starts_with("… [") && marker.ends_with(" more characters omitted]"), "{marker}");
+        let omitted: usize = marker
+            .trim_start_matches("… [")
+            .trim_end_matches(" more characters omitted]")
+            .parse()
+            .unwrap();
+        assert_eq!(head.chars().count() + omitted, text.chars().count());
+        assert!(omitted > 0);
+        assert_eq!(bounded_preview("short", 10), "short");
     }
 }

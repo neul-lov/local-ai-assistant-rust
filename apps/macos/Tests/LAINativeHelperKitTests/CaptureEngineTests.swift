@@ -46,6 +46,34 @@ struct CaptureEngineTests {
         #expect(calls.count("ocr") == 0)
     }
 
+    @Test func switchingToAnotherAppDuringCaptureDiscardsTheFrameAndRetakesIt() async throws {
+        let calls = Calls()
+        // Attempt 1 sees Safari, then Mail after the frame was taken; attempt 2 sees Mail both times.
+        let (engine, frames) = makeEngine(fronts: [app("com.apple.Safari", pid: 77), app("com.apple.Mail", pid: 88),
+                                                 app("com.apple.Mail", pid: 88), app("com.apple.Mail", pid: 88)], calls: calls)
+        let result = try await engine.capture(CaptureRequest(excludedBundleIDs: [], redactSecureFields: true))
+        #expect(result.outcome == .captured)
+        #expect(result.frontmost.bundleID == "com.apple.Mail")
+        #expect(frames.lastExcluded == [])
+        #expect(calls.count("capture") == 2, "the first (unmasked) frame is discarded and taken again")
+        #expect(calls.count("ocr") == 1)
+    }
+
+    @Test func aCaptureThatKeepsChangingAppsIsRefusedInsteadOfLeaking() async throws {
+        let calls = Calls()
+        let safari = app("com.apple.Safari", pid: 77)
+        let mail = app("com.apple.Mail", pid: 88)
+        let (engine, _) = makeEngine(fronts: [safari, mail, safari, mail, safari, mail], calls: calls)
+        do {
+            _ = try await engine.capture(CaptureRequest(excludedBundleIDs: [], redactSecureFields: true))
+            Issue.record("expected capture_unstable")
+        } catch let error as HelperError {
+            #expect(error.code == "capture_unstable")
+        }
+        #expect(calls.count("capture") == CaptureEngine.maxCaptureAttempts)
+        #expect(calls.count("ocr") == 0)
+    }
+
     @Test func missingPermissionsStopBeforeCapturing() async throws {
         let calls = Calls()
         let (noRecording, _) = makeEngine(fronts: [app("com.apple.Safari")],

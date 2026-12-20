@@ -416,54 +416,91 @@ impl ContextManager {
                 }
             }
         }
-        let mut screen_capture = None;
-        let mut screen_block = String::new();
-        if let (Some(source), Some(_)) = (&self.screen, user_text) {
-            if let Some(screen) = source.peek_context().await {
-                let cap = (limit as f64 * SCREEN_CONTEXT_SHARE).floor() as i64;
-                if let Some((block, _)) = self.fit_screen(&screen, cap).await? {
-                    screen_block = block;
-                    screen_capture = Some(screen.capture_id);
-                }
-            }
-        }
         let [instructions, summary_block, handoff_block, memory_block] =
             Self::system_text(summary.as_deref(), handoff.as_deref(), &recalled);
-        let sections = [
-            instructions,
-            summary_block,
-            handoff_block,
-            memory_block,
-            screen_block,
-        ];
-        let system = sections
-            .iter()
-            .filter(|s| !s.is_empty())
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let mut messages = vec![ChatMessage::system(system)];
-        messages.extend(live.iter().map(|i| {
-            if i.role == "user" {
-                ChatMessage::user(i.content.clone())
-            } else {
-                ChatMessage::assistant(i.content.clone())
-            }
-        }));
-        if let Some(text) = user_text {
-            messages.push(ChatMessage::user(text));
-        }
-        let mut texts: Vec<String> = sections.to_vec();
-        texts.push(user_text.unwrap_or("").to_string());
-        let part_counts = self.llm.count_texts(texts).await?;
-        if part_counts.len() != 6 {
-            return Err(LaiError::internal(
-                "the tokenizer returned the wrong number of counts",
-            ));
-        }
-        let prompt = self.llm.count_tokens(messages.clone()).await?;
         let reserve = reserve.unwrap_or_else(|| self.llm.reserve_tokens());
-        let used = prompt + reserve;
+        let screen = if let (Some(source), Some(_)) = (&self.screen, user_text) {
+            source.peek_context().await
+        } else {
+            None
+        };
+        let mut screen_capture = None;
+        let mut screen_block = String::new();
+        if let Some(screen_ctx) = &screen {
+            let cap = (limit as f64 * SCREEN_CONTEXT_SHARE).floor() as i64;
+            if let Some((block, _)) = self.fit_screen(screen_ctx, cap).await? {
+                screen_block = block;
+                screen_capture = Some(screen_ctx.capture_id);
+            }
+        }
+        let (mut messages, mut part_counts, mut prompt) = self
+            .assemble_prompt(
+                &instructions,
+                &summary_block,
+                &handoff_block,
+                &memory_block,
+                &screen_block,
+                user_text,
+                &live,
+            )
+            .await?;
+        let mut used = prompt + reserve;
+        if used > limit && screen_capture.is_some() {
+            // The screen section pushed the prompt over the limit. The screen must never cause a
+            // CONTEXT_OVERFLOW: first shrink it to the space actually left, and if even the note
+            // does not fit there, leave the screen section out of this prompt (P5-M1).
+            let (base_messages, base_counts, base_prompt) = self
+                .assemble_prompt(
+                    &instructions,
+                    &summary_block,
+                    &handoff_block,
+                    &memory_block,
+                    "",
+                    user_text,
+                    &live,
+                )
+                .await?;
+            let base_used = base_prompt + reserve;
+            let mut chosen: Option<(Vec<ChatMessage>, [i64; 6], i64)> = None;
+            if base_used <= limit {
+                if let Some(screen_ctx) = &screen {
+                    // A couple of tokens for the "\n\n" join between sections.
+                    let remaining = (limit - base_used - 2).max(0);
+                    if remaining > 0 {
+                        if let Some((block, _)) = self.fit_screen(screen_ctx, remaining).await? {
+                            let (m, c, p) = self
+                                .assemble_prompt(
+                                    &instructions,
+                                    &summary_block,
+                                    &handoff_block,
+                                    &memory_block,
+                                    &block,
+                                    user_text,
+                                    &live,
+                                )
+                                .await?;
+                            if p + reserve <= limit {
+                                chosen = Some((m, c, p));
+                            }
+                        }
+                    }
+                }
+            }
+            match chosen {
+                Some((m, c, p)) => {
+                    messages = m;
+                    part_counts = c;
+                    prompt = p;
+                }
+                None => {
+                    messages = base_messages;
+                    part_counts = base_counts;
+                    prompt = base_prompt;
+                    screen_capture = None;
+                }
+            }
+            used = prompt + reserve;
+        }
         let (prepare, urgent) = self.thresholds(session_id, limit);
         let open_run = self.store.open_run(session_id).await?;
         let growth = self
@@ -505,6 +542,63 @@ impl ContextManager {
             recalled,
             screen_capture,
         })
+    }
+
+    /// Build the messages and measure the sections; section texts are `[instructions, summary,
+    /// handoff, memories, screen, input]` in that order.
+    #[allow(clippy::too_many_arguments)]
+    async fn assemble_prompt(
+        &self,
+        instructions: &str,
+        summary_block: &str,
+        handoff_block: &str,
+        memory_block: &str,
+        screen_block: &str,
+        user_text: Option<&str>,
+        live: &[LiveItem],
+    ) -> LaiResult<(Vec<ChatMessage>, [i64; 6], i64)> {
+        let sections = [
+            instructions.to_string(),
+            summary_block.to_string(),
+            handoff_block.to_string(),
+            memory_block.to_string(),
+            screen_block.to_string(),
+        ];
+        let system = sections
+            .iter()
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let mut messages = vec![ChatMessage::system(system)];
+        messages.extend(live.iter().map(|i| {
+            if i.role == "user" {
+                ChatMessage::user(i.content.clone())
+            } else {
+                ChatMessage::assistant(i.content.clone())
+            }
+        }));
+        if let Some(text) = user_text {
+            messages.push(ChatMessage::user(text));
+        }
+        let mut texts: Vec<String> = sections.to_vec();
+        texts.push(user_text.unwrap_or("").to_string());
+        let part_counts = self.llm.count_texts(texts).await?;
+        if part_counts.len() != 6 {
+            return Err(LaiError::internal(
+                "the tokenizer returned the wrong number of counts",
+            ));
+        }
+        let prompt = self.llm.count_tokens(messages.clone()).await?;
+        let counts: [i64; 6] = [
+            part_counts[0],
+            part_counts[1],
+            part_counts[2],
+            part_counts[3],
+            part_counts[4],
+            part_counts[5],
+        ];
+        Ok((messages, counts, prompt))
     }
 
     /// Id of the last message to retire: everything but the newest messages that fit in the keep

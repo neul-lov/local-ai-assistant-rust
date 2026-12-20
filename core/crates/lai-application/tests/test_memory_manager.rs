@@ -1509,3 +1509,69 @@ async fn hybrid_retrieval_fuses_vector_and_fts() {
         .values()
         .all(|(blob, dim)| *dim == 256 && blob.len() == 256 * 4));
 }
+
+// --------------------------------------------------------------------------- embedding failures
+
+struct FailingEmbedder;
+
+#[async_trait]
+impl EmbeddingProvider for FailingEmbedder {
+    fn model_name(&self) -> String {
+        "failing-256".into()
+    }
+    fn dimensions(&self) -> usize {
+        256
+    }
+    async fn embed(&self, _texts: Vec<String>) -> LaiResult<Vec<Vec<f64>>> {
+        Err(LaiError::internal("the embedding model is unavailable"))
+    }
+}
+
+#[tokio::test]
+async fn an_edit_that_committed_is_not_reported_as_failed_when_embedding_fails() {
+    let store = Arc::new(MemStore::default());
+    let manager = MemoryManager::new(store.clone(), Arc::new(MemAudit::default()))
+        .with_embedder(Arc::new(FailingEmbedder));
+    let user = Principal {
+        kind: PrincipalKind::User,
+        name: "ui".into(),
+        session_id: None,
+        task_id: None,
+    };
+    let memory = manager
+        .remember(
+            fact("사용자는 사과를 좋아한다"),
+            user.clone(),
+            "remember",
+        )
+        .await
+        .unwrap()
+        .memory
+        .unwrap();
+    // The correction itself (DB + audit) is committed; the failed embedding is only logged.
+    let out = manager
+        .correct(
+            memory.uid,
+            &user,
+            Some("사용자는 배를 좋아한다"),
+            None,
+            None,
+            None,
+            "fix",
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.outcome, WriteOutcome::Updated);
+    assert_eq!(out.memory.unwrap().content, "사용자는 배를 좋아한다");
+    let stored = manager
+        .search(
+            MemoryQuery {
+                limit: 5,
+                ..query("배를 좋아한다")
+            },
+            &user,
+        )
+        .await
+        .unwrap();
+    assert!(stored.iter().any(|h| h.memory.uid == memory.uid));
+}

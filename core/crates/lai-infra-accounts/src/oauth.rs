@@ -103,14 +103,20 @@ impl OAuthClient for GoogleOAuth {
         state: &str,
         redirect_uri: &str,
         scopes: &[String],
-    ) -> String {
-        let mut url = match url::Url::parse(&self.config.google_auth_endpoint) {
-            Ok(url) => url,
-            Err(_) => return String::new(),
-        };
+    ) -> LaiResult<String> {
+        let client_id = self.client_id()?;
+        let mut url = url::Url::parse(&self.config.google_auth_endpoint).map_err(|e| {
+            LaiError::config("accounts.google_auth_endpoint is not a valid URL")
+                .detail("error", e.to_string())
+        })?;
+        if !matches!(url.scheme(), "https" | "http") {
+            return Err(LaiError::config(
+                "accounts.google_auth_endpoint must be an https URL",
+            ));
+        }
         url.query_pairs_mut()
             .append_pair("response_type", "code")
-            .append_pair("client_id", self.client_id().unwrap_or_default())
+            .append_pair("client_id", client_id)
             .append_pair("redirect_uri", redirect_uri)
             .append_pair("scope", &scopes.join(" "))
             .append_pair("code_challenge", code_challenge)
@@ -118,7 +124,13 @@ impl OAuthClient for GoogleOAuth {
             .append_pair("state", state)
             .append_pair("access_type", "offline")
             .append_pair("prompt", "consent");
-        url.to_string()
+        let text = url.to_string();
+        if !text.starts_with("https://") && !text.starts_with("http://127.0.0.1") {
+            return Err(LaiError::config(
+                "accounts.google_auth_endpoint must be an https URL",
+            ));
+        }
+        Ok(text)
     }
 
     async fn exchange_code(

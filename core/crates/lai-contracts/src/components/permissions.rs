@@ -61,7 +61,7 @@ pub struct PermissionRequest {
     #[serde(default)]
     pub goal: Option<String>,
     /// What exactly would happen (e.g. the tool and its validated arguments), neutralized and
-    /// truncated; at most 2000 characters.
+    /// bounded; at most 24,000 characters (a full confirmed mail or calendar event).
     #[serde(default)]
     pub preview: Option<String>,
     /// Irreversible action: never covered by an existing grant, only a one-time approval, and the

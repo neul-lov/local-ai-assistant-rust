@@ -1,12 +1,15 @@
 import Foundation
 
-/// The JSON-lines request loop. Requests are handled one at a time, in order (the core sends one
-/// capture at a time anyway). When stdin closes — the core exited or stopped the helper — the
-/// helper exits, so it never outlives the core.
-public final class HelperServer: Sendable {
+/// The JSON-lines request loop. Each request runs in its own task and replies are written under a
+/// lock, so a slow capture never holds up `permissions`, `request_permission`, `frontmost` or a
+/// Keychain request queued behind it; captures themselves are still serialized by the core.
+/// When stdin closes — the core exited or stopped the helper — the helper exits, so it never
+/// outlives the core.
+public final class HelperServer: @unchecked Sendable {
     public let engine: CaptureEngine
     public let keychain: SecretVault
     public let version: String
+    private let writeLock = NSLock()
 
     public init(engine: CaptureEngine = CaptureEngine(), keychain: SecretVault = SystemKeychain(),
                 version: String = "1.0") {
@@ -27,16 +30,11 @@ public final class HelperServer: Sendable {
     private func readLoop() {
         while let line = readLine(strippingNewline: true) {
             if line.isEmpty { continue }
-            let box = ReplyBox()
-            let done = DispatchSemaphore(value: 0)
             Task.detached { [self] in
-                box.set(await self.respond(to: Data(line.utf8)))
-                done.signal()
+                guard let reply = await self.respond(to: Data(line.utf8)) else { return }
+                self.writeLock.withLock { FileHandle.standardOutput.write(reply.0) }
+                if reply.1 { exit(0) }
             }
-            done.wait()
-            guard let reply = box.get() else { continue }
-            FileHandle.standardOutput.write(reply.0)
-            if reply.1 { exit(0) }
         }
         exit(0)
     }
@@ -131,9 +129,3 @@ private struct OKReply<T: Encodable>: Encodable { let id: UInt64; var ok = true;
 private struct ErrorBody: Encodable { let code: String; let message: String }
 private struct ErrorReply: Encodable { let id: UInt64; var ok = false; let error: ErrorBody }
 
-private final class ReplyBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: (Data, Bool)?
-    func set(_ v: (Data, Bool)?) { lock.withLock { value = v } }
-    func get() -> (Data, Bool)? { lock.withLock { value } }
-}

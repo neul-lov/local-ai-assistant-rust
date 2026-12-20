@@ -193,6 +193,65 @@ fn parse_ipv4(text: &str) -> Option<u32> {
     Some(value)
 }
 
+/// WHATWG URL IPv4 parser: accepts 1 to 4 dot-separated parts in decimal, octal (`0` prefix) or
+/// hex (`0x` prefix), where the last part fills the remaining bytes (e.g. `127.1`, `0x7f.0.0.1`,
+/// `0177.0.0.1`, `2130706433`). Returns the 32-bit address, or `None` when the host is not an
+/// IPv4 literal.
+fn parse_ipv4_whatwg(text: &str) -> Option<u32> {
+    let mut parts: Vec<&str> = text.split('.').collect();
+    if parts.last().is_some_and(|p| p.is_empty()) {
+        parts.pop();
+    }
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    let parse_part = |part: &str| -> Option<u64> {
+        if part.is_empty() {
+            return None;
+        }
+        let (digits, radix) = if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+            (hex, 16)
+        } else if part.len() > 1 && part.starts_with('0') {
+            (&part[1..], 8)
+        } else {
+            (part, 10)
+        };
+        if digits.is_empty() {
+            // "0x" alone means 0 per the URL spec.
+            return Some(0);
+        }
+        let mut value: u64 = 0;
+        for b in digits.bytes() {
+            let d = match b {
+                b'0'..=b'9' => u64::from(b - b'0'),
+                b'a'..=b'f' => u64::from(b - b'a') + 10,
+                b'A'..=b'F' => u64::from(b - b'A') + 10,
+                _ => return None,
+            };
+            if d >= radix {
+                return None;
+            }
+            value = value.checked_mul(radix)?.checked_add(d)?;
+            if value > 0xFFFF_FFFF {
+                return None;
+            }
+        }
+        Some(value)
+    };
+    let numbers: Vec<u64> = parts.iter().map(|p| parse_part(p)).collect::<Option<Vec<_>>>()?;
+    let last = *numbers.last()?;
+    let remaining_bytes = 5 - numbers.len() as u32;
+    let limit = 256_u64.checked_pow(remaining_bytes)?;
+    if numbers[..numbers.len() - 1].iter().any(|n| *n > 255) || last >= limit {
+        return None;
+    }
+    let mut value = last;
+    for (i, n) in numbers[..numbers.len() - 1].iter().enumerate() {
+        value += n << (8 * (3 - i));
+    }
+    u32::try_from(value).ok()
+}
+
 fn parse_hextet(text: &str) -> Option<u128> {
     if text.is_empty() || text.len() > 4 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -463,23 +522,31 @@ fn v6_special(value: u128) -> bool {
 }
 
 pub fn is_private_host(host: &str) -> bool {
-    if host == "localhost"
-        || PRIVATE_SUFFIXES.iter().any(|s| host.ends_with(s))
-        || (!host.contains('.') && !is_ip(host))
-    {
+    if host == "localhost" || PRIVATE_SUFFIXES.iter().any(|s| host.ends_with(s)) {
         return true;
     }
     match parse_ip(host) {
-        None => false,
-        Some(IpAddress::V4(v)) => v4_special(v),
+        Some(IpAddress::V4(v)) => return v4_special(v),
         Some(IpAddress::V6(v, _)) => {
-            if v >> 32 == 0xFFFF {
+            return if v >> 32 == 0xFFFF {
                 v4_special((v & 0xFFFF_FFFF) as u32)
             } else {
                 v6_special(v)
-            }
+            };
         }
+        None => {}
     }
+    if !host.contains('.') {
+        // A single-label name (`router`) is a local host; a single number or 0x-hex number is a
+        // WHATWG IPv4 literal (2130706433 = 127.0.0.1, 0x08080808 = 8.8.8.8) and classified so.
+        return match parse_ipv4_whatwg(host) {
+            Some(v) => v4_special(v),
+            None => true,
+        };
+    }
+    // Non-canonical IPv4 literals (127.1, 0x7f.0.0.1, 0177.0.0.1) are normalized by browsers as
+    // IPv4, so they must be classified here the same way.
+    parse_ipv4_whatwg(host).is_some_and(v4_special)
 }
 
 // --------------------------------------------------------------------------- IDNA (Python `encodings.idna`)
@@ -1120,6 +1187,34 @@ mod tests {
         for (host, expected) in cases {
             assert_eq!(is_private_host(host), expected, "{host}");
         }
+    }
+
+    #[test]
+    fn non_canonical_ipv4_private_hosts_are_classified_as_ipv4() {
+        // WHATWG URL parsing turns these into the loopback/private addresses browsers block.
+        for host in [
+            "127.1",
+            "127.0.1",
+            "2130706433",
+            "0x7f.0.0.1",
+            "0x7f000001",
+            "0177.0.0.1",
+            "0177.1",
+            "127.0.0.1.",
+            "10.1",
+            "0xa9.0xfe.1",
+        ] {
+            assert!(is_private_host(host), "{host}");
+        }
+        for host in ["8.8.8.8", "134744072", "0x08080808", "1.1.1.1", "010.010.010.010"] {
+            assert!(!is_private_host(host), "{host}");
+        }
+        assert_eq!(parse_ipv4_whatwg("127.1"), Some(0x7f00_0001));
+        assert_eq!(parse_ipv4_whatwg("0x7f.0.0.1"), Some(0x7f00_0001));
+        assert_eq!(parse_ipv4_whatwg("0177.0.0.1"), Some(0x7f00_0001));
+        assert_eq!(parse_ipv4_whatwg("example.com"), None);
+        assert_eq!(parse_ipv4_whatwg("256.1.1.1"), None);
+        assert_eq!(parse_ipv4_whatwg("1.2.3.4.5"), None);
     }
 
     #[test]

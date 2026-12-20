@@ -6,9 +6,8 @@
 //! stripping where the Python field strips, length / range / pattern / item-count limits, defaults,
 //! nullable fields, nested models (`$ref`) and Pydantic's error wording (`loc: msg`).
 //!
-//! One Python quirk is kept on purpose: an `Enum` class referenced through `$defs` (e.g.
-//! `MemoryKind`) only accepts *instances* in strict mode, which JSON input can never be, so any
-//! value there fails with "Input should be an instance of …".
+//! An `Enum` class referenced through `$defs` (e.g. `MemoryKind` in `memory_search.kinds`) is
+//! validated against its enum choices, the same as an inline enum.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -158,8 +157,14 @@ impl ArgsModel {
         if schema.contains_key("$ref") {
             let def = self.resolve(schema);
             let title = def.get("title").and_then(JsonValue::as_str).unwrap_or("");
-            if def.contains_key("enum") {
-                errors.push(err(loc, &format!("Input should be an instance of {title}")));
+            if let Some(JsonValue::Array(choices)) = def.get("enum") {
+                if choices.contains(value) {
+                    return Some(value.clone());
+                }
+                errors.push(err(
+                    loc,
+                    &format!("Input should be {}", literal_list(choices)),
+                ));
                 return None;
             }
             return match value {
@@ -504,6 +509,26 @@ mod tests {
         assert_eq!(
             check(json!({"kind": "semantic", "subject": "u", "content": "ab", "evidence": [{"event_id": 1, "excerpt": "ab"}], "tags": ["x".repeat(33), 5]})).unwrap_err(),
             "tags.0: String should match pattern '^[\\w\\-가-힣]{1,32}$'; tags.1: Input should be a valid string"
+        );
+    }
+
+    #[test]
+    fn a_ref_to_an_enum_accepts_its_choices() {
+        const SEARCH: &str = r##"{"$defs": {"MemoryKind": {"enum": ["semantic", "episodic", "procedural", "relational", "working"], "title": "MemoryKind", "type": "string"}}, "additionalProperties": false, "properties": {"query": {"maxLength": 500, "minLength": 1, "title": "Query", "type": "string"}, "kinds": {"items": {"$ref": "#/$defs/MemoryKind"}, "maxItems": 5, "title": "Kinds", "type": "array"}, "limit": {"default": 5, "maximum": 10, "minimum": 1, "title": "Limit", "type": "integer"}}, "required": ["query"], "title": "MemorySearchArgs", "type": "object"}"##;
+        let model = ArgsModel::new(SEARCH, &["query"]);
+        let out = model
+            .validate(json!({"query": "q", "kinds": ["working", "episodic"]}).as_object().unwrap())
+            .unwrap();
+        assert_eq!(
+            out.get("kinds"),
+            Some(&json!(["working", "episodic"]))
+        );
+        let err = model
+            .validate(json!({"query": "q", "kinds": ["bogus"]}).as_object().unwrap())
+            .unwrap_err();
+        assert_eq!(
+            summarize(&err),
+            "kinds.0: Input should be 'semantic', 'episodic', 'procedural', 'relational' or 'working'"
         );
     }
 

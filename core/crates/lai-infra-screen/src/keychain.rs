@@ -63,9 +63,13 @@ struct State {
     generation: AtomicU64,
 }
 
+/// Something that finds the helper executable when one is needed (so a helper built after the
+/// core started is still found, P5-L8).
+pub type HelperResolver = Arc<dyn Fn() -> Option<HelperCommand> + Send + Sync>;
+
 /// [`SecretStore`] backed by the macOS Keychain through the helper.
 pub struct NativeKeychain {
-    command: Option<HelperCommand>,
+    resolver: HelperResolver,
     log_path: Option<PathBuf>,
     idle: Duration,
     state: Arc<State>,
@@ -81,8 +85,25 @@ impl NativeKeychain {
         log_path: Option<PathBuf>,
         idle: Duration,
     ) -> Self {
+        Self::with_resolver_and_idle(
+            Arc::new(move || command.clone()),
+            log_path,
+            idle,
+        )
+    }
+
+    /// Look the helper up on every start (`resolver` runs each time the helper must be started).
+    pub fn with_resolver(resolver: HelperResolver, log_path: Option<PathBuf>) -> Self {
+        Self::with_resolver_and_idle(resolver, log_path, KEYCHAIN_IDLE)
+    }
+
+    pub fn with_resolver_and_idle(
+        resolver: HelperResolver,
+        log_path: Option<PathBuf>,
+        idle: Duration,
+    ) -> Self {
         Self {
-            command,
+            resolver,
             log_path,
             idle,
             state: Arc::new(State {
@@ -114,28 +135,31 @@ impl NativeKeychain {
         if let Some(helper) = guard.as_ref().filter(|h| h.is_running()) {
             return Ok(helper.clone());
         }
-        let Some(command) = &self.command else {
+        let Some(command) = (self.resolver)() else {
             return Err(LaiError::not_found(
                 "the Keychain helper (LAINativeHelper) was not found",
             ));
         };
         let helper =
-            Arc::new(SubprocessScreenHelper::start(command, self.log_path.as_deref()).await?);
+            Arc::new(SubprocessScreenHelper::start(&command, self.log_path.as_deref()).await?);
         *guard = Some(helper.clone());
         Ok(helper)
     }
 
-    /// Stop the helper once it has been idle for `self.idle`.
-    fn schedule_idle_stop(&self) {
-        let generation = self.state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    /// Stop the helper once it has been idle for `self.idle`, unless a newer call started.
+    fn schedule_idle_stop(&self, generation: u64) {
         let state = self.state.clone();
         let idle = self.idle;
         tokio::spawn(async move {
             tokio::time::sleep(idle).await;
+            // Hold the helper lock while re-checking: a call that started meanwhile bumped the
+            // generation, and no call can be using the helper between our check and the take.
+            let mut guard = state.helper.lock().await;
             if state.generation.load(Ordering::SeqCst) != generation {
                 return;
             }
-            let helper = state.helper.lock().await.take();
+            let helper = guard.take();
+            drop(guard);
             if let Some(helper) = helper {
                 helper.stop().await;
             }
@@ -143,9 +167,12 @@ impl NativeKeychain {
     }
 
     async fn call(&self, op: &str, args: Value) -> LaiResult<Value> {
+        // Bump the generation *before* using the helper, so a timer armed by an earlier call
+        // cannot stop the helper while this call is in flight.
+        let generation = self.state.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let helper = self.helper().await?;
         let result = helper.call(op, args, REQUEST_TIMEOUT).await;
-        self.schedule_idle_stop();
+        self.schedule_idle_stop(generation);
         result
     }
 }

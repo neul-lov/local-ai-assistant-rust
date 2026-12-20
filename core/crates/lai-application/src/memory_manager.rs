@@ -822,7 +822,11 @@ impl MemoryManager {
             )
             .await?;
         if let (Some(memory), Some(_)) = (&result.memory, &self.embedder) {
-            self.embed(std::slice::from_ref(memory)).await?;
+            // The change is already committed: an embedding failure is logged and never reported
+            // as a failed edit (same policy as `after_write`, L-4).
+            if let Err(err) = self.embed(std::slice::from_ref(memory)).await {
+                log::error!("memory.embedding_failed: {err}");
+            }
         }
         Ok(result)
     }

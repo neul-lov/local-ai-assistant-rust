@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -163,11 +163,16 @@ fn open_private_append(path: &Path) -> io::Result<File> {
             .mode(0o700)
             .create(parent)?;
     }
-    OpenOptions::new()
+    // `.mode(0o600)` only applies when creating; tighten an existing file as well, and never
+    // follow a symlink (L-3).
+    let file = OpenOptions::new()
         .append(true)
         .create(true)
         .mode(0o600)
-        .open(path)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(file)
 }
 
 /// A pipe whose both ends are close-on-exec, so no other child spawned concurrently inherits them.
@@ -846,13 +851,20 @@ impl EngineHost for SubprocessEngineHost {
 
     async fn generate(&self, request: GenerationRequest) -> LaiResult<ChunkStream> {
         let inner = &self.inner;
-        // An abandoned generation is still being cancelled: wait until the engine is idle.
+        // An abandoned generation is still being cancelled: wait until the engine is idle, but
+        // not forever. If the drain does not finish in time, fail with a retryable error instead
+        // of sending `generate` to an engine that is still busy (M-6).
         let mut drains = inner.drains.subscribe();
-        let _ = tokio::time::timeout(
-            CANCEL_DRAIN_TIMEOUT + Duration::from_secs(1),
-            drains.wait_for(|n| *n == 0),
-        )
-        .await;
+        let drain_wait = CANCEL_DRAIN_TIMEOUT + Duration::from_secs(1);
+        if tokio::time::timeout(drain_wait, drains.wait_for(|n| *n == 0))
+            .await
+            .is_err()
+        {
+            return Err(LaiError::resource_exhausted(
+                "the engine is still cancelling the previous generation; try again",
+            )
+            .detail("timeout_s", drain_wait.as_secs_f64()));
+        }
 
         let gen_id = request.id.to_string();
         let (tx, rx) = mpsc::unbounded_channel();

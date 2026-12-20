@@ -43,6 +43,11 @@ public enum KeychainNames {
 /// The macOS Keychain (Security framework). Uses the data protection keychain when the helper is
 /// signed with a keychain access group; otherwise the login keychain, where the item's access
 /// list trusts only this helper executable (other apps must ask the user).
+///
+/// Because the helper's signing/entitlement state may change between builds, `get` and `delete`
+/// look in **both** keychains (an item written before the entitlement existed lives in the login
+/// keychain and would otherwise read as "no item"); `set` keeps using the data protection keychain
+/// when entitled and the login keychain otherwise.
 public final class SystemKeychain: SecretVault {
     public init() {}
 
@@ -92,18 +97,20 @@ public final class SystemKeychain: SecretVault {
     }
 
     public func get(service: String, account: String) throws -> String? {
-        var found: CFTypeRef?
-        let status = withKeychain { extra in
+        // Both keychains are searched: first the data protection keychain, then the login keychain.
+        for extra in [[kSecUseDataProtectionKeychain as String: true], [:]] as [[String: Any]] {
+            var found: CFTypeRef?
             var query = base(service).merging(extra) { a, _ in a }
             query[kSecAttrAccount as String] = account
             query[kSecReturnData as String] = true
             query[kSecMatchLimit as String] = kSecMatchLimitOne
-            return SecItemCopyMatching(query as CFDictionary, &found)
+            let status = SecItemCopyMatching(query as CFDictionary, &found)
+            if status == errSecItemNotFound || status == errSecMissingEntitlement { continue }
+            try check(status, "read")
+            guard let data = found as? Data else { return nil }
+            return String(data: data, encoding: .utf8)
         }
-        if status == errSecItemNotFound { return nil }
-        try check(status, "read")
-        guard let data = found as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        return nil
     }
 
     public func deleteService(_ service: String) throws -> Int {

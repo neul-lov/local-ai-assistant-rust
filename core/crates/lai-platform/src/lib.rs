@@ -16,8 +16,7 @@ pub mod process_memory;
 pub use darwin::{is_darwin, require_darwin};
 pub use instance_lock::InstanceLock;
 pub use paths::{
-    current_egid, current_euid, default_base_dir, ensure_private_dir, home_dir, with_umask,
-    PRIVATE_DIR_MODE,
+    current_egid, current_euid, default_base_dir, ensure_private_dir, home_dir, PRIVATE_DIR_MODE,
 };
 pub use peercred::{DarwinPeerVerifier, KernelPeerVerifier};
 pub use process_memory::{

@@ -21,19 +21,6 @@ pub fn current_egid() -> u32 {
     unsafe { libc::getegid() }
 }
 
-/// Run `f` with the process umask set to `mask`, restoring the previous umask afterwards.
-///
-/// The umask is process-wide: files created concurrently by other threads get it too. Used to
-/// bind the IPC socket so it is never briefly wider than 0600 (as the Python core does).
-pub fn with_umask<R>(mask: u32, f: impl FnOnce() -> R) -> R {
-    // SAFETY: umask has no preconditions and cannot fail.
-    let old = unsafe { libc::umask(mask as libc::mode_t) };
-    let result = f();
-    // SAFETY: as above.
-    unsafe { libc::umask(old) };
-    result
-}
-
 /// The user's home directory (`$HOME`, like Python's `Path.home()`).
 pub fn home_dir() -> PathBuf {
     #[allow(deprecated)]
@@ -131,16 +118,6 @@ mod tests {
         let file = tmp.path().join("file");
         fs::write(&file, b"x").unwrap();
         assert!(ensure_private_dir(&file).is_err());
-    }
-
-    #[test]
-    fn umask_is_applied_and_restored() {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("f");
-        with_umask(0o177, || fs::write(&file, b"x")).unwrap();
-        assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
-        let before = with_umask(0o022, || with_umask(0o077, || 0));
-        assert_eq!(before, 0);
     }
 
     #[test]
