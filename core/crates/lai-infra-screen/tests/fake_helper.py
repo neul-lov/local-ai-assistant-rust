@@ -8,7 +8,9 @@ Environment:
                           "crash_on": null}
                           frontmost / frames are used in order; the last one repeats.
   LAI_FAKE_HELPER_LOG     every request's op is appended here (one line each), plus "pid <pid>"
-                          and "child <pid>" lines.
+                          and "child <pid>" lines. Arguments (secrets) are never logged.
+  LAI_FAKE_HELPER_KEYCHAIN  JSON file standing in for the Keychain:
+                          {"<service>": {"<account>": "<secret>"}}. Shared across restarts.
 """
 import json
 import os
@@ -21,6 +23,21 @@ if path:
     with open(path) as f:
         script = json.load(f)
 log_path = os.environ.get("LAI_FAKE_HELPER_LOG")
+keychain_path = os.environ.get("LAI_FAKE_HELPER_KEYCHAIN")
+KEYCHAIN_PREFIX = "com.localaiassistant.accounts."
+
+
+def keychain_load():
+    if keychain_path and os.path.exists(keychain_path):
+        with open(keychain_path) as f:
+            return json.load(f)
+    return {}
+
+
+def keychain_save(items):
+    if keychain_path:
+        with open(keychain_path, "w") as f:
+            json.dump(items, f)
 
 
 def log(line):
@@ -97,6 +114,23 @@ for line in sys.stdin:
             "text": frame.get("text", "")[: args.get("max_text_chars", 20000)],
             "redacted_fields": frame.get("redacted_fields", 0),
         })
+    elif op in ("keychain_set", "keychain_get", "keychain_delete"):
+        service = args.get("service", "")
+        if not service.startswith(KEYCHAIN_PREFIX) or len(service) == len(KEYCHAIN_PREFIX):
+            reply(rid, error={"code": "permission_denied", "message": "not an assistant Keychain item"})
+            continue
+        items = keychain_load()
+        if op == "keychain_set":
+            items.setdefault(service, {})[args["account"]] = args["secret"]
+            keychain_save(items)
+            reply(rid, {})
+        elif op == "keychain_get":
+            secret = items.get(service, {}).get(args["account"])
+            reply(rid, {"secret": secret} if secret is not None else {})
+        else:
+            deleted = len(items.pop(service, {}))
+            keychain_save(items)
+            reply(rid, {"deleted": deleted})
     elif op == "shutdown":
         if script.get("ignore_shutdown"):
             reply(rid, {})

@@ -11,6 +11,7 @@
 //! The schema and its migrations are byte-identical to the Python core's, and every timestamp and
 //! JSON column is written in the Python core's format, so either core opens the other's database.
 
+pub mod account_store;
 pub mod agent_store;
 pub mod connection;
 pub mod context_store;
@@ -26,6 +27,7 @@ pub mod repositories;
 pub mod sql;
 pub mod stores;
 
+pub use account_store::SqliteAccountStore;
 pub use agent_store::SqliteAgentStore;
 pub use connection::{detect_capabilities, open_connection, read_pragmas, SqliteCapabilities};
 pub use context_store::SqliteContextStore;

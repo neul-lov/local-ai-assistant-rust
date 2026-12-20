@@ -475,7 +475,7 @@ fn registry() -> Vec<RegisteredSetting> {
         "accounts.require_send_approval",
         T::Bool,
         json!(true),
-        "Ask before sending mail or invites.",
+        "Ask before sending mail or changing calendars (always on: every send or change asks).",
     );
     register(
         "accounts.read_only",

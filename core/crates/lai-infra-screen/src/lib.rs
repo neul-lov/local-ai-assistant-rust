@@ -9,11 +9,16 @@
 //! <- {"id": 2, "ok": false, "error": {"code": "permission_denied", "message": "..."}}
 //! ```
 //!
-//! Operations: `hello`, `permissions`, `request_permission`, `frontmost`, `capture`, `shutdown`.
+//! Operations: `hello`, `permissions`, `request_permission`, `frontmost`, `capture`, `shutdown`,
+//! and (Phase 6, see [`keychain`]) `keychain_set`, `keychain_get`, `keychain_delete`.
 //! Images never cross this pipe: only text, hashes and sizes do.
 //!
 //! Stopping: `shutdown`, then close stdin, then `killpg(SIGKILL)` after a grace period. Dropping
 //! the last handle kills the group too, so a helper never outlives its host.
+
+pub mod keychain;
+
+pub use keychain::NativeKeychain;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -380,6 +385,12 @@ impl SubprocessScreenHelper {
                 Err(LaiError::timeout("the screen helper did not answer in time").detail("op", op))
             }
         }
+    }
+
+    /// Send one raw operation (tests check the helper's own refusals with it).
+    #[doc(hidden)]
+    pub async fn raw_request(&self, op: &str, args: Value) -> LaiResult<Value> {
+        self.call(op, args, REQUEST_TIMEOUT).await
     }
 
     async fn call_as<T: DeserializeOwned>(

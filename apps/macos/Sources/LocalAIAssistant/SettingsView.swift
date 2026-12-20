@@ -398,17 +398,95 @@ struct PermissionRow: View {
 struct AccountsTab: View {
     @Bindable var state: AppState
 
+    private var readOnly: Bool { state.setting("accounts.read_only")?.boolValue ?? true }
+
     var body: some View {
         Form {
             Section {
-                SettingToggle(state: state, key: "accounts.read_only", title: "Read-only access to linked accounts")
-                SettingToggle(state: state, key: "accounts.require_send_approval", title: "Ask before sending mail or invites")
-            } footer: {
-                Text("No accounts are linked yet: account connectors come in a later phase. Account secrets are kept in the macOS Keychain, never in the database.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if let list = state.accounts, !list.accounts.isEmpty {
+                    ForEach(list.accounts) { account in
+                        AccountRow(state: state, account: account, readOnly: readOnly)
+                    }
+                } else {
+                    Text("No account linked.").foregroundStyle(.secondary)
+                }
+                HStack {
+                    if let pending = state.pendingLink {
+                        ProgressView().controlSize(.small)
+                        Text("Waiting for Google in your browser (until \(pending.expiresAt.formatted(date: .omitted, time: .shortened)))")
+                            .font(.caption)
+                        Spacer()
+                        Button("Cancel") { state.cancelLink() }
+                    } else {
+                        Button("Link Google account") { state.linkGoogleAccount() }
+                            .disabled(state.accounts?.configured != true || state.linking)
+                        Spacer()
+                        Button("Refresh list") { Task { await state.refreshAccounts() } }
+                    }
+                }
+            } header: { Text("Linked accounts") } footer: {
+                if state.accounts?.configured == false {
+                    Text("Linking needs a Google OAuth client (desktop app type). Put its id in the core's config.toml under [accounts] google_client_id, then restart the core.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Sign-in happens in your browser (Google's page, PKCE). The refresh token is stored only in the macOS Keychain; the access token only in the core's memory. Neither is written to the database, logs or messages.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
+            Section {
+                Toggle("Read-only access to linked accounts", isOn: Binding(
+                    get: { readOnly },
+                    set: { value in Task { await state.setAccountsReadOnly(value) } }
+                ))
+                Text(readOnly
+                     ? "Agent tasks may search and read mail and list events (after you allow it for that account). Sending and adding events is refused. New links ask Google for read scopes only."
+                     : "Agent tasks may also send mail and add events, each one only after you confirm that exact mail or event. Accounts linked while read-only must be linked again to get the send scopes.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("Ask before sending mail or changing calendars", isOn: .constant(true))
+                    .disabled(true)
+                Text("Always on: every send or new event needs your confirmation for that one action. An earlier approval never covers the next one.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } header: { Text("What agent tasks may do") }
         }
         .formStyle(.grouped)
+        .task { await state.refreshAccounts() }
+    }
+}
+
+struct AccountRow: View {
+    let state: AppState
+    let account: AccountInfo
+    let readOnly: Bool
+    @State private var confirmUnlink = false
+
+    var body: some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(account.email)
+                if let name = account.displayName { Text(name).font(.caption).foregroundStyle(.secondary) }
+                Text(access).font(.caption).foregroundStyle(.secondary)
+                if account.status == .needsRelink {
+                    Label("Google no longer accepts this link. Link it again.", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.orange)
+                } else if let error = account.lastError {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                }
+            }
+            Spacer()
+            Button("Refresh") { Task { await state.refreshAccountToken(account.id) } }
+                .disabled(account.status == .needsRelink)
+            Button("Unlink", role: .destructive) { confirmUnlink = true }
+        }
+        .confirmationDialog("Unlink \(account.email)?", isPresented: $confirmUnlink) {
+            Button("Unlink", role: .destructive) { Task { await state.unlinkAccount(account.id) } }
+        } message: {
+            Text("The token is revoked at Google, removed from the Keychain, and every permission you gave for this account is removed.")
+        }
+    }
+
+    private var access: String {
+        if !account.canWrite { return "Read access (mail, calendar)" }
+        return readOnly ? "Send access granted, but read-only is on" : "Read and send access"
     }
 }
 

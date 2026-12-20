@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use crate::sql::{now_iso, parse_ts, SqlResultExt};
 
-/// The embedded migration files (name, text), as shipped by the Python core.
+/// The embedded migration files (name, text): 0001-0005 as shipped by the Python core, 0006 Rust only.
 pub const MIGRATION_FILES: &[(&str, &str)] = &[
     (
         "0001_foundation.sql",
@@ -37,6 +37,11 @@ pub const MIGRATION_FILES: &[(&str, &str)] = &[
     (
         "0005_ui_notifications.sql",
         include_str!("../migrations/0005_ui_notifications.sql"),
+    ),
+    // Rust core only (Phase 6).
+    (
+        "0006_accounts.sql",
+        include_str!("../migrations/0006_accounts.sql"),
     ),
 ];
 

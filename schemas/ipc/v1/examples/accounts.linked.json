@@ -1,0 +1,26 @@
+{
+  "payload": {
+    "account": {
+      "access_expires_at": "2026-12-18T10:30:14Z",
+      "can_write": false,
+      "display_name": "Neul",
+      "email": "neul@example.com",
+      "id": "0b5e6c1d-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "last_error": null,
+      "last_refreshed_at": "2026-12-18T09:30:14Z",
+      "linked_at": "2026-12-18T09:30:14Z",
+      "provider": "google",
+      "scopes": [
+        "openid",
+        "email",
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/calendar.events.readonly"
+      ],
+      "status": "linked"
+    }
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "accounts.linked"
+}

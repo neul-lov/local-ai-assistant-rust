@@ -156,6 +156,21 @@ All writes: MemoryManager (the only API) ─▶ SqliteMemoryStore (SQLite = sing
 * **IPC**: `screen.status`, `screen.capture_now`, `screen.clear_history`, `screen.request_permission`.
   See [PHASE5_REPORT.md](PHASE5_REPORT.md).
 
+## Account Hub (Phase 6, Rust only)
+
+* **OAuth** (`lai-infra-accounts`): Google OAuth 2.0 with PKCE (S256) and a `127.0.0.1` loopback redirect.
+* **Tokens**: the refresh token only in the macOS Keychain, written and read by `LAINativeHelper`
+  (`keychain_*` operations, services under `com.localaiassistant.accounts.` only, a separate helper process
+  started on use and stopped when idle); the access token only in the core's memory. The `accounts` table, IPC
+  payloads, logs and audit hold no token.
+* **Service** (`lai-application` `account_service.rs`): link, refresh (before expiry, once after 401,
+  `invalid_grant` → `needs_relink`), unlink (revoke, Keychain, row, cache, grants).
+* **Tools** (`lai-agent` `account_tools.rs`): reads need an approval per account and return untrusted data;
+  `gmail_send` and `calendar_create_event` are confirm-tier (fresh `confirm=true` approval each time) and are
+  refused while `accounts.read_only` is on.
+* **IPC**: `accounts.list`, `accounts.begin_link`, `accounts.complete_link`, `accounts.unlink`, `accounts.refresh`.
+  See [PHASE6_REPORT.md](PHASE6_REPORT.md).
+
 ## Data locations (`<base>` = `LAI_BASE_DIR` or `~/Library/Application Support/LocalAIAssistant`)
 
 | Path | Mode | Content |

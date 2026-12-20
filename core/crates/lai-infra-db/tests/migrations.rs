@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use serde_json::json;
 use uuid::Uuid;
 
-const EXPECTED_TABLES: [&str; 8] = [
+const EXPECTED_TABLES: [&str; 9] = [
     "schema_migrations",
     "settings",
     "audit_log",
@@ -22,6 +22,7 @@ const EXPECTED_TABLES: [&str; 8] = [
     "memory_items_fts",
     "model_registry",
     "permission_grants",
+    "accounts",
 ];
 
 fn conn(dir: &Path) -> Connection {
@@ -61,7 +62,8 @@ fn migration_files_are_contiguous() {
             "memory_fts",
             "models_permissions",
             "agent_long_term_memory",
-            "ui_notifications"
+            "ui_notifications",
+            "accounts"
         ]
     );
     assert!(migrations.iter().all(|m| m.checksum().len() == 64));
@@ -69,13 +71,15 @@ fn migration_files_are_contiguous() {
 
 #[test]
 fn checksums_match_python_core() {
-    // sha256 of the Python core's migrations/*.sql files.
+    // sha256 of the Python core's migrations/*.sql files (0001-0005), then the Rust-only ones.
     let expected = [
         "22e1193154e66a7302535ac377490c64630e494ad1cca34f11ac1f99cae7c3ba",
         "14243243e6ea2fdd3006138842dc56c39f5e31d9ef140f288ca61a3481377468",
         "bf23a74f16a5410dcf658292f363b1f7d8b21b8281c9a3f5a0d1f627f289e64b",
         "b621efa05b6d59caac669283ff23485daeb618a1d3a059b9cca8a7f1fc6a0408",
         "76380f604913e3e4118bbb50d6215ee4fe9b80cc4a2769cb960e57325720abf0",
+        // Rust only (Phase 6 Account Hub): the Python core has no 0006.
+        "4bc021f04fc2c13a719f359a6e5db8a0d18f9956ea526739f0e2c4e4926e32af",
     ];
     let actual: Vec<String> = load_migrations()
         .unwrap()
@@ -90,12 +94,12 @@ fn fresh_database_applies_all() {
     let tmp = tempfile::tempdir().unwrap();
     let conn = conn(tmp.path());
     let runner = runner();
-    assert_eq!(runner.migrate(&conn).unwrap(), vec![1, 2, 3, 4, 5]);
+    assert_eq!(runner.migrate(&conn).unwrap(), vec![1, 2, 3, 4, 5, 6]);
     let tables = names(&conn, "table");
     for t in EXPECTED_TABLES {
         assert!(tables.contains(t), "missing table {t}");
     }
-    assert_eq!(runner.schema_version(&conn).unwrap(), 5);
+    assert_eq!(runner.schema_version(&conn).unwrap(), 6);
     let mut stmt = conn
         .prepare("SELECT version, name, length(checksum) FROM schema_migrations")
         .unwrap();
@@ -112,6 +116,7 @@ fn fresh_database_applies_all() {
             (3, "models_permissions".to_string(), 64),
             (4, "agent_long_term_memory".to_string(), 64),
             (5, "ui_notifications".to_string(), 64),
+            (6, "accounts".to_string(), 64),
         ]
     );
     let indexes = names(&conn, "index");

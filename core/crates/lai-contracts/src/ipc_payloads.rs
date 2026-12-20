@@ -1,5 +1,5 @@
 //! Payloads of the Phase 2+ IPC messages (model runtime, chat, settings, tasks, approvals, power,
-//! agent, long-term memory, context lifecycle, browser, UI push, screen).
+//! agent, long-term memory, context lifecycle, browser, UI push, screen, accounts).
 //!
 //! Kept apart from [`crate::ipc`] so the envelope module stays readable; every payload is a closed
 //! schema. Field constraints are enforced by the JSON Schema the codec validates inbound frames
@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::base::{JsonMap, JsonValue, Timestamp};
 use crate::chat::{ChatRecord, ChatSessionInfo, MemoryStats};
+use crate::components::accounts::{AccountInfo, AccountProvider};
 use crate::components::agent_core::{
     AgentPhase, AgentStepDetail, AgentTaskDetail, AgentTaskRecord, AgentTaskStatus, StepStatus,
     ToolInfo,
@@ -684,4 +685,66 @@ pub struct ScreenPermissionResultPayload {
     pub permission: NativePermission,
     pub granted: bool,
     pub settings_url: String,
+}
+
+// ---------------------------------------------------------------------------- Phase 6: accounts
+
+/// `accounts.list`: linked accounts (never a token).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountsListResultPayload {
+    pub accounts: Vec<AccountInfo>,
+    /// An OAuth client id is configured, so accounts can be linked.
+    pub configured: bool,
+    /// `accounts.read_only`: new links ask for read scopes only, and writes are refused.
+    pub read_only: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountsBeginLinkPayload {
+    pub provider: AccountProvider,
+}
+
+/// Open `authorization_url` in the browser; Google redirects to `redirect_uri` (127.0.0.1), then
+/// call `accounts.complete_link`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountsLinkStartedPayload {
+    pub link_id: Uuid,
+    pub provider: AccountProvider,
+    pub authorization_url: String,
+    pub redirect_uri: String,
+    pub scopes: Vec<String>,
+    pub expires_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountsCompleteLinkPayload {
+    pub link_id: Uuid,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountInfoPayload {
+    pub account: AccountInfo,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountRefPayload {
+    pub account_id: Uuid,
+}
+
+/// `accounts.unlink`: the row, the Keychain items, the in-memory token and the account's
+/// permission grants are removed; the token is revoked at Google when possible.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountsUnlinkedPayload {
+    pub account_id: Uuid,
+    pub removed: bool,
+    pub revoked: bool,
+    pub keychain_items_deleted: i64,
+    pub grants_revoked: i64,
 }

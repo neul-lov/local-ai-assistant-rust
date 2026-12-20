@@ -167,6 +167,14 @@ impl SettingsService {
                 }
             }
         }
+        // Every send or change in a linked account needs a fresh, confirmed approval (Phase 6):
+        // this switch documents that and cannot be turned off.
+        if validated.get("accounts.require_send_approval") == Some(&JsonValue::Bool(false)) {
+            return Err(LaiError::security_policy(
+                "sending mail and changing calendars always asks first; this cannot be turned off",
+            )
+            .detail("key", "accounts.require_send_approval"));
+        }
         let mut merged = self.values.read().expect("settings lock").clone();
         for (key, value) in &validated {
             merged.insert(key.clone(), value.clone());
@@ -213,7 +221,14 @@ impl Component for SettingsService {
     }
 
     async fn start(&self) -> LaiResult<()> {
-        let all = self.store.all().await?;
+        let mut all = self.store.all().await?;
+        if all.contains_key("accounts.require_send_approval") {
+            // Always on (see `update`), whatever an older version stored.
+            all.insert(
+                "accounts.require_send_approval".into(),
+                JsonValue::Bool(true),
+            );
+        }
         *self.values.write().expect("settings lock") = all;
         Ok(())
     }

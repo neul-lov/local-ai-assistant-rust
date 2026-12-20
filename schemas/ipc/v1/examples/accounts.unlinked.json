@@ -1,0 +1,13 @@
+{
+  "payload": {
+    "account_id": "0b5e6c1d-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+    "grants_revoked": 1,
+    "keychain_items_deleted": 1,
+    "removed": true,
+    "revoked": true
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-18T09:30:15.123456Z",
+  "type": "accounts.unlinked"
+}
