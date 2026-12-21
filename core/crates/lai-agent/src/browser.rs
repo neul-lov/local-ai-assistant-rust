@@ -998,7 +998,8 @@ impl BrowserManager {
             let Some((_, _, oldest)) = oldest else {
                 return sessions.len() as i64;
             };
-            self.close_session_locked(oldest, "session limit", "core").await;
+            self.close_session_locked(oldest, "session limit", "core")
+                .await;
         }
     }
 

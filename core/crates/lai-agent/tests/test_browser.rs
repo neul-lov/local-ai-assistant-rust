@@ -1065,7 +1065,11 @@ async fn concurrent_open_sessions_never_exceed_the_session_cap() {
             }
         }
     }
-    assert_eq!(opened.len(), 2, "two of the four concurrent opens fit the cap");
+    assert_eq!(
+        opened.len(),
+        2,
+        "two of the four concurrent opens fit the cap"
+    );
     assert_eq!(refused, 2);
     assert_eq!(fx.manager.sessions().len(), 2);
     assert_eq!(

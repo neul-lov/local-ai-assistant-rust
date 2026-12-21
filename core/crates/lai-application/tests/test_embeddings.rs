@@ -19,8 +19,8 @@ use lai_application::embedding_reindex::{EmbeddingReindexer, ReindexConfig};
 use lai_application::memory::ModelMemoryGovernor;
 use lai_application::memory_manager::MemoryManager;
 use lai_contracts::components::embeddings::{
-    EmbeddingCoverage, EmbeddingIndexStore, EmbeddingModelInfo, EmbeddingReindexJob,
-    EmbeddingWork, EmbeddingWorkerState, ReindexJobStatus,
+    EmbeddingCoverage, EmbeddingIndexStore, EmbeddingModelInfo, EmbeddingReindexJob, EmbeddingWork,
+    EmbeddingWorkerState, ReindexJobStatus,
 };
 use lai_contracts::base::Timestamp;
 use lai_contracts::components::governor::PressureLevel;
@@ -1094,9 +1094,7 @@ impl EmbeddingIndexStore for SlowJobStore {
         limit: i64,
         force: bool,
     ) -> LaiResult<(Vec<EmbeddingWork>, Option<i64>)> {
-        self.inner
-            .pending(model, dim, after_id, limit, force)
-            .await
+        self.inner.pending(model, dim, after_id, limit, force).await
     }
     async fn put_vector(
         &self,
@@ -1162,7 +1160,11 @@ async fn concurrent_starts_share_one_job_and_never_clobber_the_run_slot() {
         rx.start(false),
     );
     let a = a.unwrap();
-    assert_eq!(b.unwrap().id, a.id, "a concurrent start replaced the running job");
+    assert_eq!(
+        b.unwrap().id,
+        a.id,
+        "a concurrent start replaced the running job"
+    );
     assert_eq!(
         c.unwrap().map(|job| job.id),
         Some(a.id),
@@ -1177,8 +1179,13 @@ async fn concurrent_starts_share_one_job_and_never_clobber_the_run_slot() {
     assert_eq!(fx.coverage().await, (12, 12, 0));
 
     // Only one job was ever created: every persisted save belongs to the job we were handed.
-    let ids: std::collections::HashSet<Uuid> =
-        slow.saved.lock().unwrap().iter().map(|(id, _)| *id).collect();
+    let ids: std::collections::HashSet<Uuid> = slow
+        .saved
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
     assert_eq!(ids, std::collections::HashSet::from([a.id]));
 }
 
@@ -1212,7 +1219,12 @@ async fn concurrent_catch_up_and_start_resume_the_paused_job_once() {
         (job.id, ReindexJobStatus::Completed)
     );
     assert_eq!(fx.coverage().await, (12, 12, 0));
-    let ids: std::collections::HashSet<Uuid> =
-        slow.saved.lock().unwrap().iter().map(|(id, _)| *id).collect();
+    let ids: std::collections::HashSet<Uuid> = slow
+        .saved
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
     assert_eq!(ids, std::collections::HashSet::from([job.id]));
 }
