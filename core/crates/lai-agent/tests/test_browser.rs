@@ -1038,6 +1038,53 @@ async fn sessions_are_isolated_and_limited() {
 }
 
 #[tokio::test]
+async fn concurrent_open_sessions_never_exceed_the_session_cap() {
+    let fx = Fx::new().await;
+    fx.set("browser.max_sessions", json!(2));
+    // The worker takes a moment to open a context: concurrent callers overlap right here.
+    fx.hosts
+        .open_delay_ms
+        .store(30, std::sync::atomic::Ordering::SeqCst);
+    let mut callers = Vec::new();
+    for _ in 0..4 {
+        let manager = fx.manager.clone();
+        callers.push(tokio::spawn(async move {
+            manager
+                .open_session("agent", Some(Uuid::new_v4()), None)
+                .await
+        }));
+    }
+    let mut opened = Vec::new();
+    let mut refused = 0;
+    for caller in callers {
+        match caller.await.unwrap() {
+            Ok(id) => opened.push(id),
+            Err(err) => {
+                assert_eq!(err.kind, ErrorKind::Conflict, "{err}");
+                refused += 1;
+            }
+        }
+    }
+    assert_eq!(opened.len(), 2, "two of the four concurrent opens fit the cap");
+    assert_eq!(refused, 2);
+    assert_eq!(fx.manager.sessions().len(), 2);
+    assert_eq!(
+        fx.hosts.last().open_contexts(),
+        2,
+        "a refused open left a browser context behind"
+    );
+
+    // A refused open leaks no slot: closing one lets one more open.
+    assert!(fx.manager.close_session(opened[0], "test", "pytest").await);
+    fx.manager
+        .open_session("agent", Some(Uuid::new_v4()), None)
+        .await
+        .unwrap();
+    assert_eq!(fx.manager.sessions().len(), 2);
+    assert_eq!(fx.hosts.last().open_contexts(), 2);
+}
+
+#[tokio::test]
 async fn a_dead_worker_is_forgotten_and_restarted_and_stop_leaves_nothing() {
     let fx = Fx::new().await;
     let session_id = fx.manager.open_session("pytest", None, None).await.unwrap();
