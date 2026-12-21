@@ -18,6 +18,8 @@ this repository only, see [docs/PHASE5_REPORT.md](docs/PHASE5_REPORT.md),
 [docs/PHASE8_REPORT.md](docs/PHASE8_REPORT.md) and [docs/PHASE8_5_REPORT.md](docs/PHASE8_5_REPORT.md).
 Phase 9 (integration and production hardening: launch modes, app bundle and DMG, leak and
 recovery audits, `scripts/verify.sh`) is described in [docs/PHASE9_REPORT.md](docs/PHASE9_REPORT.md).
+Later improvements (inference pacing between steps, screen context for agents, browser downloads, GPU
+monitoring, seeds) are in [docs/IMPROVEMENTS_REPORT.md](docs/IMPROVEMENTS_REPORT.md).
 Differences from the Python core are listed in [docs/PORTING.md](docs/PORTING.md).
 
 ## Layout

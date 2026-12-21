@@ -232,6 +232,11 @@ pub struct FakeHost {
     pub ops: Mutex<Vec<String>>,
     /// Failures the next `navigate` calls answer with, in order, before the page loads.
     pub nav_failures: Mutex<std::collections::VecDeque<LaiError>>,
+    /// Every `configure` the manager sent.
+    pub configured: Mutex<Vec<JsonMap>>,
+    /// What `downloads` answers (any session), and the ids `cancel_download` was asked for.
+    pub download_list: Mutex<Vec<JsonMap>>,
+    pub cancelled_downloads: Mutex<Vec<String>>,
     web: Arc<Web>,
     state: Mutex<State>,
 }
@@ -274,6 +279,9 @@ impl FakeHost {
             shutdowns: AtomicUsize::new(0),
             ops: Mutex::new(Vec::new()),
             nav_failures: Mutex::new(std::collections::VecDeque::new()),
+            configured: Mutex::new(Vec::new()),
+            download_list: Mutex::new(Vec::new()),
+            cancelled_downloads: Mutex::new(Vec::new()),
             web,
             state: Mutex::new(State {
                 next_ref: 1,
@@ -755,6 +763,7 @@ impl BrowserWorkerHost for FakeHost {
                 };
                 state.allowed = list("allowed");
                 state.blocked = list("blocked");
+                self.configured.lock().unwrap().push(args.clone());
                 return Ok(JsonMap::new());
             }
             "open" => {
@@ -798,6 +807,31 @@ impl BrowserWorkerHost for FakeHost {
                 Ok(Self::location(state.sessions.get(&key).unwrap()))
             }
             "snapshot" => Ok(Self::snapshot(state.sessions.get(&key).unwrap())),
+            "downloads" => {
+                let enabled = self
+                    .configured
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .is_some_and(|c| c.get("downloads").is_some_and(|d| !d.is_null()));
+                let list: Vec<JsonValue> = self
+                    .download_list
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .cloned()
+                    .map(JsonValue::Object)
+                    .collect();
+                Ok(json_map! {"enabled" => enabled, "downloads" => list})
+            }
+            "cancel_download" => {
+                let id = args.get("download").and_then(|v| v.as_str()).unwrap_or("");
+                self.cancelled_downloads
+                    .lock()
+                    .unwrap()
+                    .push(id.to_string());
+                Ok(json_map! {"state" => "cancelled"})
+            }
             "classify" => Self::classify(
                 state.sessions.get(&key).unwrap(),
                 args.get("action").and_then(|v| v.as_str()).unwrap_or(""),

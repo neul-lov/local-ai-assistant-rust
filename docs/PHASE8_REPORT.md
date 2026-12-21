@@ -159,3 +159,7 @@ Run on macOS (Apple Silicon, on battery during the run):
 * The governor uses its own on-demand `LAINativeHelper` process (like the Keychain and automation
   helpers), so with throttling on there is one more helper process while the core runs. Tests default
   `governor.source = "none"` so earlier helper-count tests are unaffected.
+
+## Later update
+
+See [IMPROVEMENTS_REPORT.md](IMPROVEMENTS_REPORT.md) for the follow-up work on this phase (pacing, agent screen context, downloads, GPU, seed).

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use lai_contracts::components::governor::{PressureSample, PressureSource};
+use lai_contracts::components::governor::{OwnPidsSource, PressureSample, PressureSource};
 use lai_contracts::components::screen::ScreenHelper;
 use lai_contracts::errors::{LaiError, LaiResult};
 use serde_json::json;
@@ -36,6 +36,7 @@ pub struct NativePressure {
     log_path: Option<PathBuf>,
     idle: Duration,
     state: Arc<State>,
+    own_pids: std::sync::RwLock<Option<OwnPidsSource>>,
 }
 
 impl NativePressure {
@@ -57,7 +58,20 @@ impl NativePressure {
                 helper: tokio::sync::Mutex::new(None),
                 generation: AtomicU64::new(0),
             }),
+            own_pids: std::sync::RwLock::new(None),
         }
+    }
+
+    /// The assistant's own processes (this core included), sent so the helper can leave their GPU
+    /// time out of the other apps' share.
+    fn excluded_pids(&self) -> Vec<i64> {
+        let mut pids = vec![i64::from(std::process::id())];
+        if let Some(source) = self.own_pids.read().expect("own pids lock").as_ref() {
+            pids.extend(source());
+        }
+        pids.sort_unstable();
+        pids.dedup();
+        pids
     }
 
     async fn helper(&self) -> LaiResult<Arc<SubprocessScreenHelper>> {
@@ -104,7 +118,11 @@ impl PressureSource for NativePressure {
         let generation = self.state.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let helper = self.helper().await?;
         let result = helper
-            .call("system.pressure", json!({}), REQUEST_TIMEOUT)
+            .call(
+                "system.pressure",
+                json!({"exclude_pids": self.excluded_pids()}),
+                REQUEST_TIMEOUT,
+            )
             .await;
         self.schedule_idle_stop(generation);
         serde_json::from_value(result?).map_err(|e| {
@@ -119,6 +137,10 @@ impl PressureSource for NativePressure {
             .as_ref()
             .filter(|h| h.is_running())
             .and_then(|h| h.pid())
+    }
+
+    fn set_own_pids(&self, source: OwnPidsSource) {
+        *self.own_pids.write().expect("own pids lock") = Some(source);
     }
 
     async fn stop(&self) {

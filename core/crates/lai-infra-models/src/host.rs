@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use lai_contracts::components::governor::MAX_TOKEN_PAUSE_MS;
 use lai_contracts::components::model_runtime::{
     ChatMessage, ChunkStream, EngineExit, EngineHost, EngineHostFactory, EngineInfo,
     EngineLoadSpec, ExitHandler, FinishReason, GenerationChunk, GenerationRequest,
@@ -941,6 +942,7 @@ impl EngineHost for SubprocessEngineHost {
                 "top_k": request.top_k,
                 "max_tokens": request.max_tokens,
                 "json_schema": request.json_schema,
+                "pace_ms": request.pace_ms.clamp(0, MAX_TOKEN_PAUSE_MS),
             }))
             .await;
         if let Err(err) = sent {
@@ -976,6 +978,19 @@ impl EngineHost for SubprocessEngineHost {
             let _ = self
                 .inner
                 .send(json!({"op": "cancel", "id": generation_id.to_string()}))
+                .await;
+        }
+    }
+
+    async fn set_pace(&self, generation_id: Uuid, pace_ms: i64) {
+        if self.inner.alive() {
+            let _ = self
+                .inner
+                .send(json!({
+                    "op": "pace",
+                    "id": generation_id.to_string(),
+                    "pace_ms": pace_ms.clamp(0, MAX_TOKEN_PAUSE_MS),
+                }))
                 .await;
         }
     }

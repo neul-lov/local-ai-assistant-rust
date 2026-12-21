@@ -73,11 +73,13 @@ fn engine_options_from(values: &JsonMap) -> EngineOptions {
             use_mmap: b("inference.llama_cpp.use_mmap", l.use_mmap),
             min_p: f("inference.llama_cpp.min_p", l.min_p),
             repeat_penalty: f("inference.llama_cpp.repeat_penalty", l.repeat_penalty),
+            seed: i("inference.llama_cpp.seed", l.seed),
         },
         mlx: MlxOptions {
             cache_limit_mb: i("inference.mlx.cache_limit_mb", m.cache_limit_mb),
             min_p: f("inference.mlx.min_p", m.min_p),
             repetition_penalty: f("inference.mlx.repetition_penalty", m.repetition_penalty),
+            seed: i("inference.mlx.seed", m.seed),
         },
     }
 }

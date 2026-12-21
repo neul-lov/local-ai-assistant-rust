@@ -107,7 +107,9 @@ public final class HelperServer: @unchecked Sendable {
                 return (try encodeOK(header.id, reply), false)
             // Phase 8: Resource Governor sampling.
             case "system.pressure":
-                return (try encodeOK(header.id, SystemPressure.read()), false)
+                let args = (try? decoder.decode(WithArgs<PressureArgs>.self, from: line))?.args
+                let own = Set((args?.excludePids ?? []).compactMap { Int32(exactly: $0) })
+                return (try encodeOK(header.id, SystemPressure.read(excluding: own)), false)
             case "shutdown":
                 return (try encodeOK(header.id, Empty()), true)
             default:
@@ -142,6 +144,10 @@ private struct PermissionArgs: Decodable { let permission: NativePermission }
 private struct Hello: Encodable { let `protocol`: Int; let pid: Int; let version: String }
 private struct Granted: Encodable { let granted: Bool }
 private struct Empty: Encodable {}
+private struct PressureArgs: Decodable {
+    let excludePids: [Int]?
+    enum CodingKeys: String, CodingKey { case excludePids = "exclude_pids" }
+}
 private struct KeychainSetArgs: Decodable { let service: String; let account: String; let secret: String }
 private struct KeychainItemArgs: Decodable { let service: String; let account: String }
 private struct KeychainServiceArgs: Decodable { let service: String }

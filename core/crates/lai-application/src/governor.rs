@@ -27,9 +27,9 @@ use tokio::task::JoinHandle;
 use lai_contracts::audit::{AuditEvent, AuditOutcome, AuditSink};
 use lai_contracts::base::{JsonValue, Timestamp};
 use lai_contracts::components::governor::{
-    classify, governed_setting, policy_for, GovernorPending, GovernorPolicy, GovernorState,
-    GovernorTransition, Hysteresis, InferencePacing, PressureLevel, PressureSample,
-    PressureSource,
+    classify, governed_setting, other_gpu_utilization, policy_for, GovernorPending,
+    GovernorPolicy, GovernorState, GovernorTransition, Hysteresis, InferencePacing, OwnPidsSource,
+    PressureLevel, PressureSample, PressureSource,
 };
 use lai_contracts::errors::{LaiError, LaiResult};
 use lai_contracts::json_map;
@@ -47,6 +47,8 @@ pub type LevelListener = Arc<dyn Fn(PressureLevel, PressureLevel) + Send + Sync>
 /// `resources.adaptive_throttling`, read on every use.
 pub type EnabledSource = Arc<dyn Fn() -> bool + Send + Sync>;
 pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
+/// Whether the assistant itself is running inference right now (its own GPU use).
+pub type OwnInferenceSource = Arc<dyn Fn() -> bool + Send + Sync>;
 
 struct Core {
     hysteresis: Hysteresis,
@@ -73,6 +75,7 @@ struct Inner {
     audit: Option<Arc<dyn AuditSink>>,
     core: Mutex<Core>,
     listeners: Mutex<Vec<LevelListener>>,
+    own_inference: Mutex<Option<OwnInferenceSource>>,
     wake: Notify,
     loop_task: Mutex<Option<JoinHandle<()>>>,
 }
@@ -124,6 +127,7 @@ impl SystemGovernor {
                     enabled: on,
                 }),
                 listeners: Mutex::new(Vec::new()),
+                own_inference: Mutex::new(None),
                 wake: Notify::new(),
                 loop_task: Mutex::new(None),
             }),
@@ -176,6 +180,27 @@ impl SystemGovernor {
         InferencePacing::of(self.policy())
     }
 
+    /// GPU: tell the governor when the assistant's own inference runs (so the device's GPU total
+    /// is not mistaken for other apps' use) and which processes are its own (left out of the
+    /// helper's per-process GPU accounting).
+    pub fn set_own_activity(&self, inference: OwnInferenceSource, pids: OwnPidsSource) {
+        *self.inner.own_inference.lock().expect("own inference lock") = Some(inference);
+        if let Some(source) = &self.inner.source {
+            source.set_own_pids(pids);
+        }
+    }
+
+    fn own_inference_active(&self) -> bool {
+        let source = self
+            .inner
+            .own_inference
+            .lock()
+            .expect("own inference lock")
+            .clone();
+        // Unknown counts as active: a device total is then never taken for other apps' use.
+        source.is_none_or(|active| active())
+    }
+
     pub fn add_listener(&self, listener: LevelListener) {
         self.inner
             .listeners
@@ -220,7 +245,10 @@ impl SystemGovernor {
 
     /// Count one sample (what the loop does with each reading). Returns the transition it
     /// completed, if any; listeners have been told by then.
-    pub async fn observe(&self, sample: PressureSample) -> Option<GovernorTransition> {
+    pub async fn observe(&self, mut sample: PressureSample) -> Option<GovernorTransition> {
+        // The GPU signal is other apps' use: measured by the helper, or the device total read
+        // while the assistant ran no inference itself; otherwise there is none (never a guess).
+        sample.gpu_other_utilization = other_gpu_utilization(&sample, self.own_inference_active());
         let transition = {
             let now = (self.inner.clock)();
             let mut core = self.core();

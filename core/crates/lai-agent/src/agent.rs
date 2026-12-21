@@ -194,6 +194,24 @@ fn canonical(tool: Option<&str>, arguments: &JsonValue) -> String {
     format!("{}:{}", tool.unwrap_or("None"), py_dumps(arguments, true))
 }
 
+/// What is stored for a memory-only result: its `text` replaced by a note with its length.
+pub fn memory_only_record(outcome: &ToolOutcome) -> ToolOutcome {
+    let mut stored = outcome.clone();
+    if let JsonValue::Object(result) = &mut stored.result {
+        if let Some(text) = result.shift_remove("text") {
+            let chars = text.as_str().map_or(0, |t| t.chars().count());
+            result.insert(
+                "text".into(),
+                JsonValue::from(format!(
+                    "[not stored: {chars} characters were shown in memory only; read again if needed]"
+                )),
+            );
+        }
+        result.insert("stored".into(), JsonValue::Bool(false));
+    }
+    stored
+}
+
 fn observation(event_id: Option<i64>, outcome: &ToolOutcome) -> String {
     let mut body = JsonMap::new();
     body.insert("ok".into(), outcome.ok.into());
@@ -1218,7 +1236,13 @@ impl Inner {
             self.tools.call(&tool, &arguments, &mut run.ctx).await?
         };
         *run.calls.entry(key).or_insert(0) += 1;
-        let outcome_json = to_json(&outcome);
+        // A memory-only result (screen text) is shown to the model below but stored as a
+        // placeholder: the archive and the steps never hold it, and a resumed task reads again.
+        let outcome_json = if outcome.ok && self.tools.memory_only(&tool) {
+            to_json(&memory_only_record(&outcome))
+        } else {
+            to_json(&outcome)
+        };
         let mut content = JsonMap::new();
         content.insert("tool".into(), tool.clone().into());
         content.insert("arguments".into(), arguments.clone());

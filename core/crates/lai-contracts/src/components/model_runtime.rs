@@ -186,6 +186,12 @@ fn d_penalty() -> f64 {
 fn d_mlx_cache_limit_mb() -> i64 {
     512
 }
+fn d_seed() -> i64 {
+    -1
+}
+
+/// Largest sampling seed (both engines take a 32-bit seed).
+pub const MAX_SEED: i64 = 2_147_483_647;
 
 /// llama.cpp options (`inference.llama_cpp.*`), applied when a GGUF model is loaded.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -211,6 +217,10 @@ pub struct LlamaCppOptions {
     /// Repetition penalty (1.0 = off).
     #[serde(default = "d_penalty")]
     pub repeat_penalty: f64,
+    /// Sampling seed: each reply starts from it, so the same prompt and settings give the same
+    /// reply. -1 = a new random seed every time.
+    #[serde(default = "d_seed")]
+    pub seed: i64,
 }
 
 impl Default for LlamaCppOptions {
@@ -223,6 +233,7 @@ impl Default for LlamaCppOptions {
             use_mmap: true,
             min_p: 0.0,
             repeat_penalty: d_penalty(),
+            seed: d_seed(),
         }
     }
 }
@@ -240,6 +251,9 @@ pub struct MlxOptions {
     /// Repetition penalty (1.0 = off).
     #[serde(default = "d_penalty")]
     pub repetition_penalty: f64,
+    /// Sampling seed (as for llama.cpp; -1 = random).
+    #[serde(default = "d_seed")]
+    pub seed: i64,
 }
 
 impl Default for MlxOptions {
@@ -248,6 +262,7 @@ impl Default for MlxOptions {
             cache_limit_mb: d_mlx_cache_limit_mb(),
             min_p: 0.0,
             repetition_penalty: d_penalty(),
+            seed: d_seed(),
         }
     }
 }
@@ -274,7 +289,9 @@ impl EngineOptions {
             && (1.0..=2.0).contains(&l.repeat_penalty)
             && (0..=8192).contains(&m.cache_limit_mb)
             && (0.0..=1.0).contains(&m.min_p)
-            && (1.0..=2.0).contains(&m.repetition_penalty);
+            && (1.0..=2.0).contains(&m.repetition_penalty)
+            && (-1..=MAX_SEED).contains(&l.seed)
+            && (-1..=MAX_SEED).contains(&m.seed);
         if ok {
             Ok(())
         } else {
@@ -409,6 +426,11 @@ pub struct GenerationRequest {
     /// caller must validate the text (`EngineInfo.constrains_json` says which applies).
     #[serde(default)]
     pub json_schema: Option<String>,
+    /// Pause between generation steps (ms, 0 = none; the Resource Governor's pacing). The engine
+    /// is suspended during the pause and keeps its KV cache; [`EngineHost::set_pace`] changes it
+    /// while the generation runs.
+    #[serde(default)]
+    pub pace_ms: i64,
 }
 
 /// A streamed piece of text, or (`finished`) the final accounting for a generation.
@@ -485,6 +507,11 @@ pub trait EngineHost: Send + Sync {
     /// Stream chunks; the last one has `finished = true`. Dropping the stream cancels generation.
     async fn generate(&self, request: GenerationRequest) -> LaiResult<ChunkStream>;
     async fn cancel(&self, generation_id: Uuid);
+    /// Change the pause between generation steps of a running generation (ms). Engines without
+    /// pacing ignore it; an unknown or finished generation is ignored.
+    async fn set_pace(&self, generation_id: Uuid, pace_ms: i64) {
+        let _ = (generation_id, pace_ms);
+    }
     /// Exact prompt tokens of `messages` with the model's own tokenizer and chat template.
     async fn count_tokens(&self, messages: Vec<ChatMessage>) -> LaiResult<i64>;
     /// Exact tokens of each text with the model's own tokenizer (no template).

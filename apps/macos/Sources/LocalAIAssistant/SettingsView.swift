@@ -174,11 +174,13 @@ struct ModelSettingsTab: View {
                 SettingToggle(state: state, key: "inference.llama_cpp.use_mmap", title: "Map weights from disk")
                 SettingDouble(state: state, key: "inference.llama_cpp.min_p", title: "Min-p (0 = off)", range: 0...1, step: 0.01)
                 SettingDouble(state: state, key: "inference.llama_cpp.repeat_penalty", title: "Repetition penalty (1 = off)", range: 1...2, step: 0.05)
+                SettingInt(state: state, key: "inference.llama_cpp.seed", title: "Seed (-1 = random)", range: -1...2_147_483_647)
             }
             Section("MLX engine (MLX models, applies on the next load)") {
                 SettingInt(state: state, key: "inference.mlx.cache_limit_mb", title: "Buffer cache limit", range: 0...8192, step: 64, unit: " MB")
                 SettingDouble(state: state, key: "inference.mlx.min_p", title: "Min-p (0 = off)", range: 0...1, step: 0.01)
                 SettingDouble(state: state, key: "inference.mlx.repetition_penalty", title: "Repetition penalty (1 = off)", range: 1...2, step: 0.05)
+                SettingInt(state: state, key: "inference.mlx.seed", title: "Seed (-1 = random)", range: -1...2_147_483_647)
             }
             Section("Startup model") {
                 SettingToggle(state: state, key: "model.load_on_startup", title: "Load a model when the core starts")
@@ -523,8 +525,11 @@ struct PermissionsTab: View {
                 SettingInt(state: state, key: "browser.memory_limit_mb", title: "Browser memory limit", range: 256...8192, step: 256, unit: " MB")
                 SettingInt(state: state, key: "browser.idle_close_seconds", title: "Close idle sessions after", range: 60...86_400, step: 60, unit: " s")
                 SettingInt(state: state, key: "browser.navigation_retries", title: "Retry a page that failed to open", range: 0...5, unit: " times")
+                SettingToggle(state: state, key: "browser.downloads_enabled", title: "Allow downloads into the downloads folder")
+                SettingInt(state: state, key: "browser.download_max_mb", title: "Largest download", range: 1...4096, step: 10, unit: " MB")
+                SettingInt(state: state, key: "browser.download_timeout_seconds", title: "Cancel a download after", range: 10...3600, step: 10, unit: " s")
             } header: { Text("Browser") } footer: {
-                Text("Agent tasks open sites only after you approve each new site. Submitting forms, signing in and uploading files always need your confirmation, every time. Only plain page opens that failed with a network error or a timeout are retried, never form submits or clicks. Downloads are blocked. Browser memory is separate from the model budget.")
+                Text("Agent tasks open sites only after you approve each new site. Submitting forms, signing in and uploading files always need your confirmation, every time. Only plain page opens that failed with a network error or a timeout are retried, never form submits or clicks. Downloads go only to the assistant's downloads folder and are never opened or run. Browser memory is separate from the model budget.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Sites agents may open without asking") {

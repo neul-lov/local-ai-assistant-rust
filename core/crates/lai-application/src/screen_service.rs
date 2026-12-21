@@ -732,6 +732,27 @@ impl ScreenService {
     }
 }
 
+impl ScreenService {
+    /// The newest kept capture with text, however old (an `unchanged` capture confirms that it
+    /// still shows the screen); `None` with capture off.
+    pub fn latest_context(&self) -> Option<ScreenContext> {
+        if !self.enabled() {
+            return None;
+        }
+        self.prune();
+        let state = self.state();
+        let kept = state.history.back()?;
+        let text = kept.text.as_ref().filter(|t| !t.is_empty())?;
+        Some(ScreenContext {
+            capture_id: kept.info.id,
+            captured_at: kept.info.captured_at,
+            app_name: kept.info.app_name.clone(),
+            app_bundle_id: kept.info.app_bundle_id.clone(),
+            text: text.clone(),
+        })
+    }
+}
+
 #[async_trait]
 impl ScreenContextSource for ScreenService {
     async fn peek_context(&self) -> Option<ScreenContext> {

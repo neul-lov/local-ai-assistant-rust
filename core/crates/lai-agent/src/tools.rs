@@ -190,6 +190,9 @@ pub struct ToolSpec {
     /// Inspects the live state before the call (bounded by the tool timeout, never waiting on the
     /// user) and says what needs approval; the approval wait itself is not part of the timeout.
     pub preflight: Option<ToolPreflight>,
+    /// The result goes to the model in memory only: the agent stores a placeholder in its steps
+    /// and the archive instead of the result's `text` (screen text is never written to disk).
+    pub memory_only: bool,
 }
 
 impl ToolSpec {
@@ -228,6 +231,7 @@ impl ToolSpec {
             max_calls_per_task: 20,
             capability: Capability::MemoryWrite,
             preflight: None,
+            memory_only: false,
         }
     }
 
@@ -250,6 +254,11 @@ impl ToolSpec {
 
     pub fn side_effect(mut self, value: bool) -> Self {
         self.side_effect = value;
+        self
+    }
+
+    pub fn memory_only(mut self, value: bool) -> Self {
+        self.memory_only = value;
         self
     }
 
@@ -375,6 +384,15 @@ impl ToolRegistry {
             .expect("tool registry lock")
             .get(name)
             .is_some_and(|s| s.side_effect)
+    }
+
+    /// Whether `name`'s results stay in memory only (see [`ToolSpec::memory_only`]).
+    pub fn memory_only(&self, name: &str) -> bool {
+        self.tools
+            .lock()
+            .expect("tool registry lock")
+            .get(name)
+            .is_some_and(|s| s.memory_only)
     }
 
     fn spec(&self, name: &str) -> Option<Arc<ToolSpec>> {

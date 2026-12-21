@@ -11,6 +11,7 @@ use tokio::task::JoinHandle;
 use lai_agent::account_tools::build_account_tools;
 use lai_agent::agent::AgentService;
 use lai_agent::automation_tools::build_automation_tools;
+use lai_agent::screen_tools::build_screen_tools;
 use lai_agent::browser::{BrowserConfig, BrowserManager, HostFactory};
 use lai_agent::browser_tools::build_browser_tools;
 use lai_agent::phase3_handlers::Phase3Handlers;
@@ -343,6 +344,20 @@ impl CoreApplication {
                 },
             )
         };
+        // GPU: the governor counts the device's GPU use as other apps' only while the assistant
+        // runs no inference itself, and the helper leaves the engine workers' GPU time out.
+        {
+            let (ms, ms2, emb) = (model_service.clone(), model_service.clone(), embeddings.clone());
+            system_governor.set_own_activity(
+                Arc::new(move || ms.generating()),
+                Arc::new(move || {
+                    [ms2.status().worker_pid, emb.status().pid]
+                        .into_iter()
+                        .flatten()
+                        .collect()
+                }),
+            );
+        }
         let reindexer = {
             let ms = model_service.clone();
             let sg = system_governor.clone();
@@ -400,6 +415,7 @@ impl CoreApplication {
             audit: audit.clone(),
             uploads_dir: settings.uploads_dir(),
             max_upload_bytes: settings.browser.max_upload_bytes,
+            downloads_dir: Some(settings.downloads_dir()),
             footprint: Arc::new(|pgid| {
                 let (bytes, count) = group_footprint(pgid as i32);
                 (bytes, count as i64)
@@ -442,6 +458,8 @@ impl CoreApplication {
                 tokio::spawn(async move { sc.apply().await });
             }
         }));
+        // Agents read the screen through the same engine (consent, exclusions, memory only).
+        build_screen_tools(&tools, screen.clone())?;
 
         // ---- Phase 6: Account Hub (tokens only in the Keychain and in memory)
         let keychain = Arc::new(Self::keychain(&settings));
@@ -514,11 +532,15 @@ impl CoreApplication {
         // its interval, and the browser sheds sessions over the (lower) limit.
         {
             let (sc, scr, br) = (scheduler.clone(), screen.clone(), browser.clone());
+            let ms = model_service.clone();
             system_governor.add_listener(Arc::new(move |_from: PressureLevel, _to| {
                 sc.kick();
                 scr.settings_changed(&["screen.capture_interval_seconds".to_string()]);
                 let br = br.clone();
                 tokio::spawn(async move { br.housekeeping().await });
+                // Running generations take the new pause between steps at once.
+                let ms = ms.clone();
+                tokio::spawn(async move { ms.apply_pacing().await });
             }));
         }
 

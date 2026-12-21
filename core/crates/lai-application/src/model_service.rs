@@ -205,6 +205,19 @@ impl ModelService {
             .map_or(InferencePacing::NONE, |p| p())
     }
 
+    /// Apply the current pacing to the generations already running (called when the Resource
+    /// Governor's level changes): their pause between steps follows the new level at once.
+    pub async fn apply_pacing(&self) {
+        let pace = self.current_pacing().token_pause_ms;
+        let Some(resident) = self.resident() else {
+            return;
+        };
+        let running: Vec<Uuid> = resident.st().generations.iter().copied().collect();
+        for id in running {
+            resident.host.set_pace(id, pace).await;
+        }
+    }
+
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().expect("model service lock")
     }
@@ -1018,6 +1031,7 @@ impl ModelService {
                     .min(params.context_length - 1),
             ),
             json_schema,
+            pace_ms: pacing.token_pause_ms,
         };
         resident.st().generations.insert(gen_id);
         self.set_state(ModelState::Generating);

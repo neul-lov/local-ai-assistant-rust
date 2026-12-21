@@ -1086,12 +1086,12 @@ async fn engine_options_from_settings_reach_the_engine_on_the_next_load() {
     assert_eq!(
         lines[0]["options"],
         json!({"gpu_layers": 0, "batch_size": 512, "threads": 2, "flash_attention": false,
-               "use_mmap": true, "min_p": 0.0, "repeat_penalty": 1.2})
+               "use_mmap": true, "min_p": 0.0, "repeat_penalty": 1.2, "seed": -1})
     );
     assert_eq!(lines[1]["engine"], "mlx");
     assert_eq!(
         lines[1]["options"],
-        json!({"cache_limit_mb": 64, "min_p": 0.1, "repetition_penalty": 1.0})
+        json!({"cache_limit_mb": 64, "min_p": 0.1, "repetition_penalty": 1.0, "seed": -1})
     );
     client.close().await;
     app.stop().await.unwrap();

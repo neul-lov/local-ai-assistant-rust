@@ -149,3 +149,7 @@ After every test run I checked that no engine worker or core processes were left
 * Open at login (`SMAppService`) only works from a signed `.app` bundle. With `swift run` the toggle is disabled
   and explains why. The SwiftPM build is not packaged as a bundle yet.
 * A real system sleep was not triggered. The tests post the same NSWorkspace notifications to the same observer.
+
+## Later update
+
+See [IMPROVEMENTS_REPORT.md](IMPROVEMENTS_REPORT.md) for the follow-up work on this phase (pacing, agent screen context, downloads, GPU, seed).

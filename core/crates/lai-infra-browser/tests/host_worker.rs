@@ -67,6 +67,8 @@ struct Fake {
     pages: HashMap<String, Page>,
     requests: HashMap<String, Request>,
     log: Vec<String>,
+    /// Browser context -> (download behaviour, download path).
+    download_behavior: HashMap<String, (String, String)>,
 }
 
 /// Open descriptors (checked with stat, which opens nothing itself).
@@ -106,6 +108,7 @@ fn fake_chrome(args: &[String]) -> i32 {
         pages: HashMap::new(),
         requests: HashMap::new(),
         log: Vec::new(),
+        download_behavior: HashMap::new(),
     };
     let mut reader = BufReader::new(input);
     loop {
@@ -250,6 +253,10 @@ impl Fake {
             self.log.push(format!("allowed {} {}", req.method, req.url));
         }
         let session = req.session.clone();
+        if matches!(path_of(&req.url).as_str(), "/file" | "/huge" | "/slow") {
+            self.download(&session, &req);
+            return;
+        }
         if path_of(&req.url) == "/reset" {
             // the connection drops: nothing is committed
             if let Some(id) = req.reply_to {
@@ -265,6 +272,55 @@ impl Fake {
         if let Some(id) = req.reply_to {
             let frame = self.pages[&session].frame.clone();
             self.reply(&json!(id), json!({"frameId": frame, "loaderId": "L"}));
+        }
+    }
+
+    /// A link to a file: like Chromium, abort the page load and (if allowed) start a download.
+    fn download(&mut self, session: &str, req: &Request) {
+        let page = &self.pages[session];
+        let (frame, context) = (page.frame.clone(), page.context.clone());
+        let (behavior, dir) = self
+            .download_behavior
+            .get(&context)
+            .cloned()
+            .unwrap_or_default();
+        if behavior == "allowAndName" {
+            let guid = self.id("dl");
+            let path = path_of(&req.url);
+            self.event(
+                "Browser.downloadWillBegin",
+                json!({"frameId": frame, "guid": guid, "url": req.url,
+                       "suggestedFilename": "../../report.pdf"}),
+                None,
+            );
+            match path.as_str() {
+                "/file" => {
+                    std::fs::write(Path::new(&dir).join(&guid), b"%PDF-1.7 fake").unwrap();
+                    self.event(
+                        "Browser.downloadProgress",
+                        json!({"guid": guid, "totalBytes": 13, "receivedBytes": 13, "state": "completed"}),
+                        None,
+                    );
+                }
+                "/huge" => {
+                    std::fs::write(Path::new(&dir).join(&guid), b"partial").unwrap();
+                    self.event(
+                        "Browser.downloadProgress",
+                        json!({"guid": guid, "totalBytes": 5_000_000_000_i64, "receivedBytes": 7, "state": "inProgress"}),
+                        None,
+                    );
+                }
+                _ => {
+                    // "/slow": starts and never finishes.
+                    std::fs::write(Path::new(&dir).join(&guid), b"partial").unwrap();
+                }
+            }
+        }
+        if let Some(id) = req.reply_to {
+            self.reply(
+                &json!(id),
+                json!({"frameId": frame, "errorText": "net::ERR_ABORTED"}),
+            );
         }
     }
 
@@ -365,6 +421,30 @@ impl Fake {
             "Browser.close" => {
                 self.reply(&id, json!({}));
                 std::process::exit(0);
+            }
+            "Browser.setDownloadBehavior" => {
+                let ctx = params["browserContextId"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                let behavior = params["behavior"].as_str().unwrap_or("").to_string();
+                let path = params["downloadPath"].as_str().unwrap_or("").to_string();
+                if behavior == "allowAndName" {
+                    assert_eq!(params["eventsEnabled"], json!(true));
+                    assert!(Path::new(&path).is_dir(), "{path}");
+                }
+                self.download_behavior.insert(ctx, (behavior, path));
+                self.reply(&id, json!({}));
+            }
+            "Browser.cancelDownload" => {
+                let guid = params["guid"].as_str().unwrap_or("").to_string();
+                self.log.push(format!("cancelled download {guid}"));
+                self.reply(&id, json!({}));
+                self.event(
+                    "Browser.downloadProgress",
+                    json!({"guid": guid, "totalBytes": 0, "receivedBytes": 0, "state": "canceled"}),
+                    None,
+                );
             }
             "Target.createBrowserContext" => {
                 if self.mode == "fake-chrome-crash" {
@@ -1246,6 +1326,191 @@ async fn test_actions_need_the_class_the_live_page_shows() {
     host.shutdown(10.0).await;
 }
 
+async fn test_downloads_are_isolated_limited_and_cleaned_up() {
+    let env = Env::new();
+    let host = env.host("fake-chrome");
+    host.start().await.unwrap();
+    ready(&host, "s").await;
+    let downloads = env.dir.path().join("downloads");
+    std::fs::create_dir(&downloads).unwrap();
+
+    // Not configured: denied as before (no file, no record).
+    let err = call(
+        &host,
+        "navigate",
+        json!({"session": "s", "url": format!("{SITE}/file")}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err.message,
+        "the page could not be opened: net::ERR_ABORTED"
+    );
+    let list = call(&host, "downloads", json!({"session": "s"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        Value::Object(list),
+        json!({"downloads": [], "enabled": false})
+    );
+
+    // Configured: the file lands in the downloads directory under a safe name, never executable.
+    let config = |max: u64, timeout: u64| {
+        json!({"allowed": [SITE], "blocked": [], "downloads": {
+            "dir": downloads.display().to_string(), "timeout_seconds": timeout, "max_bytes": max}})
+    };
+    call(&host, "configure", config(1_000_000, 30))
+        .await
+        .unwrap();
+    let loc = call(
+        &host,
+        "navigate",
+        json!({"session": "s", "url": format!("{SITE}/file")}),
+    )
+    .await
+    .unwrap();
+    let id = loc["download"]["id"].as_str().unwrap().to_string();
+    eventually("the download is saved", || {
+        downloads.join("report.pdf").exists()
+    })
+    .await;
+    assert_eq!(
+        std::fs::read(downloads.join("report.pdf")).unwrap(),
+        b"%PDF-1.7 fake"
+    );
+    let mode = std::fs::metadata(downloads.join("report.pdf"))
+        .unwrap()
+        .permissions();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+        0o600
+    );
+    let list = call(&host, "downloads", json!({"session": "s"}))
+        .await
+        .unwrap();
+    let first = &list["downloads"][0];
+    assert_eq!(
+        (&first["id"], &first["state"], &first["name"]),
+        (&json!(id), &json!("completed"), &json!("report.pdf"))
+    );
+    // A second one with the same name gets a number; nothing escapes the directory.
+    call(
+        &host,
+        "navigate",
+        json!({"session": "s", "url": format!("{SITE}/file")}),
+    )
+    .await
+    .unwrap();
+    eventually("the second download is saved", || {
+        downloads.join("report (1).pdf").exists()
+    })
+    .await;
+    assert!(!env.dir.path().join("report.pdf").exists());
+
+    // Too large: cancelled, no file kept.
+    call(
+        &host,
+        "navigate",
+        json!({"session": "s", "url": format!("{SITE}/huge")}),
+    )
+    .await
+    .unwrap();
+    let state_of = |list: &JsonMap, i: usize| list["downloads"][i]["state"].clone();
+    let mut list = JsonMap::new();
+    for _ in 0..100 {
+        list = call(&host, "downloads", json!({"session": "s"}))
+            .await
+            .unwrap();
+        if state_of(&list, 2) == json!("cancelled") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(state_of(&list, 2), json!("cancelled"), "{list:?}");
+    assert_eq!(
+        list["downloads"][2]["error"],
+        "larger than the download size limit"
+    );
+
+    // Too slow: cancelled after the configured time.
+    call(&host, "configure", config(1_000_000, 1))
+        .await
+        .unwrap();
+    call(
+        &host,
+        "navigate",
+        json!({"session": "s", "url": format!("{SITE}/slow")}),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let list = call(&host, "downloads", json!({"session": "s"}))
+        .await
+        .unwrap();
+    assert_eq!(state_of(&list, 3), json!("cancelled"));
+    assert_eq!(list["downloads"][3]["error"], "timed out");
+
+    // Cancelled by the core, and closing a session ends its running downloads.
+    call(&host, "configure", config(1_000_000, 60))
+        .await
+        .unwrap();
+    call(
+        &host,
+        "navigate",
+        json!({"session": "s", "url": format!("{SITE}/slow")}),
+    )
+    .await
+    .unwrap();
+    let list = call(&host, "downloads", json!({"session": "s"}))
+        .await
+        .unwrap();
+    let running = list["downloads"][4]["id"].as_str().unwrap().to_string();
+    let err = call(
+        &host,
+        "cancel_download",
+        json!({"session": "other", "download": running}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&err), "INVALID");
+    let cancelled = call(
+        &host,
+        "cancel_download",
+        json!({"session": "s", "download": running}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cancelled["state"], "cancelled");
+    call(
+        &host,
+        "navigate",
+        json!({"session": "s", "url": format!("{SITE}/slow")}),
+    )
+    .await
+    .unwrap();
+    call(&host, "close", json!({"session": "s"})).await.unwrap();
+    let names: Vec<String> = std::fs::read_dir(&downloads)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(
+        sorted,
+        ["report (1).pdf", "report.pdf"],
+        "only finished downloads are kept"
+    );
+    // Staging (inside the profile) holds nothing for the closed session.
+    for profile in env.profiles() {
+        let staging = profile.join("downloads");
+        let left: Vec<_> = std::fs::read_dir(&staging)
+            .map(|d| d.filter_map(Result::ok).collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "{left:?}");
+    }
+    host.shutdown(10.0).await;
+}
+
 async fn test_dialogs_and_popups_are_shut() {
     let env = Env::new();
     let host = env.host("fake-chrome");
@@ -1515,6 +1780,7 @@ fn run_tests(argv: &[String]) -> i32 {
         test_navigation_follows_the_origin_policy,
         test_actions_need_the_class_the_live_page_shows,
         test_dialogs_and_popups_are_shut,
+        test_downloads_are_isolated_limited_and_cleaned_up,
         test_a_slow_answer_times_out,
         test_browser_crash_fails_calls_and_cleans_up,
         test_startup_failures_are_unavailable,

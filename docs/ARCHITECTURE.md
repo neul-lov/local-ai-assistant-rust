@@ -84,8 +84,9 @@ AppState ──IPC──▶ ModelService ──▶ EngineHost ──stdin JSON /
 * Engine-specific options (`EngineOptions`) are settings read on every load and checked twice (setting ranges in the
   core, the same ranges again in the worker; unknown keys are refused). Only the loaded engine's part is sent with `load`:
   * llama.cpp (`inference.llama_cpp.*`): `gpu_layers` (-1 = all), `batch_size`, `threads` (0 = automatic),
-    `flash_attention`, `use_mmap`, `min_p`, `repeat_penalty`.
-  * MLX (`inference.mlx.*`): `cache_limit_mb` (never more than 1/8 of the memory limit), `min_p`, `repetition_penalty`.
+    `flash_attention`, `use_mmap`, `min_p`, `repeat_penalty`, `seed` (-1 = random).
+  * MLX (`inference.mlx.*`): `cache_limit_mb` (never more than 1/8 of the memory limit), `min_p`, `repetition_penalty`,
+    `seed`. With a seed the sampler is re-seeded before each reply, so the same prompt gives the same reply.
   * They apply on the next load. The memory estimate and the 15 GB cap do not depend on them.
 
 ## Agent Core, long-term memory and context lifecycle (Phase 3)
@@ -149,6 +150,16 @@ All writes: MemoryManager (the only API) ─▶ SqliteMemoryStore (SQLite = sing
     times (default 2, pauses 0.5 s, 1 s, 2 s, at most 4 s). The origin policy is checked again before each attempt.
     Clicks, form submits, typing, uploads and history steps are never retried. A worker that stopped answering is not
     retried either.
+  * **Downloads** (`lai-infra-browser` `downloads.rs`): off unless `browser.downloads_enabled` (default on) and the
+    core gives the worker the isolated folder `<data>/downloads` (created 0700, a symlink is refused). Chromium saves
+    each download by GUID in the session's staging folder inside the throw-away profile (`allowAndName`), so a page
+    never chooses a path. Only downloads started from a session's page, from an origin the policy allows, are kept.
+    On completion the worker copies the file into the folder with `O_EXCL | O_NOFOLLOW`, mode 0600 (never
+    executable), a safe name (last path component, no control or path characters, no leading dot, at most 120
+    characters, ` (n)` for duplicates) and, on macOS, `com.apple.quarantine`. Over `browser.download_max_mb`, over
+    `browser.download_timeout_seconds`, cancelled (`browser_downloads` with `cancel`, or the session closing) or
+    interrupted: no file is kept and the staging file is removed. Finished downloads are audited
+    (`browser.download`: name, size, origin). Nothing ever opens or runs a downloaded file.
   * Results are untrusted and taint the task.
 * **Push channel** (`lai-application` `notifications.rs`): approvals, task updates and browser notices go to the SQLite
   outbox `ui_notifications` (immutable content, 600 s replay window).
@@ -166,6 +177,12 @@ All writes: MemoryManager (the only API) ─▶ SqliteMemoryStore (SQLite = sing
   `screen.excluded_apps` before any pixel is read, excluded apps' windows are filtered out of the frame, password
   fields are blacked out, unchanged frames (difference hash within 4 bits, or identical text) are skipped before
   OCR. Text stays in memory (`screen.retention_hours`, 0 = discard after use); audit events carry no text.
+* **Agents** (`lai-agent` `screen_tools.rs`): the `screen_read` tool reuses the engine (no capture of its own). It
+  fails at once while `screen.capture_enabled` is off, and needs a `screen.capture` grant for resource `screen`
+  (once, session or always, as the user picks). It returns the latest fresh capture or takes one (`refresh`), as
+  untrusted data (the task is tainted). It is *memory-only*: the model sees the text, but the agent stores
+  `[not stored: N characters ...]` in its steps and the archive, so screen text is still never written to disk;
+  a resumed task reads the screen again. The capture is marked used (retention 0 discards it).
 * **Prompt** (`context_manager.rs`): the newest fresh capture is an untrusted `<screen trust="untrusted">`
   section at the end of the system prompt, at most 5 % of the context limit (`breakdown.screen`).
 * **IPC**: `screen.status`, `screen.capture_now`, `screen.clear_history`, `screen.request_permission`.
@@ -220,9 +237,26 @@ All writes: MemoryManager (the only API) ─▶ SqliteMemoryStore (SQLite = sing
 * **Consumers** (`lai-application` `governor.rs`, wired in `lai-core` `app.rs`): the scheduler, Screen
   Engine, browser manager, context manager and chat consolidation read their settings through
   `SystemGovernor::govern` (values can only go down); `ModelService` paces generations (delay, shorter
-  replies); level listeners kick the scheduler, re-arm the screen loop and shed idle browser sessions. The
+  replies, and a pause between generation steps, below); level listeners kick the scheduler, re-arm the screen loop and shed idle browser sessions. The
   model memory budget (15 GB hard cap) is never governed. `resources.adaptive_throttling` off: NOMINAL,
   no sampling, no helper. State in `resources.snapshot` / `dashboard.snapshot` (`governor`).
+* **Inference pacing between steps** (`token_pause_ms`: 0 / 15 / 60 / 200 ms by level, at most 1 s): the engine
+  worker waits this long after each streamed token before asking the engine for the next one. Both engines
+  generate lazily (Python generators), so the wait suspends the engine itself: llama.cpp does no work at all while
+  waiting; MLX finishes the one step it already queued (`mx.async_eval` pipelining) and then the GPU is idle. The
+  KV cache and sampler state stay in the suspended generator, so nothing is recomputed. A cancel ends a pause at
+  once. A level change reaches generations that are already running (`EngineHost::set_pace`, worker op `pace`).
+  Tokens are streamed as they are made (no buffering). `scripts/bench_throttling.py` measures tokens per second,
+  worker CPU time and CPU utilization per pause (fake engine on any machine, real models on the Mac).
+* **GPU** (`apps/macos` `LAINativeHelperKit/GPUActivity.swift`): macOS has no supported GPU utilization API. The
+  helper reads what the IOKit registry exposes with public IOKit calls: `IOAccelerator` `PerformanceStatistics`
+  (`Device Utilization %`, `In use system memory`) and the accelerator's per-process user clients (`AppUsage`
+  `accumulatedGPUTime`). The core sends the assistant's own process ids (`exclude_pids`), and the helper reports
+  other apps' GPU share between two samples (`gpu_other_utilization`). Fallbacks, never a guess: without the
+  per-process data the device total counts as other apps' use only while the assistant runs no inference itself;
+  without any data there is no GPU signal (`null`). Other apps' GPU use ≥ 50 % → REDUCED, ≥ 85 % → CONSTRAINED, so
+  the assistant's inference pauses longer between steps and yields the GPU. These registry keys are not a
+  documented contract and may change with macOS; check them on each macOS release.
   See [PHASE8_REPORT.md](PHASE8_REPORT.md).
 
 ## Korean embeddings and hybrid retrieval (Phase 8.5, Rust only)

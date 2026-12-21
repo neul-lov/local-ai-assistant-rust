@@ -375,11 +375,17 @@ public struct PressureSignals: WirePayload {
     public var powerSource: PowerSourceKind
     public var batteryPercent: Int?
     public var lowPowerMode: Bool
+    /// GPU busy fraction (0...1) of the whole device / of other apps; nil = not available.
+    public var gpuUtilization: Double?
+    public var gpuOtherUtilization: Double?
+    public var gpuMemoryInUseBytes: Int?
     enum CodingKeys: String, CodingKey, CaseIterable {
         case memoryPressure = "memory_pressure", memoryTotalBytes = "memory_total_bytes"
         case memoryAvailableBytes = "memory_available_bytes", cpuLoad = "cpu_load"
         case thermalState = "thermal_state", powerSource = "power_source"
         case batteryPercent = "battery_percent", lowPowerMode = "low_power_mode"
+        case gpuUtilization = "gpu_utilization", gpuOtherUtilization = "gpu_other_utilization"
+        case gpuMemoryInUseBytes = "gpu_memory_in_use_bytes"
     }
     public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
 }
@@ -388,6 +394,8 @@ public struct PressureSignals: WirePayload {
 public struct GovernorPolicy: WirePayload {
     public var level: PressureLevel
     public var inferenceDelayMs: Int
+    /// Pause between generation steps (the engine is suspended meanwhile).
+    public var tokenPauseMs: Int
     public var maxResponseFraction: Double
     public var contextBudgetFraction: Double
     public var backgroundConsolidation: Bool
@@ -397,6 +405,7 @@ public struct GovernorPolicy: WirePayload {
     public var browserMemoryFraction: Double
     enum CodingKeys: String, CodingKey, CaseIterable {
         case level, inferenceDelayMs = "inference_delay_ms", maxResponseFraction = "max_response_fraction"
+        case tokenPauseMs = "token_pause_ms"
         case contextBudgetFraction = "context_budget_fraction", backgroundConsolidation = "background_consolidation"
         case schedulerMaxConcurrent = "scheduler_max_concurrent", screenIntervalMultiplier = "screen_interval_multiplier"
         case browserMaxSessions = "browser_max_sessions", browserMemoryFraction = "browser_memory_fraction"

@@ -245,6 +245,8 @@ async fn chat_agent_context_and_erasure() {
         "browser_scroll",
         "browser_back",
         "browser_upload",
+        "browser_downloads",
+        "screen_read",
         "create_note",
         "gmail_search",
         "gmail_read",

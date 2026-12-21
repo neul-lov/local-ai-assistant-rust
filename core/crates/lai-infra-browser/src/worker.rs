@@ -15,11 +15,14 @@
 //!   or user-approved origins, http/https only);
 //! * a top-level form submission (a non-GET document request) is refused unless the core approved
 //!   a submit / login action that is running right now;
-//! * downloads are denied, pop-up windows are closed, JavaScript dialogs are dismissed, file
-//!   choosers are intercepted, service workers are bypassed.
+//! * downloads are denied unless the core configured a downloads directory; then they are saved
+//!   under a private staging directory by GUID and moved into that directory with a safe name,
+//!   within the configured size and time limits ([`crate::downloads`]);
+//! * pop-up windows are closed, JavaScript dialogs are dismissed, file choosers are intercepted,
+//!   service workers are bypassed.
 //!
 //! Ops: `configure`, `open`, `close`, `navigate`, `approve_origin`, `snapshot`, `classify`, `act`,
-//! `shutdown`.
+//! `downloads`, `cancel_download`, `shutdown`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{self, Write};
@@ -41,6 +44,7 @@ use tokio::process::Child;
 use tokio::task::JoinSet;
 
 use crate::cdp::{Cdp, OpError, OpResult, WorkerError, DEFAULT_TIMEOUT};
+use crate::downloads::{self, DownloadConfig, DownloadRecord, DownloadState, Downloads};
 use crate::page_scripts as js;
 use crate::py::{
     or_value, os_error, py_int, py_repr_value, py_str, py_str_opt, read_record, trunc, truthy,
@@ -234,7 +238,6 @@ pub(crate) struct SessionState {
 }
 
 pub(crate) struct Session {
-    #[allow(dead_code)]
     id: String,
     context_id: String,
     target_id: String,
@@ -543,6 +546,9 @@ pub(crate) struct Worker {
     stopping: AtomicBool,
     /// Exit the process (code 3) when Chromium dies; off for in-process tests.
     exit_on_browser_loss: bool,
+    /// `None`: downloads are denied (the default until the core configures a directory).
+    download_config: Mutex<Option<DownloadConfig>>,
+    downloads: Mutex<Downloads>,
 }
 
 async fn quiet(fut: impl std::future::Future<Output = OpResult<()>>) {
@@ -570,6 +576,8 @@ impl Worker {
             cdp: Mutex::new(None),
             stopping: AtomicBool::new(false),
             exit_on_browser_loss: true,
+            download_config: Mutex::new(None),
+            downloads: Mutex::new(Downloads::default()),
         }
     }
 
@@ -611,6 +619,8 @@ impl Worker {
                     match which {
                         0 => quiet(worker.on_request(params, session)).await,
                         1 => quiet(worker.on_target_created(params)).await,
+                        3 => quiet(worker.on_download_begin(params)).await,
+                        4 => quiet(worker.on_download_progress(params)).await,
                         _ => quiet(worker.on_dialog(session)).await,
                     }
                 });
@@ -623,6 +633,8 @@ impl Worker {
             spawn_handler(weak.clone(), 2),
         );
         cdp.on("Page.fileChooserOpened", Arc::new(|_, _| {}));
+        cdp.on("Browser.downloadWillBegin", spawn_handler(weak.clone(), 3));
+        cdp.on("Browser.downloadProgress", spawn_handler(weak.clone(), 4));
         cdp.on(
             "Page.frameNavigated",
             Arc::new(move |params, session| {
@@ -885,7 +897,278 @@ impl Worker {
             }
         };
         *self.policy.lock().unwrap() = OriginPolicy::from_lists(&list("allowed"), &list("blocked"));
+        if cmd.contains_key("downloads") {
+            let config = DownloadConfig::from_value(cmd.get("downloads"));
+            let changed = *self.download_config.lock().unwrap() != config;
+            *self.download_config.lock().unwrap() = config;
+            if changed {
+                // Open sessions follow the new setting at once.
+                let sessions: Vec<Arc<Session>> =
+                    self.sessions.lock().unwrap().values().cloned().collect();
+                if let Ok(cdp) = self.cdp() {
+                    for session in sessions {
+                        self.apply_download_behavior(&cdp, &session.context_id)
+                            .await?;
+                    }
+                }
+            }
+        }
         Ok(JsonMap::new())
+    }
+
+    // ------------------------------------------------------------------ downloads
+
+    /// The session's private staging directory (inside the throw-away profile).
+    fn staging_dir(&self, context_id: &str) -> PathBuf {
+        let safe: String = context_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        self.profile_dir.join("downloads").join(safe)
+    }
+
+    /// Deny downloads, or let Chromium save them by GUID in the context's staging directory.
+    async fn apply_download_behavior(&self, cdp: &Cdp, context_id: &str) -> OpResult<()> {
+        let enabled = self.download_config.lock().unwrap().is_some();
+        let params = if enabled {
+            let dir = self.staging_dir(context_id);
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)
+                .map_err(|e| OpError::Other(format!("staging directory: {e}")))?;
+            json!({"behavior": "allowAndName", "browserContextId": context_id,
+                   "downloadPath": dir.display().to_string(), "eventsEnabled": true})
+        } else {
+            json!({"behavior": "deny", "browserContextId": context_id})
+        };
+        cdp.send("Browser.setDownloadBehavior", params, None, DEFAULT_TIMEOUT)
+            .await?;
+        Ok(())
+    }
+
+    fn session_for_frame(&self, frame_id: &str) -> Option<Arc<Session>> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .values()
+            .find(|s| s.frame_id == frame_id)
+            .cloned()
+    }
+
+    fn remove_staging(&self, record: &DownloadRecord) {
+        let dir = self.staging_dir(&record.context_id);
+        for name in [record.guid.clone(), format!("{}.crdownload", record.guid)] {
+            if !name.contains('/') && !name.starts_with('.') {
+                let _ = std::fs::remove_file(dir.join(name));
+            }
+        }
+    }
+
+    /// Stop a download that is still running and drop its partial file.
+    async fn cancel_download(&self, guid: &str, reason: &str) {
+        let record = {
+            let mut downloads = self.downloads.lock().unwrap();
+            let Some(record) = downloads.records.get_mut(guid) else {
+                return;
+            };
+            if record.state != DownloadState::InProgress {
+                return;
+            }
+            record.state = DownloadState::Cancelled;
+            record.error = Some(reason.to_string());
+            record.clone()
+        };
+        if let Ok(cdp) = self.cdp() {
+            let _ = cdp
+                .send(
+                    "Browser.cancelDownload",
+                    json!({"guid": guid, "browserContextId": record.context_id}),
+                    None,
+                    DEFAULT_TIMEOUT,
+                )
+                .await;
+        }
+        self.remove_staging(&record);
+    }
+
+    async fn on_download_begin(self: Arc<Self>, params: Value) -> OpResult<()> {
+        let guid = py_str_opt(params.get("guid"));
+        let url = py_str_opt(params.get("url"));
+        let frame = py_str_opt(params.get("frameId"));
+        if guid.is_empty() || guid.contains('/') || guid.starts_with('.') {
+            return Ok(());
+        }
+        let config = self.download_config.lock().unwrap().clone();
+        let session = self.session_for_frame(&frame);
+        let mut record = DownloadRecord {
+            guid: guid.clone(),
+            session: session.as_ref().map(|s| s.id.clone()).unwrap_or_default(),
+            context_id: session
+                .as_ref()
+                .map(|s| s.context_id.clone())
+                .unwrap_or_default(),
+            url: trunc(&url, 2048),
+            suggested: trunc(&py_str_opt(params.get("suggestedFilename")), 1000),
+            state: DownloadState::InProgress,
+            received_bytes: 0,
+            total_bytes: 0,
+            name: None,
+            error: None,
+            started: std::time::Instant::now(),
+        };
+        // Only a download from a page of one of our sessions, from an origin the policy allows.
+        let refused = match (&session, &config) {
+            (_, None) => Some("downloads are turned off"),
+            (None, _) => Some("the download did not come from a session's page"),
+            (Some(session), Some(_)) => (self.policy().navigation(&url, &session.approved())
+                != OriginDecision::Allow)
+                .then_some("the download's origin is not allowed"),
+        };
+        if let Some(reason) = refused {
+            record.state = DownloadState::InProgress;
+            self.downloads.lock().unwrap().insert(record);
+            self.cancel_download(&guid, reason).await;
+            return Ok(());
+        }
+        self.downloads.lock().unwrap().insert(record);
+        let timeout = config.map_or(1, |c| c.timeout_seconds);
+        let weak = Arc::downgrade(&self);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(timeout)).await;
+            if let Some(worker) = weak.upgrade() {
+                worker.cancel_download(&guid, "timed out").await;
+            }
+        });
+        Ok(())
+    }
+
+    async fn on_download_progress(self: Arc<Self>, params: Value) -> OpResult<()> {
+        let guid = py_str_opt(params.get("guid"));
+        let state = py_str_opt(params.get("state"));
+        let received = params
+            .get("receivedBytes")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let total = params
+            .get("totalBytes")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let config = self.download_config.lock().unwrap().clone();
+        let record = {
+            let mut downloads = self.downloads.lock().unwrap();
+            let Some(record) = downloads.records.get_mut(&guid) else {
+                return Ok(());
+            };
+            record.received_bytes = received.max(0.0) as u64;
+            record.total_bytes = total.max(0.0) as u64;
+            record.clone()
+        };
+        if record.state != DownloadState::InProgress {
+            // Already cancelled by us: make sure nothing is left behind.
+            if state != "inProgress" {
+                self.remove_staging(&record);
+            }
+            return Ok(());
+        }
+        let Some(config) = config else {
+            self.cancel_download(&guid, "downloads are turned off")
+                .await;
+            return Ok(());
+        };
+        match state.as_str() {
+            "inProgress" => {
+                if record.received_bytes > config.max_bytes || record.total_bytes > config.max_bytes
+                {
+                    self.cancel_download(&guid, "larger than the download size limit")
+                        .await;
+                }
+            }
+            "completed" => {
+                let staging = self.staging_dir(&record.context_id).join(&record.guid);
+                let saved =
+                    downloads::finalize(&staging, &config.dir, &record.suggested, config.max_bytes);
+                let mut downloads = self.downloads.lock().unwrap();
+                if let Some(r) = downloads.records.get_mut(&guid) {
+                    match saved {
+                        Ok(name) => {
+                            r.state = DownloadState::Completed;
+                            r.name = Some(name);
+                        }
+                        Err(err) => {
+                            r.state = DownloadState::Failed;
+                            r.error = Some(format!("could not be saved: {err}"));
+                        }
+                    }
+                }
+            }
+            _ => {
+                // "canceled": Chromium stopped it (network error, page gone).
+                {
+                    let mut downloads = self.downloads.lock().unwrap();
+                    if let Some(r) = downloads.records.get_mut(&guid) {
+                        r.state = DownloadState::Failed;
+                        r.error = Some("interrupted".into());
+                    }
+                }
+                self.remove_staging(&record);
+            }
+        }
+        Ok(())
+    }
+
+    /// The session's first download that began at or after `since` (waits briefly for Chromium's
+    /// event, which can arrive just after the aborted navigation's answer).
+    async fn download_since(&self, session: &str, since: std::time::Instant) -> Option<Value> {
+        for _ in 0..20 {
+            let found = self
+                .downloads
+                .lock()
+                .unwrap()
+                .for_session(session)
+                .into_iter()
+                .find(|r| r.started >= since)
+                .map(DownloadRecord::to_value);
+            if found.is_some() {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        None
+    }
+
+    async fn op_downloads(&self, cmd: &JsonMap) -> OpResult<JsonMap> {
+        let session = py_str(required(cmd, "session")?);
+        let list: Vec<Value> = self
+            .downloads
+            .lock()
+            .unwrap()
+            .for_session(&session)
+            .into_iter()
+            .map(DownloadRecord::to_value)
+            .collect();
+        Ok(json_map(json!({
+            "downloads": list,
+            "enabled": self.download_config.lock().unwrap().is_some(),
+        })))
+    }
+
+    async fn op_cancel_download(&self, cmd: &JsonMap) -> OpResult<JsonMap> {
+        let session = py_str(required(cmd, "session")?);
+        let guid = py_str(required(cmd, "download")?);
+        let owned = self
+            .downloads
+            .lock()
+            .unwrap()
+            .records
+            .get(&guid)
+            .is_some_and(|r| r.session == session);
+        if !owned {
+            return Err(WorkerError::new("INVALID", "no such download in this session").into());
+        }
+        self.cancel_download(&guid, "cancelled").await;
+        let state = self.downloads.lock().unwrap().records[&guid].state;
+        Ok(json_map(json!({"state": state.as_str()})))
     }
 
     async fn op_open(&self, cmd: &JsonMap) -> OpResult<JsonMap> {
@@ -925,13 +1208,7 @@ impl Worker {
     }
 
     async fn open_in_context(&self, cdp: &Cdp, sid: &str, context: &str) -> OpResult<()> {
-        cdp.send(
-            "Browser.setDownloadBehavior",
-            json!({"behavior": "deny", "browserContextId": context}),
-            None,
-            DEFAULT_TIMEOUT,
-        )
-        .await?;
+        self.apply_download_behavior(cdp, context).await?;
         let target = cdp
             .send(
                 "Target.createTarget",
@@ -1016,6 +1293,17 @@ impl Worker {
         let Some(session) = session else {
             return Ok(json_map(json!({"closed": false})));
         };
+        // Downloads still running end with the session; their partial files go with it.
+        let running = self
+            .downloads
+            .lock()
+            .unwrap()
+            .in_progress(Some(&session.id));
+        for record in running {
+            self.cancel_download(&record.guid, "the session was closed")
+                .await;
+        }
+        let _ = std::fs::remove_dir_all(self.staging_dir(&session.context_id));
         self.by_cdp_session
             .lock()
             .unwrap()
@@ -1206,6 +1494,7 @@ impl Worker {
         }
         let _guard = session.lock.lock().await;
         session.state.lock().unwrap().refused = None;
+        let started = std::time::Instant::now();
         let result = self
             .cdp()?
             .send(
@@ -1218,6 +1507,14 @@ impl Worker {
         self.raise_refusal(&session)?;
         if let Some(error) = result.get("errorText").filter(|e| truthy(Some(e))) {
             let error = trunc(&py_str(error), 200);
+            // A link to a file: Chromium aborts the page load and starts a download instead.
+            if error == "net::ERR_ABORTED" {
+                if let Some(download) = self.download_since(&session.id, started).await {
+                    let mut location = self.location(&session).await?;
+                    location.insert("download".into(), download);
+                    return Ok(location);
+                }
+            }
             return Err(WorkerError::new(
                 "BROWSER_ERROR",
                 format!("the page could not be opened: {error}"),
@@ -1620,6 +1917,8 @@ impl Worker {
             "snapshot" => self.op_snapshot(&cmd).await,
             "classify" => self.op_classify(&cmd).await,
             "act" => self.op_act(&cmd).await,
+            "downloads" => self.op_downloads(&cmd).await,
+            "cancel_download" => self.op_cancel_download(&cmd).await,
             _ => Err(WorkerError::new("INVALID", format!("unknown op {}", py_repr(&op))).into()),
         };
         let event = match result {

@@ -2,6 +2,8 @@
 
 import json
 import os
+import resource
+import time
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -194,8 +196,8 @@ def test_engine_options_reach_the_engine_and_are_checked(tmp_path: Path) -> None
     log = tmp_path / "loads.jsonl"
     model = spec(tmp_path, reply="ok", load_log=str(log))
     llama = {"gpu_layers": 0, "batch_size": 128, "threads": 4, "flash_attention": True,
-             "use_mmap": False, "min_p": 0.05, "repeat_penalty": 1.1}
-    mlx = {"cache_limit_mb": 64, "min_p": 0.1, "repetition_penalty": 1.2}
+             "use_mmap": False, "min_p": 0.05, "repeat_penalty": 1.1, "seed": 42}
+    mlx = {"cache_limit_mb": 64, "min_p": 0.1, "repetition_penalty": 1.2, "seed": 0}
     for engine, options in (("llama_cpp", llama), ("mlx", mlx), ("llama_cpp", None)):
         w = WorkerProc(tmp_path)
         try:
@@ -210,7 +212,7 @@ def test_engine_options_reach_the_engine_and_are_checked(tmp_path: Path) -> None
     assert logged[1] == {"engine": "mlx", "options": mlx}
     # No options: the engine's defaults (the same as the core's setting defaults).
     assert logged[2]["options"] == {"gpu_layers": -1, "batch_size": 512, "threads": 0, "flash_attention": False,
-                                    "use_mmap": True, "min_p": 0.0, "repeat_penalty": 1.0}
+                                    "use_mmap": True, "min_p": 0.0, "repeat_penalty": 1.0, "seed": -1}
 
     bad: list[tuple[str, Any]] = [
         ("llama_cpp", {"gpu_layers": -2}),
@@ -219,6 +221,8 @@ def test_engine_options_reach_the_engine_and_are_checked(tmp_path: Path) -> None
         ("llama_cpp", {"min_p": "0.1"}),
         ("llama_cpp", {"cache_limit_mb": 64}),  # an MLX option is not a llama.cpp option
         ("mlx", {"repetition_penalty": 0.5}),
+        ("mlx", {"seed": -2}),
+        ("llama_cpp", {"seed": 2**31}),
         ("mlx", {"flash_attention": True}),
         ("mlx", ["not", "an", "object"]),
         ("whatever", {}),
@@ -234,3 +238,89 @@ def test_engine_options_reach_the_engine_and_are_checked(tmp_path: Path) -> None
         finally:
             w.close()
     assert len(log.read_text().splitlines()) == 3  # refused before anything was loaded
+
+
+# --------------------------------------------------------------------------- inference pacing
+
+
+def timed_generation(worker: WorkerProc, gen_id: str, max_tokens: int, pace_ms: int,
+                     change: tuple[int, int] | None = None) -> tuple[list[float], dict[str, Any]]:
+    """Generate with a pause of ``pace_ms`` between steps; returns chunk arrival times and ``done``.
+    ``change`` = (after this many chunks, new pause) sends a ``pace`` command mid-generation."""
+    worker.send({"op": "generate", "id": gen_id, "messages": [{"role": "user", "content": "go"}],
+                 "temperature": 0.0, "top_p": 1.0, "top_k": 0, "max_tokens": max_tokens, "json_schema": None,
+                 "pace_ms": pace_ms})
+    times: list[float] = []
+    while (event := worker.next())["ev"] == "chunk":
+        times.append(time.monotonic())
+        if change is not None and len(times) == change[0]:
+            worker.send({"op": "pace", "id": gen_id, "pace_ms": change[1]})
+    assert event["ev"] == "done", event
+    return times, event
+
+
+def test_pacing_spaces_steps_and_can_change_mid_generation(worker: WorkerProc, tmp_path: Path) -> None:
+    worker.next()
+    load(worker, spec(tmp_path, reply="abc", never_stop=True))
+    times, done = timed_generation(worker, "g0", 10, 0)
+    assert "paused_ms" not in done and done["completion_tokens"] == 10
+    times, done = timed_generation(worker, "g1", 10, 50)
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    assert min(gaps) >= 0.045, gaps  # chunks are spaced, not buffered and sent in a burst
+    assert done["paused_ms"] >= 9 * 45 and done["completion_tokens"] == 10
+    # Faster under the same generation once the pressure drops.
+    times, done = timed_generation(worker, "g2", 12, 200, change=(2, 0))
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    assert gaps[0] >= 0.18 and max(gaps[3:]) < 0.1, gaps
+    # Out-of-range or malformed pauses are clamped / ignored, never trusted.
+    _, done = timed_generation(worker, "g3", 2, "9" * 4)  # type: ignore[arg-type]
+    assert "paused_ms" not in done
+    worker.send({"op": "pace", "id": "no-such-generation", "pace_ms": 100})  # ignored
+
+
+def test_cancel_ends_a_pause_at_once(worker: WorkerProc, tmp_path: Path) -> None:
+    worker.next()
+    load(worker, spec(tmp_path, reply="abc", never_stop=True))
+    worker.send({"op": "generate", "id": "g1", "messages": [{"role": "user", "content": "go"}],
+                 "temperature": 0.0, "top_p": 1.0, "top_k": 0, "max_tokens": 100, "json_schema": None,
+                 "pace_ms": 1000})
+    assert worker.next()["ev"] == "chunk"  # now pausing for a second
+    started = time.monotonic()
+    worker.send({"op": "cancel", "id": "g1"})
+    done = worker.next()
+    assert done["ev"] == "done" and done["finish_reason"] == "cancelled"
+    assert time.monotonic() - started < 0.5
+    # The engine and its state are fine afterwards.
+    generate(worker, "g2", "hi", max_tokens=3)
+    while (event := worker.next())["ev"] == "chunk":
+        pass
+    assert event["ev"] == "done" and event["completion_tokens"] == 3
+
+
+def test_pacing_lowers_the_engines_cpu_use(tmp_path: Path) -> None:
+    """The pause suspends the engine: the same work is spread over more time, so the engine's CPU
+    utilization (CPU time / wall time) falls. Output buffering would leave it at ~100 %."""
+    model = spec(tmp_path, reply="abc", never_stop=True, token_work=0.02)
+    results = {}
+    for pace in (0, 60):
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        w = WorkerProc(tmp_path)
+        try:
+            w.next()
+            assert load(w, model)["ev"] == "loaded"
+            started = time.monotonic()
+            times, done = timed_generation(w, "g", 15, pace)
+            wall = time.monotonic() - started
+            w.send({"op": "shutdown"})
+            while w.next()["ev"] != "bye":
+                pass
+            w.proc.wait(10)
+        finally:
+            w.close()
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        cpu = (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)
+        results[pace] = (cpu, wall, cpu / wall)
+    (cpu0, wall0, util0), (cpu1, wall1, util1) = results[0], results[60]
+    assert wall1 > wall0 + 15 * 0.05
+    assert cpu1 < cpu0 * 1.5  # the same work, not more
+    assert util1 < util0 * 0.6, results

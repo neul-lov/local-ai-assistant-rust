@@ -99,6 +99,7 @@ fi
 # ---- Python engines
 if [ -n "$python" ] && "$python" -c 'import pytest' >/dev/null 2>&1; then
     step "engines tests" env PYTHONPATH="$ROOT/core/engines/src" "$python" -m pytest -q "$ROOT/core/engines/tests"
+    step "inference pacing benchmark (fake engine)" "$python" "$ROOT/scripts/bench_throttling.py" --tokens 20 --paces 0,60
     if [ "$soak" = 1 ]; then
         step "engine worker leak audit (2000 rounds)" env LAI_SOAK_ROUNDS=2000 PYTHONPATH="$ROOT/core/engines/src" "$python" -m pytest -q "$ROOT/core/engines/tests/test_leaks.py"
     fi
@@ -109,7 +110,8 @@ if [ -n "$python" ] && "$python" -m mypy --version >/dev/null 2>&1; then
     mypy_engines() { (cd "$ROOT/core/engines" && "$python" -m mypy); }
     step "mypy --strict (engines and their tests)" mypy_engines
     step "mypy --strict (Python scripts)" "$python" -m mypy --strict --python-version 3.12 \
-        --ignore-missing-imports "$ROOT/scripts/gen_reference.py" "$ROOT/scripts/tiny_models.py"
+        --ignore-missing-imports "$ROOT/scripts/gen_reference.py" "$ROOT/scripts/tiny_models.py" \
+        "$ROOT/scripts/bench_throttling.py"
 else
     skip "mypy --strict" "no Python with mypy; scripts/bootstrap.sh --dev"
 fi

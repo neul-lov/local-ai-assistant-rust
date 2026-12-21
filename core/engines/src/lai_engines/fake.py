@@ -8,7 +8,8 @@ like a broken model would::
       "reply": "text the model answers",   # streamed in 3-character tokens
       "replies": ["first", "second"],      # answered in order, one per generation, then "reply"
       "never_stop": false,                 # repeat the reply until max_tokens or cancel
-      "token_delay": 0.0,                  # seconds per token
+      "token_delay": 0.0,                  # seconds per token (sleeping: no CPU)
+      "token_work": 0.0,                   # seconds of busy CPU work per token (benchmarks)
       "load_delay": 0.0,                   # seconds spent "loading"
       "fail_load": null,                   # message: the load raises RuntimeError
       "fail_generate": null,               # message: generation raises RuntimeError
@@ -62,6 +63,14 @@ def approx_tokens(text: str) -> int:
 
 def split_tokens(text: str) -> list[str]:
     return [text[i : i + TOKEN_CHARS] for i in range(0, len(text), TOKEN_CHARS)]
+
+
+def busy(seconds: float) -> None:
+    """Burn CPU for ``seconds`` of process CPU time (a stand-in for one decode step)."""
+    end = time.process_time() + seconds
+    x = 0
+    while time.process_time() < end:
+        x = (x * 31 + 7) % 1_000_003
 
 
 def spec_path(path: str) -> Path:
@@ -123,6 +132,7 @@ class FakeEngine:
         pieces = split_tokens(reply)
         source: Iterator[str] = itertools.cycle(pieces) if spec.get("never_stop") else iter(pieces)
         delay = float(spec.get("token_delay") or 0.0)
+        work = float(spec.get("token_work") or 0.0)
         if spec.get("stdout_noise"):
             print("fake engine: generating (stdout noise)", flush=True)
         produced = 0
@@ -130,6 +140,8 @@ class FakeEngine:
         for piece in source:
             if delay:
                 time.sleep(delay)
+            if work:
+                busy(work)
             if cancelled():
                 reason = "cancelled"
                 break

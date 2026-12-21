@@ -476,6 +476,16 @@ fn registry() -> Vec<RegisteredSetting> {
         "llama.cpp: repetition penalty (1.0 = off). Applies on the next load.",
     );
     register(
+        "inference.llama_cpp.seed",
+        T::Int {
+            min: -1,
+            max: 2_147_483_647,
+        },
+        json!(-1),
+        "llama.cpp: sampling seed; the same prompt gives the same reply (-1 = random). Applies on the \
+         next load.",
+    );
+    register(
         "inference.mlx.cache_limit_mb",
         T::Int { min: 0, max: 8192 },
         json!(512),
@@ -500,6 +510,16 @@ fn registry() -> Vec<RegisteredSetting> {
         },
         json!(1.0),
         "MLX: repetition penalty (1.0 = off). Applies on the next load.",
+    );
+    register(
+        "inference.mlx.seed",
+        T::Int {
+            min: -1,
+            max: 2_147_483_647,
+        },
+        json!(-1),
+        "MLX: sampling seed; the same prompt gives the same reply (-1 = random). Applies on the next \
+         load.",
     );
     // --- resources
     register(
@@ -724,6 +744,28 @@ fn registry() -> Vec<RegisteredSetting> {
         "Close a browser session nobody used for this long.",
     );
     register(
+        "browser.downloads_enabled",
+        T::Bool,
+        json!(true),
+        "Let pages of agent tasks download files into the isolated downloads folder (never opened \
+         or run; only from origins the browser policy allows).",
+    );
+    register(
+        "browser.download_timeout_seconds",
+        T::Int {
+            min: 10,
+            max: 3_600,
+        },
+        json!(300),
+        "Cancel a download that has not finished after this long.",
+    );
+    register(
+        "browser.download_max_mb",
+        T::Int { min: 1, max: 4_096 },
+        json!(200),
+        "Cancel a download larger than this.",
+    );
+    register(
         "browser.navigation_retries",
         T::Int { min: 0, max: 5 },
         json!(2),
@@ -778,7 +820,7 @@ mod tests {
             .iter()
             .map(|d| d.key.as_str())
             .collect();
-        assert_eq!(keys.len(), 55);
+        assert_eq!(keys.len(), 60);
         assert_eq!(keys[0], "ui.launch_at_login");
         assert_eq!(keys[keys.len() - 1], "ui.approval_disconnect_grace_seconds");
         for d in setting_definitions() {

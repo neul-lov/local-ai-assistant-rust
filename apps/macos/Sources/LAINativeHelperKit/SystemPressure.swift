@@ -18,10 +18,16 @@ public struct PressureReading: Codable, Sendable, Equatable {
     public var powerSource: String
     public var batteryPercent: Int?
     public var lowPowerMode: Bool
+    /// Device-wide GPU busy fraction (0...1), nil when it could not be read (see `GPUActivity`).
+    public var gpuUtilization: Double?
+    /// GPU busy fraction of other processes (0...1), nil when it could not be told apart.
+    public var gpuOtherUtilization: Double?
+    public var gpuMemoryInUseBytes: Int64?
 
     public init(memoryPressure: String, memoryTotalBytes: Int64, memoryAvailableBytes: Int64,
                 cpuLoad: Double, thermalState: String, powerSource: String, batteryPercent: Int?,
-                lowPowerMode: Bool) {
+                lowPowerMode: Bool, gpuUtilization: Double? = nil, gpuOtherUtilization: Double? = nil,
+                gpuMemoryInUseBytes: Int64? = nil) {
         self.memoryPressure = memoryPressure
         self.memoryTotalBytes = memoryTotalBytes
         self.memoryAvailableBytes = memoryAvailableBytes
@@ -30,6 +36,9 @@ public struct PressureReading: Codable, Sendable, Equatable {
         self.powerSource = powerSource
         self.batteryPercent = batteryPercent
         self.lowPowerMode = lowPowerMode
+        self.gpuUtilization = gpuUtilization
+        self.gpuOtherUtilization = gpuOtherUtilization
+        self.gpuMemoryInUseBytes = gpuMemoryInUseBytes
     }
 
     enum CodingKeys: String, CodingKey {
@@ -41,6 +50,9 @@ public struct PressureReading: Codable, Sendable, Equatable {
         case powerSource = "power_source"
         case batteryPercent = "battery_percent"
         case lowPowerMode = "low_power_mode"
+        case gpuUtilization = "gpu_utilization"
+        case gpuOtherUtilization = "gpu_other_utilization"
+        case gpuMemoryInUseBytes = "gpu_memory_in_use_bytes"
     }
 
     /// `battery_percent` is always present (null without a battery), as the core expects.
@@ -54,6 +66,9 @@ public struct PressureReading: Codable, Sendable, Equatable {
         try c.encode(powerSource, forKey: .powerSource)
         try c.encode(batteryPercent, forKey: .batteryPercent)
         try c.encode(lowPowerMode, forKey: .lowPowerMode)
+        try c.encode(gpuUtilization, forKey: .gpuUtilization)
+        try c.encode(gpuOtherUtilization, forKey: .gpuOtherUtilization)
+        try c.encode(gpuMemoryInUseBytes, forKey: .gpuMemoryInUseBytes)
     }
 }
 
@@ -62,9 +77,15 @@ public struct PressureReading: Codable, Sendable, Equatable {
 /// (`ProcessInfo.thermalState`) and the power source / battery (IOKit power sources). Every read
 /// is a cheap system call; nothing is kept between readings and nothing needs a permission.
 public enum SystemPressure {
-    public static func read() -> PressureReading {
+    /// Kept for the helper's lifetime: the other apps' GPU share is a difference between readings.
+    public static let gpu = GPUActivity()
+
+    /// `excluding`: the assistant's own processes, left out of the other apps' GPU share (this
+    /// helper is always left out too).
+    public static func read(excluding own: Set<Int32> = []) -> PressureReading {
         let info = ProcessInfo.processInfo
         let (source, percent) = power()
+        let gpuReading = gpu.read(excluding: own.union([getpid()]))
         return PressureReading(
             memoryPressure: memoryPressure(),
             memoryTotalBytes: Int64(clamping: info.physicalMemory),
@@ -73,7 +94,10 @@ public enum SystemPressure {
             thermalState: thermalName(info.thermalState),
             powerSource: source,
             batteryPercent: percent,
-            lowPowerMode: info.isLowPowerModeEnabled
+            lowPowerMode: info.isLowPowerModeEnabled,
+            gpuUtilization: gpuReading.utilization,
+            gpuOtherUtilization: gpuReading.otherUtilization,
+            gpuMemoryInUseBytes: gpuReading.memoryInUseBytes
         )
     }
 

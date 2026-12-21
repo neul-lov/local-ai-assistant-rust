@@ -121,6 +121,7 @@ fn request(text: &str, max_tokens: i64) -> GenerationRequest {
         top_k: 0,
         max_tokens,
         json_schema: None,
+        pace_ms: 0,
     }
 }
 
@@ -257,11 +258,13 @@ async fn engine_options_reach_the_worker_and_bad_ones_are_refused() {
                 use_mmap: false,
                 min_p: 0.05,
                 repeat_penalty: 1.15,
+                seed: 7,
             },
             mlx: MlxOptions {
                 cache_limit_mb: 128,
                 min_p: 0.1,
                 repetition_penalty: 1.3,
+                seed: -1,
             },
         };
         for engine in [ModelEngine::LlamaCpp, ModelEngine::Mlx] {
@@ -285,9 +288,9 @@ async fn engine_options_reach_the_worker_and_bad_ones_are_refused() {
             vec![
                 json!({"engine": "llama_cpp", "options": {
                     "gpu_layers": 20, "batch_size": 256, "threads": 6, "flash_attention": true,
-                    "use_mmap": false, "min_p": 0.05, "repeat_penalty": 1.15}}),
+                    "use_mmap": false, "min_p": 0.05, "repeat_penalty": 1.15, "seed": 7}}),
                 json!({"engine": "mlx", "options": {
-                    "cache_limit_mb": 128, "min_p": 0.1, "repetition_penalty": 1.3}}),
+                    "cache_limit_mb": 128, "min_p": 0.1, "repetition_penalty": 1.3, "seed": -1}}),
             ]
         );
 
@@ -305,6 +308,54 @@ async fn engine_options_reach_the_worker_and_bad_ones_are_refused() {
         assert_eq!(err.code, ErrorCode::ValidationFailed);
         assert!(!host.alive() && host.pid().is_none());
         assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn paced_generation_spaces_steps_and_follows_a_new_pace() {
+    run(async {
+        let fx = Fixture::new();
+        let host = fx.host();
+        let model = fx.model(json!({"reply": "abc", "never_stop": true}));
+        host.load(load_spec(&model, 2048)).await.unwrap();
+        let mut req = request("go", 12);
+        req.pace_ms = 150;
+        let id = req.id;
+        let mut stream = host.generate(req).await.unwrap();
+        let mut times = Vec::new();
+        let done = loop {
+            let chunk = stream.next().await.unwrap().unwrap();
+            if chunk.finished {
+                break chunk;
+            }
+            times.push(std::time::Instant::now());
+            if times.len() == 2 {
+                host.set_pace(id, 0).await; // the pressure dropped
+            }
+        };
+        assert_eq!(done.completion_tokens, Some(12));
+        let gaps: Vec<Duration> = times.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(gaps[0] >= Duration::from_millis(130), "{gaps:?}");
+        assert!(gaps[3..].iter().all(|g| *g < Duration::from_millis(100)), "{gaps:?}");
+        // A pause is capped by the host (MAX_TOKEN_PAUSE_MS) and a cancel ends it at once.
+        let mut req = request("go", 50);
+        req.pace_ms = 60_000;
+        let id = req.id;
+        let mut stream = host.generate(req).await.unwrap();
+        assert!(!stream.next().await.unwrap().unwrap().finished);
+        let started = std::time::Instant::now();
+        host.cancel(id).await;
+        let last = loop {
+            let chunk = stream.next().await.unwrap().unwrap();
+            if chunk.finished {
+                break chunk;
+            }
+        };
+        assert_eq!(last.finish_reason, Some(FinishReason::Cancelled));
+        assert!(started.elapsed() < Duration::from_millis(900));
+        host.set_pace(Uuid::new_v4(), 10).await; // unknown generation: ignored
+        host.shutdown(10.0).await;
     })
     .await;
 }

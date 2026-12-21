@@ -41,6 +41,7 @@ class LlamaCppOptions:
     use_mmap: bool = True
     min_p: float = 0.0
     repeat_penalty: float = 1.0
+    seed: int = -1
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,13 +51,18 @@ class MlxOptions:
     cache_limit_mb: int = 512
     min_p: float = 0.0
     repetition_penalty: float = 1.0
+    seed: int = -1
 
+
+#: Largest sampling seed (both engines take a 32-bit seed); -1 = random.
+MAX_SEED: Final[int] = 2_147_483_647
 
 _INT_RANGES: Final[dict[str, tuple[int, int]]] = {
     "gpu_layers": (-1, 999),
     "batch_size": (32, 4096),
     "threads": (0, 128),
     "cache_limit_mb": (0, 8192),
+    "seed": (-1, MAX_SEED),
 }
 _FLOAT_RANGES: Final[dict[str, tuple[float, float]]] = {
     "min_p": (0.0, 1.0),
@@ -230,6 +236,9 @@ class MlxEngine:
         prompt = self._encode(fitted)
         max_tokens = min(params.max_tokens, self.context_length - len(prompt))
         options = self.options
+        if options.seed >= 0:
+            # Each reply starts from the same random state: same prompt + settings -> same reply.
+            self._mx.random.seed(options.seed)
         sampler = make_sampler(
             temp=params.temperature, top_p=params.top_p, top_k=params.top_k, min_p=options.min_p
         )
@@ -267,6 +276,10 @@ class MlxEngine:
 # --------------------------------------------------------------------------- llama.cpp
 
 
+#: llama-cpp-python's own "random seed" value (``LLAMA_DEFAULT_SEED``, 0xFFFFFFFF).
+LLAMA_DEFAULT_SEED: Final[int] = 0xFFFFFFFF
+
+
 class LlamaCppEngine:
     def __init__(self, path: str, context_length: int, options: LlamaCppOptions | None = None) -> None:
         from llama_cpp import Llama
@@ -282,6 +295,7 @@ class LlamaCppEngine:
             n_threads=opts.threads or None,
             flash_attn=opts.flash_attention,
             use_mmap=opts.use_mmap,
+            seed=opts.seed if opts.seed >= 0 else LLAMA_DEFAULT_SEED,
             verbose=False,
         )
         self.context_length = context_length
@@ -325,6 +339,9 @@ class LlamaCppEngine:
         from llama_cpp.llama_grammar import LlamaGrammar
 
         grammar = LlamaGrammar.from_json_schema(json_schema, verbose=False) if json_schema else None
+        if self.options.seed >= 0:
+            # Each reply starts from the same sampler state: same prompt + settings -> same reply.
+            self._llm.set_seed(self.options.seed)
         reserve = min(params.max_tokens, self.context_length // 2)
         fitted, _ = fit_messages(messages, self._count, self.context_length - reserve)
         formatted = self._format(fitted)
