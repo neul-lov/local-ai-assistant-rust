@@ -79,10 +79,7 @@ pub fn find_bundle_engines(exe: &Path) -> Option<PathBuf> {
         return None;
     }
     let engines = contents.join("Resources/engines");
-    engines
-        .join("src/lai_engines")
-        .is_dir()
-        .then_some(engines)
+    engines.join("src/lai_engines").is_dir().then_some(engines)
 }
 
 /// How the engine worker is started: the interpreter and, when the engines' sources are known,
@@ -98,7 +95,10 @@ pub struct EnginePython {
 /// (looked up on `PATH`). A packaged app is checked first: its sources are the ones it shipped.
 pub fn engine_python(exe: Option<&Path>, env: &HashMap<String, String>) -> EnginePython {
     let (venv, src) = match exe.and_then(find_bundle_engines) {
-        Some(engines) => (Some(engines.join("venv/bin/python")), Some(engines.join("src"))),
+        Some(engines) => (
+            Some(engines.join("venv/bin/python")),
+            Some(engines.join("src")),
+        ),
         None => match exe.and_then(find_repo_root) {
             Some(root) => (
                 Some(root.join(".venv/bin/python")),
@@ -268,7 +268,10 @@ mod tests {
         std::fs::create_dir_all(contents.join("Resources/engines/venv/bin")).unwrap();
         std::fs::write(contents.join("Resources/engines/venv/bin/python"), "").unwrap();
         let found = engine_python(Some(&exe), &HashMap::new());
-        assert_eq!(found.python, contents.join("Resources/engines/venv/bin/python"));
+        assert_eq!(
+            found.python,
+            contents.join("Resources/engines/venv/bin/python")
+        );
         // Not a bundle layout: nothing found.
         assert_eq!(find_bundle_engines(&dir.path().join("lai-core")), None);
     }

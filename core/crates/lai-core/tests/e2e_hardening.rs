@@ -105,7 +105,9 @@ async fn a_killed_core_leaves_no_orphans_and_recovers_on_restart() {
     let mut child = serve(&base);
     let client = ready(&base, &mut child).await;
     load(&client, "tiny.gguf", Some(small_params())).await;
-    let worker = status(&client).await["worker_pid"].as_i64().expect("worker pid");
+    let worker = status(&client).await["worker_pid"]
+        .as_i64()
+        .expect("worker pid");
     let started = ok(
         &client,
         "agent.run",
@@ -135,7 +137,10 @@ async fn a_killed_core_leaves_no_orphans_and_recovers_on_restart() {
     let health = ok(&client, "system.health", json!({})).await;
     assert_eq!(health["status"], "ok", "{health}");
     let detail = ok(&client, "agent.get", json!({"task_id": task_id})).await;
-    assert_eq!(detail["detail"]["task"]["status"], "interrupted", "{detail}");
+    assert_eq!(
+        detail["detail"]["task"]["status"], "interrupted",
+        "{detail}"
+    );
     // The database survived the crash intact.
     let db = base.join("data/lai.sqlite3");
     let db = if db.exists() { db } else { find_db(&base) };
@@ -194,10 +199,20 @@ async fn a_corrupted_database_comes_back_from_the_latest_backup() {
         json!({"proposal": {"kind": "semantic", "subject": "user", "content": content,
                             "importance": 0.5, "tags": []}})
     };
-    let kept = ok(&client, "memory.remember", remember("사용자는 녹차를 좋아한다.")).await;
+    let kept = ok(
+        &client,
+        "memory.remember",
+        remember("사용자는 녹차를 좋아한다."),
+    )
+    .await;
     let kept = kept["result"]["memory"]["uid"].clone();
     ok(&client, "storage.backup", json!({})).await;
-    let lost = ok(&client, "memory.remember", remember("사용자는 홍차도 마신다.")).await;
+    let lost = ok(
+        &client,
+        "memory.remember",
+        remember("사용자는 홍차도 마신다."),
+    )
+    .await;
     let lost = lost["result"]["memory"]["uid"].clone();
     let path = app.settings.database_path();
     client.close().await;
@@ -214,18 +229,25 @@ async fn a_corrupted_database_comes_back_from_the_latest_backup() {
 
     let app = factory(tmp.path(), json!({})).await;
     let report = app.database.startup_report().unwrap();
-    assert_eq!(report.recovery.action, RecoveryAction::RestoredFromBackup, "{report:?}");
+    assert_eq!(
+        report.recovery.action,
+        RecoveryAction::RestoredFromBackup,
+        "{report:?}"
+    );
     assert!(!report.recovery.quarantined_files.is_empty());
-    assert!(report
-        .recovery
-        .quarantined_files
-        .iter()
-        .all(|f| f.exists()));
+    assert!(report.recovery.quarantined_files.iter().all(|f| f.exists()));
     assert_eq!(report.integrity, "ok");
     let client = connect(&app, "LocalAIAssistant").await;
-    assert_eq!(ok(&client, "system.health", json!({})).await["status"], "ok");
+    assert_eq!(
+        ok(&client, "system.health", json!({})).await["status"],
+        "ok"
+    );
     // The core backs up on a clean stop, so the newest backup (the one restored) holds both.
-    let restored = report.recovery.restored_from.clone().expect("restored from a backup");
+    let restored = report
+        .recovery
+        .restored_from
+        .clone()
+        .expect("restored from a backup");
     let newest = std::fs::read_dir(restored.parent().unwrap())
         .unwrap()
         .flatten()
@@ -241,7 +263,12 @@ async fn a_corrupted_database_comes_back_from_the_latest_backup() {
     // The audit log came back from the backup; the recovery itself is recorded on top of it.
     let audit = audit_types(&app).await;
     assert_eq!(
-        audit.iter().rev().take(3).filter(|t| *t == "storage.recovered").count(),
+        audit
+            .iter()
+            .rev()
+            .take(3)
+            .filter(|t| *t == "storage.recovered")
+            .count(),
         1,
         "{audit:?}"
     );
@@ -275,11 +302,21 @@ async fn only_the_token_holder_gets_in() {
     let mut forged: Vec<char> = token.expose_secret().chars().collect();
     forged[0] = if forged[0] == 'a' { 'b' } else { 'a' };
     let forged = SecretToken::new(forged.into_iter().collect::<String>());
-    assert!(IpcClient::connect(&socket, &forged, options()).await.is_err());
+    assert!(IpcClient::connect(&socket, &forged, options())
+        .await
+        .is_err());
     // The right one works.
-    let client = IpcClient::connect(&socket, &token, options()).await.unwrap();
-    assert_eq!(ok(&client, "system.ping", json!({"nonce": "x"})).await["nonce"], "x");
-    assert_eq!(ok(&client, "system.health", json!({})).await["status"], "ok");
+    let client = IpcClient::connect(&socket, &token, options())
+        .await
+        .unwrap();
+    assert_eq!(
+        ok(&client, "system.ping", json!({"nonce": "x"})).await["nonce"],
+        "x"
+    );
+    assert_eq!(
+        ok(&client, "system.health", json!({})).await["status"],
+        "ok"
+    );
     client.close().await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     let audit = audit_types(&app).await;
@@ -288,7 +325,9 @@ async fn only_the_token_holder_gets_in() {
     app.stop().await.unwrap();
     drop(app);
     let app = start(make_settings(tmp.path(), json!({}))).await;
-    assert!(IpcClient::connect(&socket, &token, options()).await.is_err());
+    assert!(IpcClient::connect(&socket, &token, options())
+        .await
+        .is_err());
     app.stop().await.unwrap();
 }
 
@@ -390,4 +429,3 @@ async fn secrets_never_reach_the_database_logs_or_audit() {
         }
     }
 }
-

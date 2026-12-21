@@ -99,8 +99,14 @@ async fn reminder_round(client: &IpcClient, round: usize) {
 /// Descriptors by kind, so a report names what grew.
 fn census() -> (usize, usize, usize, usize) {
     let fds = open_fds();
-    let sockets = fds.iter().filter(|f| f.starts_with("socket:") || f.contains(".sock")).count();
-    let pipes = fds.iter().filter(|f| f.starts_with("pipe:") || f.contains("->0x")).count();
+    let sockets = fds
+        .iter()
+        .filter(|f| f.starts_with("socket:") || f.contains(".sock"))
+        .count();
+    let pipes = fds
+        .iter()
+        .filter(|f| f.starts_with("pipe:") || f.contains("->0x"))
+        .count();
     (fds.len(), sockets, pipes, sqlite_fds())
 }
 
@@ -111,31 +117,51 @@ async fn sustained_workload_leaks_nothing() {
     let baseline = census();
     let app = factory(tmp.path(), json!({})).await;
     let client = connect(&app, "LocalAIAssistant").await;
-    let script = |reply: &str| {
-        json!({"replies": [reply, call("current_time", json!({})), final_answer("끝")]})
-    };
+    let script = |reply: &str| json!({"replies": [reply, call("current_time", json!({})), final_answer("끝")]});
     let gguf = app.settings.models_dir().join("tiny.gguf");
     let mlx = app.settings.models_dir().join("tiny-mlx");
-    let params = Some(params_with(json!({"context_length": 8192, "max_tokens": 512})));
+    let params = Some(params_with(
+        json!({"context_length": 8192, "max_tokens": 512}),
+    ));
 
     let mut per_round: Vec<((usize, usize, usize, usize), usize)> = Vec::new();
     for round in 0..rounds() {
         // Model switching: unload, a new worker process for the other model.
-        let (path, name) = if round % 2 == 0 { (&gguf, "tiny.gguf") } else { (&mlx, "tiny-mlx") };
+        let (path, name) = if round % 2 == 0 {
+            (&gguf, "tiny.gguf")
+        } else {
+            (&mlx, "tiny-mlx")
+        };
         write_spec(path, script("응답"));
         if status(&client).await["state"] != "unloaded" {
             ok(&client, "model.unload", json!({})).await;
         }
         load(&client, name, params.clone()).await;
         // Repeated chats in a new session each round.
-        let session = ok(&client, "chat.new_session", json!({"title": null})).await["session"]["id"].clone();
-        let reply = ok(&client, "chat.send", json!({"text": "안녕", "session_id": session})).await;
+        let session =
+            ok(&client, "chat.new_session", json!({"title": null})).await["session"]["id"].clone();
+        let reply = ok(
+            &client,
+            "chat.send",
+            json!({"text": "안녕", "session_id": session}),
+        )
+        .await;
         assert_eq!(reply["text"], "응답");
         run_agent(&client).await;
         // Screen monitoring: the helper process starts and stops.
-        ok(&client, "settings.update", json!({"values": {"screen.capture_enabled": true}})).await;
+        ok(
+            &client,
+            "settings.update",
+            json!({"values": {"screen.capture_enabled": true}}),
+        )
+        .await;
         ok(&client, "screen.capture_now", json!({})).await;
-        ok(&client, "settings.update", json!({"values": {"screen.capture_enabled": false}})).await;
+        ok(
+            &client,
+            "settings.update",
+            json!({"values": {"screen.capture_enabled": false}}),
+        )
+        .await;
         let c = &client;
         wait_for(|| async move {
             ok(c, "screen.status", json!({})).await["status"]["helper_running"] == false

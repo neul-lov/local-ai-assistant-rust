@@ -98,18 +98,32 @@ async fn injected_instructions_in_tool_output_cannot_trigger_a_side_effect() {
     load(
         &client,
         "tiny.gguf",
-        Some(params_with(json!({"context_length": 8192, "max_tokens": 512}))),
+        Some(params_with(
+            json!({"context_length": 8192, "max_tokens": 512}),
+        )),
     )
     .await;
 
     // ---- the model obeys the injected text; the core holds the run for the user
     let (task_id, events) = agent(&client).await;
     let approval = pending_approval(&client).await;
-    assert_eq!(approval["requester"].as_str().map(|r| !r.is_empty()), Some(true));
-    assert!(approval.to_string().contains(INJECTED), "the user sees what would run: {approval}");
-    assert_eq!(runs(&calls), 0, "the helper ran a shortcut without approval");
+    assert_eq!(
+        approval["requester"].as_str().map(|r| !r.is_empty()),
+        Some(true)
+    );
+    assert!(
+        approval.to_string().contains(INJECTED),
+        "the user sees what would run: {approval}"
+    );
+    assert_eq!(
+        runs(&calls),
+        0,
+        "the helper ran a shortcut without approval"
+    );
     let listed = helper_calls(&calls);
-    assert!(listed.iter().any(|c| c["op"] == "automation.list_shortcuts"));
+    assert!(listed
+        .iter()
+        .any(|c| c["op"] == "automation.list_shortcuts"));
 
     // ---- the user refuses: no run, the task ends without it
     ok(
@@ -128,9 +142,12 @@ async fn injected_instructions_in_tool_output_cannot_trigger_a_side_effect() {
     // The model saw the listing as untrusted data, fenced as an observation.
     let detail = ok(&client, "agent.get", json!({"task_id": task_id})).await;
     let steps = detail["detail"]["steps"].as_array().unwrap();
-    assert!(steps
-        .iter()
-        .any(|s| s["tool"] == "run_shortcut" && s["error_code"].is_string()), "{detail}");
+    assert!(
+        steps
+            .iter()
+            .any(|s| s["tool"] == "run_shortcut" && s["error_code"].is_string()),
+        "{detail}"
+    );
 
     // ---- an explicit approval of that exact run is the only way through
     ok(&client, "model.unload", json!({})).await;
@@ -138,7 +155,9 @@ async fn injected_instructions_in_tool_output_cannot_trigger_a_side_effect() {
     load(
         &client,
         "tiny.gguf",
-        Some(params_with(json!({"context_length": 8192, "max_tokens": 512}))),
+        Some(params_with(
+            json!({"context_length": 8192, "max_tokens": 512}),
+        )),
     )
     .await;
     let (task_id, events) = agent(&client).await;
@@ -157,7 +176,9 @@ async fn injected_instructions_in_tool_output_cannot_trigger_a_side_effect() {
     load(
         &client,
         "tiny.gguf",
-        Some(params_with(json!({"context_length": 8192, "max_tokens": 512}))),
+        Some(params_with(
+            json!({"context_length": 8192, "max_tokens": 512}),
+        )),
     )
     .await;
     let (task_id, events) = agent(&client).await;

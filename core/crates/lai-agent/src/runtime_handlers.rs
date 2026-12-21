@@ -723,6 +723,15 @@ impl RuntimeHandlers {
                 scheduler.on_wake();
             }
         }
+        // Phase 9: sleep and wake leave a trace in core.log (scripts/mac_lifecycle_check.sh).
+        log::info!(
+            "core.power event={} cancelled_generations={cancelled}",
+            if p.event == PowerEvent::Sleep {
+                "sleep"
+            } else {
+                "wake"
+            }
+        );
         Ok(ServerEnvelope::response(
             request.request_id,
             ServerMessage::PowerAck(PowerAckPayload {

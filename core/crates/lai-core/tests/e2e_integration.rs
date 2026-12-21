@@ -72,9 +72,20 @@ async fn every_component_end_to_end_then_clean_shutdown_and_restart() {
         .map(|c| c["name"].as_str().unwrap())
         .collect();
     let expected = [
-        "instance_lock", "database", "audit_marker", "settings", "resource_governor",
-        "model_runtime", "browser", "screen", "keychain", "accounts", "ui_notifications",
-        "scheduler", "automation", "ipc_server",
+        "instance_lock",
+        "database",
+        "audit_marker",
+        "settings",
+        "resource_governor",
+        "model_runtime",
+        "browser",
+        "screen",
+        "keychain",
+        "accounts",
+        "ui_notifications",
+        "scheduler",
+        "automation",
+        "ipc_server",
     ];
     assert_eq!(names, expected, "components in start order");
     assert!(health["components"]
@@ -93,7 +104,9 @@ async fn every_component_end_to_end_then_clean_shutdown_and_restart() {
     load(
         &client,
         "tiny.gguf",
-        Some(params_with(json!({"context_length": 8192, "max_tokens": 512}))),
+        Some(params_with(
+            json!({"context_length": 8192, "max_tokens": 512}),
+        )),
     )
     .await;
     let reply = ok(&client, "chat.send", json!({"text": "안녕하세요"})).await;
@@ -138,7 +151,10 @@ async fn every_component_end_to_end_then_clean_shutdown_and_restart() {
     )
     .await;
     let captured = ok(&client, "screen.capture_now", json!({})).await;
-    assert!(captured.to_string().contains("Integration notes"), "{captured}");
+    assert!(
+        captured.to_string().contains("Integration notes"),
+        "{captured}"
+    );
     ok(
         &client,
         "settings.update",
@@ -232,7 +248,10 @@ async fn every_component_end_to_end_then_clean_shutdown_and_restart() {
     )
     .await;
     let text = history.to_string();
-    assert!(text.contains("안녕하세요") && text.contains("반가워요."), "{history}");
+    assert!(
+        text.contains("안녕하세요") && text.contains("반가워요."),
+        "{history}"
+    );
     let got = ok(&client, "memory.get", json!({"uid": memory_id})).await;
     assert!(got.to_string().contains("플랫화이트"));
     let detail = ok(&client, "agent.get", json!({"task_id": task_id})).await;

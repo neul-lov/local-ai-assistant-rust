@@ -1,0 +1,40 @@
+# Every push and pull request: the platform-independent part of scripts/verify.sh on Linux
+# (Rust tests, IPC schema check, Python engines, packaging lint, bundle layout).
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      - name: Python test tools
+        run: python -m pip install pytest
+      - name: verify
+        env:
+          PYTHON: python
+          LAI_TEST_PYTHON: python
+        run: scripts/verify.sh --app --keep-going
+      - name: verify log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-log-linux
+          path: dist/verify-*.log

@@ -11,8 +11,8 @@ use serde_json::json;
 use lai_contracts::audit::{AuditEvent, AuditOutcome, AuditSink};
 use lai_contracts::dispatch::HealthProvider;
 use lai_contracts::errors::{json_list, ErrorKind, LaiError, LaiResult};
-use lai_contracts::{json_map, JsonMap};
 use lai_contracts::lifecycle::{Component, ComponentHealth, ComponentState, HealthCheck};
+use lai_contracts::{json_map, JsonMap};
 
 use crate::util::python_error_type;
 

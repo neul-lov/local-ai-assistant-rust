@@ -16,6 +16,8 @@ Scheduler), Phase 8 (Resource Governor) and Phase 8.5 (Korean embeddings and hyb
 this repository only, see [docs/PHASE5_REPORT.md](docs/PHASE5_REPORT.md),
 [docs/PHASE6_REPORT.md](docs/PHASE6_REPORT.md), [docs/PHASE7_REPORT.md](docs/PHASE7_REPORT.md),
 [docs/PHASE8_REPORT.md](docs/PHASE8_REPORT.md) and [docs/PHASE8_5_REPORT.md](docs/PHASE8_5_REPORT.md).
+Phase 9 (integration and production hardening: launch modes, app bundle and DMG, leak and
+recovery audits, `scripts/verify.sh`) is described in [docs/PHASE9_REPORT.md](docs/PHASE9_REPORT.md).
 Differences from the Python core are listed in [docs/PORTING.md](docs/PORTING.md).
 
 ## Layout
@@ -26,7 +28,8 @@ Differences from the Python core are listed in [docs/PORTING.md](docs/PORTING.md
 | `core/engines/` | Python package `lai_engines`: the model engine worker (MLX / llama.cpp), started by the core |
 | `apps/macos/` | SwiftUI menu bar app and the Screen Engine helper `LAINativeHelper` (SwiftPM) |
 | `schemas/ipc/v1/` | IPC JSON Schemas and canonical examples |
-| `scripts/` | `bootstrap.sh`, `export_schemas.sh`, `tiny_models.py` |
+| `scripts/` | `bootstrap.sh`, `verify.sh`, `build_app.sh`, `gen_reference.py`, `export_schemas.sh`, `tiny_models.py` |
+| `packaging/macos/` | Info.plist template and the core's LaunchAgent plist |
 
 ## Setup
 
@@ -77,6 +80,7 @@ Models go in `~/Library/Application Support/LocalAIAssistant/models/` (a `.gguf`
 ## Test
 
 ```bash
+scripts/verify.sh                                           # everything this machine can check, one summary
 cd core && cargo test                                       # all crates (macOS-only tests are cfg'd or ignored elsewhere)
 cd core/engines && ../../.venv/bin/python -m pytest -q      # engine worker (install with --dev)
 cd apps/macos && swift test                                 # app; end-to-end suites need the built core and .venv
@@ -97,4 +101,8 @@ The Swift end-to-end suites are skipped (with a recorded reason) when `lai-core`
 * Phase 7 (this repository only): [Computer Control and Task Scheduler](docs/PHASE7_REPORT.md)
 * Phase 8 (this repository only): [Resource Governor](docs/PHASE8_REPORT.md)
 * Phase 8.5 (this repository only): [Korean embeddings and hybrid retrieval](docs/PHASE8_5_REPORT.md)
+* Phase 9 (this repository only): [Integration and production hardening](docs/PHASE9_REPORT.md)
+* Setup (development and packaged mode): [docs/SETUP.md](docs/SETUP.md)
+* Troubleshooting: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
+* IPC messages and database tables: [docs/REFERENCE.md](docs/REFERENCE.md)
 * IPC JSON Schemas: [schemas/ipc/v1](schemas/ipc/v1)

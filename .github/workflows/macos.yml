@@ -1,0 +1,71 @@
+# macOS: run by hand (Actions → macos → Run workflow) or on a version tag (v*).
+# Swift build and tests, the full verify with soak audits, then the .app and the DMG as
+# artifacts. The bundle is signed ad hoc unless a Developer ID is configured: add the secrets
+# MACOS_CERT_P12 (base64), MACOS_CERT_PASSWORD and MACOS_SIGN_IDENTITY to sign it.
+name: macos
+
+on:
+  workflow_dispatch:
+    inputs:
+      soak:
+        description: "Run the sustained-workload leak audits"
+        type: boolean
+        default: true
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      # Secrets are not readable in `if:`; job-level env makes "is it configured" testable.
+      MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+      MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+      MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      - name: bootstrap (core, engines venv with test models)
+        env:
+          PYTHON: python3.12
+        run: scripts/bootstrap.sh --dev --test-models
+      - name: signing identity (optional)
+        if: env.MACOS_CERT_P12 != ''
+        run: |
+          keychain="$RUNNER_TEMP/build.keychain"
+          security create-keychain -p ci "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p ci "$keychain"
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          security list-keychains -d user -s "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -s -k ci "$keychain"
+      - name: verify (Rust, Python, Swift, app and DMG)
+        env:
+          SOAK: ${{ github.event_name == 'push' || inputs.soak }}
+        run: |
+          args=(--app --keep-going)
+          [ "$SOAK" = true ] && args+=(--soak)
+          scripts/verify.sh "${args[@]}"
+      - name: signed build
+        if: env.MACOS_SIGN_IDENTITY != ''
+        run: scripts/build_app.sh --dmg --sign "$MACOS_SIGN_IDENTITY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-build
+          path: |
+            dist/*.dmg
+            dist/verify-*.log
