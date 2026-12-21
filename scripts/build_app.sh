@@ -134,16 +134,18 @@ plutil -lint "$contents/Info.plist" "$contents/Library/LaunchAgents/com.localaia
 
 echo "==> codesign ($sign)"
 runtime=()
-[ "$sign" != "-" ] && runtime=(--options runtime --timestamp)
+if [ "$sign" != "-" ]; then runtime=(--options runtime --timestamp); fi
+# `${runtime[@]+"${runtime[@]}"}` instead of `"${runtime[@]}"`: macOS /bin/bash 3.2 treats an empty
+# array as unset under `set -u` and would fail with "unbound variable" for ad-hoc signing (--sign -).
 # Inside out: embedded Python binaries and libraries, the helpers, then the app.
 if [ -d "$contents/Resources/engines/venv" ]; then
     find "$contents/Resources/engines/venv" -type f \( -name '*.so' -o -name '*.dylib' -o -perm -u+x \) \
         -exec sh -c 'file -b "$1" | grep -q Mach-O' _ {} \; -print0 \
-        | xargs -0 -I{} codesign --force --sign "$sign" "${runtime[@]}" {}
+        | xargs -0 -I{} codesign --force --sign "$sign" ${runtime[@]+"${runtime[@]}"} {}
 fi
-codesign --force --sign "$sign" "${runtime[@]}" "$contents/MacOS/lai-core"
-codesign --force --sign "$sign" "${runtime[@]}" "$contents/MacOS/LAINativeHelper"
-codesign --force --sign "$sign" "${runtime[@]}" "$app"
+codesign --force --sign "$sign" ${runtime[@]+"${runtime[@]}"} "$contents/MacOS/lai-core"
+codesign --force --sign "$sign" ${runtime[@]+"${runtime[@]}"} "$contents/MacOS/LAINativeHelper"
+codesign --force --sign "$sign" ${runtime[@]+"${runtime[@]}"} "$app"
 codesign --verify --deep --strict "$app"
 
 if [ "$dmg" = 1 ]; then
