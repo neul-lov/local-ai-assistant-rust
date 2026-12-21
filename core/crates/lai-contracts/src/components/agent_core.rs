@@ -20,6 +20,9 @@ crate::str_enum! {
         ChainBlocked = "CHAIN_BLOCKED",
         RepeatedCall = "REPEATED_CALL",
         Cancelled = "CANCELLED",
+        UserActive = "USER_ACTIVE",
+        AutomationUnavailable = "AUTOMATION_UNAVAILABLE",
+        ActionNotAllowed = "ACTION_NOT_ALLOWED",
     }
 }
 

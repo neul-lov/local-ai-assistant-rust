@@ -4,6 +4,7 @@
 pub mod account_tools;
 pub mod agent;
 mod args;
+pub mod automation_tools;
 pub mod browser;
 pub mod browser_tools;
 mod handler_util;
@@ -11,6 +12,8 @@ pub mod phase3_handlers;
 pub mod phase4_handlers;
 pub mod phase5_handlers;
 pub mod phase6_handlers;
+pub mod phase7_handlers;
 pub mod runtime_handlers;
+pub mod scheduler_runner;
 pub mod tools;
 mod util;

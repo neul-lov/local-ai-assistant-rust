@@ -126,7 +126,7 @@ public enum CoreRequests {
         TaskCancel.self, ApprovalsList.self, ApprovalDecide.self, PermissionsList.self,
         PermissionRevoke.self, ResourcesSnapshot.self, DashboardSnapshot.self, MemoryStatsGet.self,
         MemoryClear.self, Power.self,
-    ] + Phase3Requests.all + Phase4Requests.all + Phase5Requests.all + Phase6Requests.all
+    ] + Phase3Requests.all + Phase4Requests.all + Phase5Requests.all + Phase6Requests.all + Phase7Requests.all
 }
 
 /// Server events. `chat.delta` belongs to its request and comes before its response. Agent events
@@ -355,6 +355,7 @@ public struct ResourceSnapshot: WirePayload {
 public enum TaskKind: String, Codable, Sendable {
     case modelLoad = "model_load", modelUnload = "model_unload", modelSwitch = "model_switch"
     case generation, approvalWait = "approval_wait", agentTask = "agent_task", consolidation
+    case scheduledTask = "scheduled_task"
 }
 public enum TaskState: String, Codable, Sendable { case queued, running, cancelling }
 

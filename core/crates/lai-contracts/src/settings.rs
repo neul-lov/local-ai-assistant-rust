@@ -537,8 +537,8 @@ fn registry() -> Vec<RegisteredSetting> {
     register(
         "agent.tool_timeout_seconds",
         T::Int { min: 1, max: 120 },
-        json!(20),
-        "Upper bound on any single tool call.",
+        json!(30),
+        "Upper bound on any single tool call (also covers waiting for the user to pause before automation).",
     );
     // --- scheduled tasks
     register(

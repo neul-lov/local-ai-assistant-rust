@@ -1,0 +1,40 @@
+{
+  "payload": {
+    "task": {
+      "attempts": 1,
+      "created_at": "2026-12-21T09:30:15.123456Z",
+      "id": "11111111-2222-4333-8444-555555555555",
+      "last_error": null,
+      "last_run_at": "2026-12-21T22:00:00Z",
+      "next_run_at": "2026-12-22T22:00:00Z",
+      "paused": false,
+      "run_count": 1,
+      "spec": {
+        "arguments": {},
+        "enabled": true,
+        "expires_at": null,
+        "idempotency_key": "daily-backup",
+        "kind": "backup",
+        "max_runtime_seconds": 600,
+        "name": "매일 아침 백업",
+        "priority": 3,
+        "retry": {
+          "backoff_seconds": 60,
+          "max_attempts": 3
+        },
+        "trigger": {
+          "cron": "0 7 * * *",
+          "interval_seconds": null,
+          "run_at": null,
+          "timezone": "Asia/Seoul"
+        }
+      },
+      "status": "scheduled",
+      "updated_at": "2026-12-21T22:00:01.250000Z"
+    }
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-21T09:30:15.123456Z",
+  "type": "scheduler.task"
+}

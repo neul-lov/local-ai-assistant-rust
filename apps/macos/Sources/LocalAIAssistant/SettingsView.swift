@@ -18,6 +18,7 @@ struct SettingsView: View {
             ResourcesTab(state: state).tabItem { Label("Resources", systemImage: "memorychip") }
             MemoryTab(state: state).tabItem { Label("Memory", systemImage: "brain") }
             ScheduledTasksTab(state: state).tabItem { Label("Scheduled", systemImage: "calendar.badge.clock") }
+            AutomationTab(state: state).tabItem { Label("Automation", systemImage: "gearshape.2") }
             StartupTab(state: state).tabItem { Label("Startup", systemImage: "power") }
         }
         .frame(width: 620, height: 520)
@@ -602,24 +603,6 @@ struct MemoryTab: View {
         } message: {
             Text("This removes every chat session and message, every long-term memory, summary and agent task from this Mac. It cannot be undone.")
         }
-    }
-}
-
-struct ScheduledTasksTab: View {
-    @Bindable var state: AppState
-
-    var body: some View {
-        Form {
-            Section {
-                SettingToggle(state: state, key: "scheduler.enabled", title: "Run scheduled tasks")
-                SettingInt(state: state, key: "scheduler.max_concurrent_tasks", title: "At the same time", range: 1...4)
-                SettingToggle(state: state, key: "scheduler.run_on_battery", title: "Run on battery power")
-            } footer: {
-                Text("The task scheduler arrives in a later phase; these limits are stored now and applied by it. Tasks running now are in the dashboard.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .formStyle(.grouped)
     }
 }
 

@@ -111,6 +111,8 @@ fn serve_ping_health_and_sigterm() {
             "keychain",
             "accounts",
             "ui_notifications",
+            "scheduler",
+            "automation",
             "ipc_server"
         ]
     );

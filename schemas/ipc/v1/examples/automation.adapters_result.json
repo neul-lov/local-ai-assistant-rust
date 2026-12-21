@@ -1,0 +1,91 @@
+{
+  "payload": {
+    "adapters": [
+      {
+        "arguments_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "bundle_id": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "bundle_id"
+          ],
+          "type": "object"
+        },
+        "description": "Open an installed macOS app by its bundle identifier without bringing it to the front.",
+        "id": "open_app",
+        "requires_permission": null,
+        "side_effect": true,
+        "title": "Open an app"
+      },
+      {
+        "arguments_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "default": "",
+              "maxLength": 10000,
+              "type": "string"
+            },
+            "title": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "title"
+          ],
+          "type": "object"
+        },
+        "description": "Create a new note in the Notes app with a title and a plain-text body (fixed template, escaped arguments).",
+        "id": "create_note",
+        "requires_permission": "com.apple.Notes",
+        "side_effect": true,
+        "title": "Create a note"
+      },
+      {
+        "arguments_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "anyOf": [
+                {
+                  "maxLength": 4000,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "name": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "description": "Run one Shortcut from the user's library with optional text input. A shortcut can do anything; every run needs a fresh confirmation.",
+        "id": "run_shortcut",
+        "requires_permission": null,
+        "side_effect": true,
+        "title": "Run a shortcut"
+      }
+    ]
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-21T09:30:15.123456Z",
+  "type": "automation.adapters_result"
+}

@@ -401,3 +401,123 @@ mod keychain {
         keychain.stop().await;
     }
 }
+
+mod automation {
+    use super::*;
+    use lai_contracts::components::automation::AutomationBackend;
+    use lai_infra_screen::NativeAutomation;
+
+    fn auto_fixture(script: Value, idle: Duration) -> (Fixture, NativeAutomation) {
+        let f = Fixture::new(script);
+        let calls = f.dir.path().join("calls.jsonl");
+        let command = HelperCommand::new("/usr/bin/env")
+            .arg(format!(
+                "LAI_FAKE_HELPER_SCRIPT={}",
+                f.dir.path().join("script.json").display()
+            ))
+            .arg(format!(
+                "LAI_FAKE_HELPER_LOG={}",
+                f.dir.path().join("ops.log").display()
+            ))
+            .arg(format!("LAI_FAKE_HELPER_CALLS={}", calls.display()))
+            .arg("python3")
+            .arg(fake());
+        let auto = NativeAutomation::with_idle(Some(command), None, idle);
+        (f, auto)
+    }
+
+    #[tokio::test]
+    async fn speaks_the_automation_protocol() {
+        let (f, auto) = auto_fixture(
+            json!({
+                "idle_seconds": [0.4, 3.5],
+                "automation_permissions": {"accessibility": false, "automation_targets": []},
+            }),
+            Duration::from_secs(30),
+        );
+        assert!(auto.executable().is_some());
+        assert!(auto.running_pid().await.is_none());
+        assert_eq!(auto.idle_seconds().await.unwrap(), 0.4);
+        assert_eq!(auto.idle_seconds().await.unwrap(), 3.5);
+        let p = auto.permissions().await.unwrap();
+        assert!(!p.accessibility && p.automation_targets.is_empty());
+        let p = auto.request_permission("accessibility").await.unwrap();
+        assert!(p.accessibility);
+        let p = auto.request_permission("com.apple.Notes").await.unwrap();
+        assert_eq!(p.automation_targets, vec!["com.apple.Notes"]);
+        let apps = auto.list_apps().await.unwrap();
+        assert!(apps.iter().any(|a| a.bundle_id == "com.apple.Notes"));
+        let shortcuts = auto.list_shortcuts().await.unwrap();
+        assert_eq!(shortcuts[0].name, "텍스트를 알림으로");
+
+        let opened = auto.open_app("com.apple.Notes").await.unwrap();
+        assert_eq!(opened["opened"], true);
+        assert_eq!(opened["activated"], false);
+        let note = auto.create_note("제목", "본문").await.unwrap();
+        assert_eq!(note["title"], "제목");
+        let ran = auto.run_shortcut("집중 모드", Some("입력")).await.unwrap();
+        assert_eq!(ran["ran"], true);
+        let ran = auto.run_shortcut("집중 모드", None).await.unwrap();
+        assert_eq!(ran["input_chars"], 0);
+        // unknown apps and shortcuts are refused by the helper
+        assert_eq!(
+            auto.open_app("com.example.Missing").await.unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            auto.run_shortcut("없는 단축키", None).await.unwrap_err().code,
+            ErrorCode::NotFound
+        );
+
+        // The exact arguments reached the helper (an argv item / JSON string, never a shell).
+        let calls = std::fs::read_to_string(f.dir.path().join("calls.jsonl")).unwrap();
+        assert!(calls.contains("\"op\": \"automation.create_note\""), "{calls}");
+        assert!(calls.contains("제목") && calls.contains("본문"), "{calls}");
+        assert!(calls.contains("\"activate\": false"), "{calls}");
+
+        let pid = auto.running_pid().await.expect("helper runs");
+        assert!(alive(pid));
+        auto.stop().await;
+        assert!(eventually_dead(pid).await);
+        assert!(auto.running_pid().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn helper_errors_are_mapped_and_a_missing_helper_is_unavailable() {
+        let (_f, auto) = auto_fixture(
+            json!({
+                "error_on": {
+                    "automation.create_note": {"code": "permission_denied", "message": "Automation is not allowed"},
+                    "automation.run_shortcut": {"code": "unavailable", "message": "Shortcuts is not available"}
+                }
+            }),
+            Duration::from_secs(30),
+        );
+        let err = auto.create_note("x", "y").await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::PermissionDenied);
+        let err = auto.run_shortcut("집중 모드", None).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::AutomationUnavailable);
+        auto.stop().await;
+
+        let none = NativeAutomation::new(None, None);
+        assert_eq!(none.executable(), None);
+        assert_eq!(
+            none.idle_seconds().await.unwrap_err().code,
+            ErrorCode::AutomationUnavailable
+        );
+        assert!(none.running_pid().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_automation_helper_stops_when_idle() {
+        let (_f, auto) = auto_fixture(json!({}), Duration::from_millis(300));
+        assert_eq!(auto.idle_seconds().await.unwrap(), 10.0);
+        let pid = auto.running_pid().await.expect("helper runs");
+        assert!(alive(pid));
+        assert!(eventually_dead(pid).await, "idle helper still running");
+        assert!(auto.running_pid().await.is_none());
+        // It starts again on the next use.
+        assert_eq!(auto.idle_seconds().await.unwrap(), 10.0);
+        auto.stop().await;
+    }
+}

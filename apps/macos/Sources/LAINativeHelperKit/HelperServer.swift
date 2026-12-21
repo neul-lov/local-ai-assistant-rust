@@ -8,13 +8,15 @@ import Foundation
 public final class HelperServer: @unchecked Sendable {
     public let engine: CaptureEngine
     public let keychain: SecretVault
+    public let automation: AutomationEngine
     public let version: String
     private let writeLock = NSLock()
 
     public init(engine: CaptureEngine = CaptureEngine(), keychain: SecretVault = SystemKeychain(),
-                version: String = "1.0") {
+                automation: AutomationEngine = AutomationEngine(), version: String = "1.0") {
         self.engine = engine
         self.keychain = keychain
+        self.automation = automation
         self.version = version
     }
 
@@ -78,6 +80,30 @@ public final class HelperServer: @unchecked Sendable {
                 try KeychainNames.checkService(args.service)
                 let deleted = try keychain.deleteService(args.service)
                 return (try encodeOK(header.id, Deleted(deleted: deleted)), false)
+            // Phase 7: Computer Control (fixed, allowlisted automation only).
+            case "activity.idle_seconds":
+                return (try encodeOK(header.id, IdleReply(idleSeconds: automation.idleSeconds())), false)
+            case "automation.permissions":
+                return (try encodeOK(header.id, automation.permissionsState()), false)
+            case "automation.request_permission":
+                let args = try decoder.decode(WithArgs<AutomationTargetArgs>.self, from: line).args
+                return (try encodeOK(header.id, try automation.requestPermission(args.target)), false)
+            case "automation.list_apps":
+                return (try encodeOK(header.id, AutomationAppsReply(apps: automation.listApps())), false)
+            case "automation.list_shortcuts":
+                return (try encodeOK(header.id, AutomationShortcutsReply(shortcuts: try automation.listShortcuts())), false)
+            case "automation.open_app":
+                let args = try decoder.decode(WithArgs<AutomationOpenAppArgs>.self, from: line).args
+                let reply = try await automation.openApp(bundleID: args.bundleID, activate: args.activate ?? false)
+                return (try encodeOK(header.id, reply), false)
+            case "automation.create_note":
+                let args = try decoder.decode(WithArgs<AutomationCreateNoteArgs>.self, from: line).args
+                let reply = try await automation.createNote(title: args.title, body: args.body)
+                return (try encodeOK(header.id, reply), false)
+            case "automation.run_shortcut":
+                let args = try decoder.decode(WithArgs<AutomationRunShortcutArgs>.self, from: line).args
+                let reply = try automation.runShortcut(name: args.name, input: args.input)
+                return (try encodeOK(header.id, reply), false)
             case "shutdown":
                 return (try encodeOK(header.id, Empty()), true)
             default:
@@ -115,6 +141,14 @@ private struct Empty: Encodable {}
 private struct KeychainSetArgs: Decodable { let service: String; let account: String; let secret: String }
 private struct KeychainItemArgs: Decodable { let service: String; let account: String }
 private struct KeychainServiceArgs: Decodable { let service: String }
+private struct AutomationTargetArgs: Decodable { let target: String }
+private struct AutomationOpenAppArgs: Decodable {
+    let bundleID: String
+    let activate: Bool?
+    enum CodingKeys: String, CodingKey { case bundleID = "bundle_id", activate }
+}
+private struct AutomationCreateNoteArgs: Decodable { let title: String; let body: String }
+private struct AutomationRunShortcutArgs: Decodable { let name: String; let input: String? }
 /// `secret` is left out when there is none (the core reads a missing key as "no item").
 private struct SecretReply: Encodable {
     let secret: String?

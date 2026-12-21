@@ -104,6 +104,38 @@ pub fn engine_python(exe: Option<&Path>, env: &HashMap<String, String>) -> Engin
     EnginePython { python, env }
 }
 
+// --------------------------------------------------------------------------- battery (Phase 7)
+
+/// Whether the Mac is running on battery power right now (`pmset -g batt`), cached for 15 s.
+/// Always `false` on other platforms (desktop machines).
+pub fn on_battery() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::sync::{Mutex, OnceLock};
+        use std::time::{Duration, Instant};
+        static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(None));
+        let mut guard = cache.lock().expect("battery cache lock");
+        if let Some((at, value)) = *guard {
+            if at.elapsed() < Duration::from_secs(15) {
+                return value;
+            }
+        }
+        let value = std::process::Command::new("/usr/bin/pmset")
+            .args(["-g", "batt"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .is_some_and(|out| String::from_utf8_lossy(&out.stdout).contains("Battery Power"));
+        *guard = Some((Instant::now(), value));
+        value
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 // --------------------------------------------------------------------------- screen helper
 
 /// The native screen helper (`LAINativeHelper`): `$LAI_NATIVE_HELPER`, next to `exe`, then the

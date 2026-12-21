@@ -5,10 +5,12 @@
 //! interior locking, so all methods take `&self`.
 
 pub mod account_service;
+pub mod automation_service;
 pub mod chat_service;
 pub mod consolidation;
 pub mod content_safety;
 pub mod context_manager;
+pub mod cron;
 pub mod dispatcher;
 pub mod handlers;
 pub mod lifecycle;
@@ -19,6 +21,7 @@ pub mod memory_manager;
 pub mod model_service;
 pub mod notifications;
 pub mod permissions;
+pub mod scheduler_service;
 pub mod screen_service;
 pub mod settings_service;
 pub mod tasks;

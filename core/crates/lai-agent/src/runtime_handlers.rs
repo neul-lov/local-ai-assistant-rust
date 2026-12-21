@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use lai_application::automation_service::AutomationService;
 use lai_application::chat_service::ChatService;
 use lai_application::dispatcher::RequestRouter;
 use lai_application::expect_payload;
@@ -10,6 +11,7 @@ use lai_application::memory::ModelMemoryGovernor;
 use lai_application::memory_manager::MemoryManager;
 use lai_application::model_service::ModelService;
 use lai_application::permissions::PermissionService;
+use lai_application::scheduler_service::SchedulerService;
 use lai_application::settings_service::SettingsService;
 use lai_application::tasks::TaskRegistry;
 use lai_contracts::audit::{AuditEvent, AuditOutcome, AuditSink};
@@ -51,6 +53,9 @@ pub struct RuntimeHandlersConfig {
     pub models_dir: PathBuf,
     pub memory: Arc<MemoryManager>,
     pub agent: Option<AgentService>,
+    /// Phase 7: suspended on `system.power(sleep)` and woken on `wake`.
+    pub scheduler: Option<SchedulerService>,
+    pub automation: Option<AutomationService>,
 }
 
 pub struct RuntimeHandlers {
@@ -67,6 +72,8 @@ pub struct RuntimeHandlers {
     models_dir: PathBuf,
     memory: Arc<MemoryManager>,
     agent: Option<AgentService>,
+    scheduler: Option<SchedulerService>,
+    automation: Option<AutomationService>,
 }
 
 /// `Path(p).expanduser()`: a leading `~` becomes `$HOME`.
@@ -133,6 +140,8 @@ impl RuntimeHandlers {
             models_dir: config.models_dir,
             memory: config.memory,
             agent: config.agent,
+            scheduler: config.scheduler,
+            automation: config.automation,
         }
     }
 
@@ -699,8 +708,20 @@ impl RuntimeHandlers {
         let mut cancelled = 0;
         if p.event == PowerEvent::Sleep {
             cancelled = self.models.suspend().await;
+            if let Some(automation) = &self.automation {
+                automation.on_sleep();
+            }
+            if let Some(scheduler) = &self.scheduler {
+                scheduler.on_sleep();
+            }
         } else {
             self.models.resume().await;
+            if let Some(automation) = &self.automation {
+                automation.on_wake();
+            }
+            if let Some(scheduler) = &self.scheduler {
+                scheduler.on_wake();
+            }
         }
         Ok(ServerEnvelope::response(
             request.request_id,

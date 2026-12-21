@@ -10,15 +10,19 @@ use tokio::task::JoinHandle;
 
 use lai_agent::account_tools::build_account_tools;
 use lai_agent::agent::AgentService;
+use lai_agent::automation_tools::build_automation_tools;
 use lai_agent::browser::{BrowserConfig, BrowserManager, HostFactory};
 use lai_agent::browser_tools::build_browser_tools;
 use lai_agent::phase3_handlers::Phase3Handlers;
 use lai_agent::phase4_handlers::Phase4Handlers;
 use lai_agent::phase5_handlers::Phase5Handlers;
 use lai_agent::phase6_handlers::Phase6Handlers;
+use lai_agent::phase7_handlers::Phase7Handlers;
 use lai_agent::runtime_handlers::{RuntimeHandlers, RuntimeHandlersConfig};
+use lai_agent::scheduler_runner::AgentSchedulerRunner;
 use lai_agent::tools::{build_default_tools, ToolRegistry};
 use lai_application::account_service::{AccountGrants, AccountService, AccountServiceDeps};
+use lai_application::automation_service::{AutomationParams, AutomationService};
 use lai_application::chat_service::ChatService;
 use lai_application::consolidation::ConsolidationService;
 use lai_application::context_manager::ContextManager;
@@ -31,17 +35,20 @@ use lai_application::memory_manager::MemoryManager;
 use lai_application::model_service::ModelService;
 use lai_application::notifications::NotificationService;
 use lai_application::permissions::PermissionService;
+use lai_application::scheduler_service::{SchedulerDeps, SchedulerService};
 use lai_application::screen_service::ScreenService;
 use lai_application::settings_service::SettingsService;
 use lai_application::tasks::TaskRegistry;
 use lai_contracts::audit::AuditSink;
 use lai_contracts::components::browser::BrowserWorkerHost;
 use lai_contracts::components::context::ContextStore;
+use lai_contracts::components::automation::AutomationBackend;
 use lai_contracts::components::model_runtime::{EngineHostFactory, ModelCatalog};
 use lai_contracts::components::screen::{ScreenContextSource, ScreenHelperLauncher};
 use lai_contracts::errors::{LaiError, LaiResult};
 use lai_contracts::lifecycle::Component;
 use lai_contracts::security::PeerVerifier;
+use lai_contracts::storage::BackupService;
 use lai_contracts::version::CORE_VERSION;
 use lai_contracts::{json_map, JsonValue};
 use lai_infra_accounts::{GoogleOAuth, GoogleRest, TcpLoopbackListener};
@@ -49,11 +56,11 @@ use lai_infra_browser::{find_chromium, SubprocessBrowserHost, WorkerCommand};
 use lai_infra_db::{
     SqliteAccountStore, SqliteAgentStore, SqliteAuditLog, SqliteChatStore, SqliteContextStore,
     SqliteDatabase, SqliteMemoryStore, SqliteModelRegistry, SqliteNotificationOutbox,
-    SqlitePermissionGrantStore, SqliteSettingsStore,
+    SqlitePermissionGrantStore, SqliteSchedulerStore, SqliteSettingsStore,
 };
 use lai_infra_ipc::UnixSocketIpcServer;
 use lai_infra_models::{EngineHostConfig, FilesystemModelCatalog, SubprocessEngineHostFactory};
-use lai_infra_screen::{HelperCommand, NativeKeychain, SubprocessHelperLauncher};
+use lai_infra_screen::{HelperCommand, NativeAutomation, NativeKeychain, SubprocessHelperLauncher};
 use lai_infrastructure::logging::{log_exception, ExceptionInfo};
 use lai_infrastructure::{log_event, AppSettings};
 use lai_platform::paths::ensure_private_dir;
@@ -63,7 +70,7 @@ use lai_platform::process_memory::{
 use lai_platform::{require_darwin, DarwinPeerVerifier};
 
 use crate::adapters::{
-    engine_python, native_helper, process_env, KeychainComponent, ModelRegistryAdapter,
+    engine_python, native_helper, on_battery, process_env, KeychainComponent, ModelRegistryAdapter,
     ServerConnections,
 };
 
@@ -144,6 +151,8 @@ pub struct CoreApplication {
     pub screen: ScreenService,
     pub keychain: Arc<NativeKeychain>,
     pub accounts: AccountService,
+    pub scheduler: SchedulerService,
+    pub automation: AutomationService,
     pub agent_store: Arc<SqliteAgentStore>,
     pub agent: AgentService,
     pub context_store: Arc<SqliteContextStore>,
@@ -362,6 +371,32 @@ impl CoreApplication {
             }
             .boxed()
         }));
+
+        // ---- Phase 7: Computer Control (allowlisted automation) and Task Scheduler
+        let automation = AutomationService::new(
+            Self::automation_backend(&settings),
+            AutomationParams {
+                user_pause_seconds: settings.automation.user_pause_seconds,
+                max_wait_for_idle_seconds: settings.automation.max_wait_for_idle_seconds,
+                idle_poll: Duration::from_millis(settings.automation.idle_poll_millis.max(10) as u64),
+            },
+            audit.clone(),
+        );
+        build_automation_tools(&tools, automation.clone())?;
+        let backup: Arc<dyn BackupService> = database.clone();
+        let scheduler = SchedulerService::new(SchedulerDeps {
+            store: Arc::new(SqliteSchedulerStore::new(database.clone())),
+            settings: Arc::new(value.clone()),
+            on_battery: Arc::new(on_battery),
+            backup: Some(backup),
+            notifications: Some(notifications.clone()),
+            agent_runner: Some(Arc::new(AgentSchedulerRunner::new(agent.clone()))),
+            audit: audit.clone(),
+            tasks: tasks.clone(),
+        });
+        let sc = scheduler.clone();
+        settings_service.add_listener(Arc::new(move |keys| sc.settings_changed(keys)));
+
         let context_store = Arc::new(SqliteContextStore::new(database.clone()));
         let context = Arc::new(
             ContextManager::new(
@@ -404,6 +439,8 @@ impl CoreApplication {
             Arc::new(KeychainComponent(keychain.clone())),
             Arc::new(accounts.clone()),
             notifications.clone(),
+            Arc::new(scheduler.clone()),
+            Arc::new(automation.clone()),
             ipc_server.clone(),
         ];
         let lifecycle = Arc::new(LifecycleManager::new(components, 10.0)?);
@@ -429,6 +466,8 @@ impl CoreApplication {
             screen,
             keychain,
             accounts,
+            scheduler,
+            automation,
             agent_store,
             agent,
             context_store,
@@ -507,6 +546,14 @@ impl CoreApplication {
         )
     }
 
+    /// Computer Control goes through its own helper process (started on use, stopped when idle).
+    fn automation_backend(settings: &AppSettings) -> Option<Arc<dyn AutomationBackend>> {
+        Some(Arc::new(NativeAutomation::with_resolver(
+            Self::helper_resolver(),
+            Some(settings.screen_helper_log_path()),
+        )))
+    }
+
     fn browser_host_factory(settings: &AppSettings, executable: String) -> LaiResult<HostFactory> {
         let worker = WorkerCommand::current_exe().map_err(|e| {
             LaiError::config("could not locate the core executable for the browser worker")
@@ -546,6 +593,8 @@ impl CoreApplication {
             models_dir: self.settings.models_dir(),
             memory: self.memory.clone(),
             agent: Some(self.agent.clone()),
+            scheduler: Some(self.scheduler.clone()),
+            automation: Some(self.automation.clone()),
         }));
         let p3 = Arc::new(Phase3Handlers::new(
             self.agent.clone(),
@@ -561,11 +610,16 @@ impl CoreApplication {
         ));
         let p5 = Arc::new(Phase5Handlers::new(self.screen.clone()));
         let p6 = Arc::new(Phase6Handlers::new(self.accounts.clone()));
+        let p7 = Arc::new(Phase7Handlers::new(
+            self.scheduler.clone(),
+            self.automation.clone(),
+        ));
         h.register_plain(&self.router)?;
         p3.register_plain(&self.router)?;
         p4.register(&self.router)?;
         p5.register(&self.router)?;
         p6.register(&self.router)?;
+        p7.register(&self.router)?;
         h.register_streaming(&self.router)?;
         p3.register_streaming(&self.router)?;
         Ok(())
@@ -576,6 +630,8 @@ impl CoreApplication {
         // Agent tasks a crash left running become `interrupted` (resumable); their in-flight
         // steps are marked `unknown_outcome` so a resume never silently repeats a side effect.
         self.agent.recover().await?;
+        // Only now (agent tasks recovered) let the scheduler's loop recover interrupted runs.
+        self.scheduler.kick();
         let housekeeping = tokio::spawn(self.clone().housekeeping_loop());
         let recovery = tokio::spawn(self.clone().recovery_loop());
         self.background

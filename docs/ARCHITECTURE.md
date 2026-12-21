@@ -175,6 +175,27 @@ All writes: MemoryManager (the only API) ─▶ SqliteMemoryStore (SQLite = sing
 * **IPC**: `accounts.list`, `accounts.begin_link`, `accounts.complete_link`, `accounts.unlink`, `accounts.refresh`.
   See [PHASE6_REPORT.md](PHASE6_REPORT.md).
 
+## Computer Control and Task Scheduler (Phase 7, Rust only)
+
+* **Allowlisted automation** (`lai-application` `automation_service.rs`, `lai-infra-screen` `automation.rs`):
+  only `open_app`, `create_note` (one fixed AppleScript template, escaped arguments) and `run_shortcut`
+  (`/usr/bin/shortcuts`, argv + temp-file stdin). No arbitrary AppleScript, shell or synthetic input;
+  the helper only reads `activity.idle_seconds` (`CGEventSource.secondsSinceLastEventType`). Every action
+  waits until the user has been idle for `[automation] user_pause_seconds` and fails with `USER_ACTIVE`
+  when they stay active for `max_wait_for_idle_seconds`; `system.power(sleep)` pauses it (`SUSPENDED`).
+  Agent tools (`lai-agent` `automation_tools.rs`): `open_app`/`create_note` need an `app.control` grant
+  per app, `run_shortcut` needs a fresh confirmed approval every time, and results are untrusted.
+* **Scheduler** (`lai-infra-db` `migrations/0007_scheduled_tasks.sql`, `scheduler_store.rs`;
+  `lai-application` `scheduler_service.rs`, `cron.rs`): `scheduled_tasks` + `scheduled_task_runs` with
+  `UNIQUE (task_id, scheduled_for)`; a slot is claimed inside `BEGIN IMMEDIATE` before anything runs, so
+  restarts, sleep/wake and racing callers never duplicate a run. Kinds `agent_goal` (agent task, resumed
+  after a crash), `backup`, `reminder`; triggers once / interval / 5-field cron in an IANA time zone;
+  retries with backoff, expiry, `scheduler.enabled` / `max_concurrent_tasks` / `run_on_battery`,
+  startup recovery and audit.
+* **IPC**: `scheduler.list`, `scheduler.create`, `scheduler.update`, `scheduler.cancel`, `scheduler.runs`,
+  `automation.status`, `automation.adapters`, `automation.request_permission`.
+  See [PHASE7_REPORT.md](PHASE7_REPORT.md).
+
 ## Data locations (`<base>` = `LAI_BASE_DIR` or `~/Library/Application Support/LocalAIAssistant`)
 
 | Path | Mode | Content |

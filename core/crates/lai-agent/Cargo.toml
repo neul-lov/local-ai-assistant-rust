@@ -12,7 +12,7 @@ lai-application.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 # IANA time zones for the `current_time` tool (Python: zoneinfo).
-chrono-tz = "0.10"
+chrono-tz.workspace = true
 futures.workspace = true
 log.workspace = true
 regex.workspace = true

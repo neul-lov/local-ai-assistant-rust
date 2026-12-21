@@ -896,6 +896,188 @@
       "title": "AuthHelloRequest",
       "type": "object"
     },
+    "AutomationActionId": {
+      "enum": [
+        "open_app",
+        "create_note",
+        "run_shortcut"
+      ],
+      "title": "AutomationActionId",
+      "type": "string"
+    },
+    "AutomationAdaptersRequest": {
+      "additionalProperties": false,
+      "description": "The fixed allowlist of automation actions.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/EmptyPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "automation.adapters",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AutomationAdaptersRequest",
+      "type": "object"
+    },
+    "AutomationRequestPermissionPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "title": "AutomationRequestPermissionPayload",
+      "type": "object"
+    },
+    "AutomationRequestPermissionRequest": {
+      "additionalProperties": false,
+      "description": "Ask macOS for a permission: `accessibility` or a bundle id (e.g. `com.apple.Notes`).",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AutomationRequestPermissionPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "automation.request_permission",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AutomationRequestPermissionRequest",
+      "type": "object"
+    },
+    "AutomationStatusRequest": {
+      "additionalProperties": false,
+      "description": "Computer Control state: permissions, user activity, paused gate, adapters, apps and shortcuts.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/EmptyPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "automation.status",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "AutomationStatusRequest",
+      "type": "object"
+    },
     "BackupRequest": {
       "additionalProperties": false,
       "properties": {
@@ -3590,6 +3772,27 @@
       "title": "ResourcesSnapshotRequest",
       "type": "object"
     },
+    "RetryPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "backoff_seconds": {
+          "default": 60,
+          "maximum": 86400,
+          "minimum": 0,
+          "title": "Backoff Seconds",
+          "type": "integer"
+        },
+        "max_attempts": {
+          "default": 3,
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Max Attempts",
+          "type": "integer"
+        }
+      },
+      "title": "RetryPolicy",
+      "type": "object"
+    },
     "SamplingOverrides": {
       "additionalProperties": false,
       "description": "Per-request overrides of the loaded model's sampling parameters.",
@@ -3652,6 +3855,308 @@
         }
       },
       "title": "SamplingOverrides",
+      "type": "object"
+    },
+    "SchedulerCancelRequest": {
+      "additionalProperties": false,
+      "description": "Cancel a scheduled task (a run in progress is cancelled too).",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/SchedulerTaskRefPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "scheduler.cancel",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "SchedulerCancelRequest",
+      "type": "object"
+    },
+    "SchedulerCreateRequest": {
+      "additionalProperties": false,
+      "description": "Create a scheduled task from a TaskSpec (the kind and arguments are validated by the scheduler).",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/TaskSpec"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "scheduler.create",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "SchedulerCreateRequest",
+      "type": "object"
+    },
+    "SchedulerListRequest": {
+      "additionalProperties": false,
+      "description": "Every scheduled task and the allowlisted task kinds.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/EmptyPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "scheduler.list",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "SchedulerListRequest",
+      "type": "object"
+    },
+    "SchedulerRunsPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "task_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Task Id"
+        }
+      },
+      "title": "SchedulerRunsPayload",
+      "type": "object"
+    },
+    "SchedulerRunsRequest": {
+      "additionalProperties": false,
+      "description": "Execution slots, newest first (`task_id` omitted: every task).",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/SchedulerRunsPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "scheduler.runs",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "SchedulerRunsRequest",
+      "type": "object"
+    },
+    "SchedulerTaskRefPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "format": "uuid",
+          "title": "Task Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "title": "SchedulerTaskRefPayload",
+      "type": "object"
+    },
+    "SchedulerUpdateRequest": {
+      "additionalProperties": false,
+      "description": "Change some fields of a scheduled task: name, trigger, arguments, priority, pause/resume, expiry, retry.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/TaskUpdate"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "scheduler.update",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "SchedulerUpdateRequest",
       "type": "object"
     },
     "ScreenCaptureNowRequest": {
@@ -4125,6 +4630,278 @@
       "title": "TaskCancelRequest",
       "type": "object"
     },
+    "TaskSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "default": {},
+          "title": "Arguments",
+          "type": "object"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expires At"
+        },
+        "idempotency_key": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Idempotency Key"
+        },
+        "kind": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Kind",
+          "type": "string"
+        },
+        "max_runtime_seconds": {
+          "default": 600,
+          "minimum": 1,
+          "title": "Max Runtime Seconds",
+          "type": "integer"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "priority": {
+          "default": 3,
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Priority",
+          "type": "integer"
+        },
+        "retry": {
+          "$ref": "#/$defs/RetryPolicy",
+          "default": {
+            "backoff_seconds": 60,
+            "max_attempts": 3
+          }
+        },
+        "trigger": {
+          "$ref": "#/$defs/TaskTrigger"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "trigger"
+      ],
+      "title": "TaskSpec",
+      "type": "object"
+    },
+    "TaskTrigger": {
+      "additionalProperties": false,
+      "properties": {
+        "cron": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cron"
+        },
+        "interval_seconds": {
+          "anyOf": [
+            {
+              "maximum": 31536000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interval Seconds"
+        },
+        "run_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run At"
+        },
+        "timezone": {
+          "default": "Asia/Seoul",
+          "maxLength": 64,
+          "title": "Timezone",
+          "type": "string"
+        }
+      },
+      "title": "TaskTrigger",
+      "type": "object"
+    },
+    "TaskUpdate": {
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "title": "Arguments",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arguments"
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Enabled"
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expires At"
+        },
+        "max_runtime_seconds": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Runtime Seconds"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "paused": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Paused"
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "maximum": 5,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Priority"
+        },
+        "retry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RetryPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "task_id": {
+          "format": "uuid",
+          "title": "Task Id",
+          "type": "string"
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskTrigger"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "title": "TaskUpdate",
+      "type": "object"
+    },
     "TasksListRequest": {
       "additionalProperties": false,
       "properties": {
@@ -4330,6 +5107,9 @@
       "approvals.decide": "#/$defs/ApprovalDecideRequest",
       "approvals.list": "#/$defs/ApprovalsListRequest",
       "auth.hello": "#/$defs/AuthHelloRequest",
+      "automation.adapters": "#/$defs/AutomationAdaptersRequest",
+      "automation.request_permission": "#/$defs/AutomationRequestPermissionRequest",
+      "automation.status": "#/$defs/AutomationStatusRequest",
       "browser.close_session": "#/$defs/BrowserCloseSessionRequest",
       "browser.sessions": "#/$defs/BrowserSessionsRequest",
       "chat.history": "#/$defs/ChatHistoryRequest",
@@ -4362,6 +5142,11 @@
       "permissions.revoke": "#/$defs/PermissionRevokeRequest",
       "request.cancel": "#/$defs/CancelRequest",
       "resources.snapshot": "#/$defs/ResourcesSnapshotRequest",
+      "scheduler.cancel": "#/$defs/SchedulerCancelRequest",
+      "scheduler.create": "#/$defs/SchedulerCreateRequest",
+      "scheduler.list": "#/$defs/SchedulerListRequest",
+      "scheduler.runs": "#/$defs/SchedulerRunsRequest",
+      "scheduler.update": "#/$defs/SchedulerUpdateRequest",
       "screen.capture_now": "#/$defs/ScreenCaptureNowRequest",
       "screen.clear_history": "#/$defs/ScreenClearHistoryRequest",
       "screen.request_permission": "#/$defs/ScreenRequestPermissionRequest",
@@ -4556,6 +5341,30 @@
     },
     {
       "$ref": "#/$defs/AccountsRefreshRequest"
+    },
+    {
+      "$ref": "#/$defs/SchedulerListRequest"
+    },
+    {
+      "$ref": "#/$defs/SchedulerCreateRequest"
+    },
+    {
+      "$ref": "#/$defs/SchedulerUpdateRequest"
+    },
+    {
+      "$ref": "#/$defs/SchedulerCancelRequest"
+    },
+    {
+      "$ref": "#/$defs/SchedulerRunsRequest"
+    },
+    {
+      "$ref": "#/$defs/AutomationStatusRequest"
+    },
+    {
+      "$ref": "#/$defs/AutomationAdaptersRequest"
+    },
+    {
+      "$ref": "#/$defs/AutomationRequestPermissionRequest"
     }
   ],
   "title": "LocalAIAssistant IPC v1 client->server message"

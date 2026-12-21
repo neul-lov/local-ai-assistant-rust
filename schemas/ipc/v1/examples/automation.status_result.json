@@ -1,0 +1,39 @@
+{
+  "payload": {
+    "status": {
+      "adapter_count": 3,
+      "apps": [
+        {
+          "bundle_id": "com.apple.Notes",
+          "name": "Notes",
+          "running": true
+        }
+      ],
+      "available": true,
+      "executable": "/Applications/LocalAIAssistant.app/Contents/Helpers/LAINativeHelper",
+      "helper_running": true,
+      "idle_seconds": 12.5,
+      "last_error": null,
+      "paused_for_user": false,
+      "permission_state": {
+        "accessibility": true,
+        "automation_targets": [
+          "com.apple.Notes"
+        ]
+      },
+      "shortcuts": [
+        {
+          "name": "텍스트를 알림으로"
+        },
+        {
+          "name": "집중 모드"
+        }
+      ],
+      "user_active": false
+    }
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-21T09:30:15.123456Z",
+  "type": "automation.status_result"
+}

@@ -245,11 +245,16 @@ async fn chat_agent_context_and_erasure() {
         "browser_scroll",
         "browser_back",
         "browser_upload",
+        "create_note",
         "gmail_search",
         "gmail_read",
         "gmail_send",
         "calendar_list_events",
         "calendar_create_event",
+        "list_apps",
+        "list_shortcuts",
+        "open_app",
+        "run_shortcut",
     ];
     expected.sort();
     assert_eq!(tools, expected);

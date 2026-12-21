@@ -33,6 +33,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
 use crate::base::{utc_now, JsonMap, JsonValue, Timestamp};
+use crate::components::scheduler::{TaskSpec, TaskUpdate};
 use crate::errors::{ErrorCode, LaiError};
 use crate::ipc_payloads::*;
 use crate::lifecycle::{ComponentHealth, OverallHealth};
@@ -237,6 +238,20 @@ message_enum! {
         AccountsCompleteLink(AccountsCompleteLinkPayload) = "accounts.complete_link",
         AccountsUnlink(AccountRefPayload) = "accounts.unlink",
         AccountsRefresh(AccountRefPayload) = "accounts.refresh",
+        // Phase 7: Task Scheduler
+        SchedulerList(EmptyPayload) = "scheduler.list",
+        /// Create a task from a TaskSpec (kind and arguments are validated by the scheduler).
+        SchedulerCreate(TaskSpec) = "scheduler.create",
+        /// Change some fields: name, trigger, arguments, priority, pause/resume, expiry, retry.
+        SchedulerUpdate(TaskUpdate) = "scheduler.update",
+        SchedulerCancel(SchedulerTaskRefPayload) = "scheduler.cancel",
+        /// Execution slots, newest first (`task_id` omitted: every task).
+        SchedulerRuns(SchedulerRunsPayload) = "scheduler.runs",
+        // Phase 7: Computer Control (allowlisted macOS automation)
+        AutomationStatus(EmptyPayload) = "automation.status",
+        AutomationAdapters(EmptyPayload) = "automation.adapters",
+        /// Ask macOS for a permission: `accessibility` or a bundle id (e.g. `com.apple.Notes`).
+        AutomationRequestPermission(AutomationRequestPermissionPayload) = "automation.request_permission",
     }
 }
 
@@ -318,6 +333,14 @@ message_enum! {
         AccountsLinked(AccountInfoPayload) = "accounts.linked",
         AccountsUnlinked(AccountsUnlinkedPayload) = "accounts.unlinked",
         AccountsRefreshed(AccountInfoPayload) = "accounts.refreshed",
+        // Phase 7
+        SchedulerListResult(SchedulerListResultPayload) = "scheduler.list_result",
+        /// The task after create, update or cancel.
+        SchedulerTask(SchedulerTaskPayload) = "scheduler.task",
+        SchedulerRunsResult(SchedulerRunsResultPayload) = "scheduler.runs_result",
+        AutomationStatusResult(AutomationStatusResultPayload) = "automation.status_result",
+        AutomationAdaptersResult(AutomationAdaptersResultPayload) = "automation.adapters_result",
+        AutomationPermissionResult(AutomationPermissionResultPayload) = "automation.permission_result",
     }
 }
 
@@ -392,6 +415,14 @@ pub const RESPONSE_TYPE_FOR_REQUEST: &[(&str, &str)] = &[
     ("accounts.complete_link", "accounts.linked"),
     ("accounts.unlink", "accounts.unlinked"),
     ("accounts.refresh", "accounts.refreshed"),
+    ("scheduler.list", "scheduler.list_result"),
+    ("scheduler.create", "scheduler.task"),
+    ("scheduler.update", "scheduler.task"),
+    ("scheduler.cancel", "scheduler.task"),
+    ("scheduler.runs", "scheduler.runs_result"),
+    ("automation.status", "automation.status_result"),
+    ("automation.adapters", "automation.adapters_result"),
+    ("automation.request_permission", "automation.permission_result"),
 ];
 
 /// Look up [`RESPONSE_TYPE_FOR_REQUEST`].
@@ -686,7 +717,8 @@ mod tests {
         for t in EVENT_TYPES {
             assert!(ServerMessage::TYPES.contains(t));
         }
-        assert_eq!(ServerMessage::TYPES.len(), 55);
+        assert_eq!(ServerMessage::TYPES.len(), 61);
+        assert_eq!(ClientMessage::TYPES.len(), 67);
     }
 
     #[test]
