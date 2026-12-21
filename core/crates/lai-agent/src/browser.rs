@@ -91,6 +91,8 @@ pub fn navigation_retry_delay(retry: u32) -> Duration {
 }
 pub const HOUSEKEEPING_SECONDS: f64 = 15.0;
 pub const MIB: i64 = 1024 * 1024;
+/// How many finished download ids are remembered so each one is audited only once.
+const AUDITED_DOWNLOAD_IDS: usize = 4096;
 
 pub type HostFactory = Arc<dyn Fn() -> Arc<dyn BrowserWorkerHost> + Send + Sync>;
 /// A setting read when needed (`browser.enabled`, `browser.max_sessions`, ...).
@@ -591,12 +593,17 @@ impl BrowserManager {
             if state == "in_progress" || id.is_empty() {
                 continue;
             }
-            let fresh = self
-                .inner
-                .audited_downloads
-                .lock()
-                .expect("downloads lock")
-                .insert(id.clone());
+            let fresh = {
+                let mut audited = self
+                    .inner
+                    .audited_downloads
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if audited.len() >= AUDITED_DOWNLOAD_IDS {
+                    audited.clear();
+                }
+                audited.insert(id.clone())
+            };
             if fresh {
                 let origin = parse_origin(&get_str(item, "url"))
                     .map(|o| o.to_string())

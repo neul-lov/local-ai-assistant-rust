@@ -27,6 +27,10 @@ use serde_json::{json, Value};
 
 /// Longest file name kept (characters).
 pub const MAX_NAME_CHARS: usize = 120;
+/// Longest file name kept (UTF-8 bytes): filesystems commonly allow 255 bytes per name and a
+/// duplicate suffix (` (999)`, 6 bytes) is added on top, so a multibyte name must be cut by bytes
+/// as well as by characters (otherwise writing it fails with `ENAMETOOLONG`).
+pub const MAX_NAME_BYTES: usize = 200;
 /// How many ` (n)` suffixes are tried before giving up.
 pub const MAX_DUPLICATES: usize = 999;
 /// Downloads remembered per worker (oldest finished ones are forgotten first).
@@ -168,11 +172,22 @@ pub fn safe_file_name(suggested: &str) -> String {
     if name.is_empty() || name == "." || name == ".." {
         name = "download".to_string();
     }
-    if name.chars().count() > MAX_NAME_CHARS {
+    if name.chars().count() > MAX_NAME_CHARS || name.len() > MAX_NAME_BYTES {
         let (stem, ext) = split_ext(&name);
         let ext: String = ext.chars().take(16).collect();
-        let keep = MAX_NAME_CHARS.saturating_sub(ext.chars().count());
-        name = format!("{}{}", stem.chars().take(keep).collect::<String>(), ext);
+        let keep_chars = MAX_NAME_CHARS.saturating_sub(ext.chars().count());
+        let keep_bytes = MAX_NAME_BYTES.saturating_sub(ext.len());
+        let mut cut = String::new();
+        for c in stem.chars().take(keep_chars) {
+            if cut.len() + c.len_utf8() > keep_bytes {
+                break;
+            }
+            cut.push(c);
+        }
+        name = format!("{cut}{ext}");
+        if name.is_empty() {
+            name = "download".to_string();
+        }
     }
     name
 }
@@ -328,6 +343,22 @@ mod tests {
         let short = safe_file_name(&long);
         assert_eq!(short.chars().count(), MAX_NAME_CHARS);
         assert!(short.ends_with(".pdf"));
+        // Multibyte names: capped by bytes too (a 120-char Korean name would be 364 bytes, over
+        // the 255-byte filesystem limit), extension kept.
+        let korean = format!("{}.pdf", "보".repeat(300));
+        let cut = safe_file_name(&korean);
+        assert!(cut.len() <= MAX_NAME_BYTES, "{} bytes", cut.len());
+        assert!(cut.ends_with(".pdf"));
+        assert!(cut
+            .chars()
+            .all(|c| c == '보' || c == '.' || c == 'p' || c == 'd' || c == 'f'));
+        let emoji = "😀".repeat(100);
+        let cut = safe_file_name(&emoji);
+        assert!(cut.len() <= MAX_NAME_BYTES, "{} bytes", cut.len());
+        assert!(cut.chars().all(|c| c == '😀'));
+        // With the longest duplicate suffix the name still fits 255 bytes.
+        let with_suffix = candidate_names(&cut).nth(MAX_DUPLICATES).unwrap();
+        assert!(with_suffix.len() < 255, "{} bytes", with_suffix.len());
     }
 
     #[test]
@@ -377,6 +408,14 @@ mod tests {
         std::os::unix::fs::symlink(&victim, staging.join("g5")).unwrap();
         assert!(finalize(&staging.join("g5"), &out, "l.txt", 100).is_err());
         assert!(!out.join("l.txt").exists());
+        // A long multibyte suggested name is cut to fit the filesystem and still saved.
+        let long_name = format!("{}.pdf", "보고서".repeat(100));
+        let saved = finalize(&write("g6", b"ok"), &out, &long_name, 100).unwrap();
+        assert!(
+            saved.ends_with(".pdf") && saved.len() <= MAX_NAME_BYTES,
+            "{saved}"
+        );
+        assert_eq!(std::fs::read(out.join(&saved)).unwrap(), b"ok");
     }
 
     #[test]

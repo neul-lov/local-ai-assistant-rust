@@ -11,7 +11,6 @@ use tokio::task::JoinHandle;
 use lai_agent::account_tools::build_account_tools;
 use lai_agent::agent::AgentService;
 use lai_agent::automation_tools::build_automation_tools;
-use lai_agent::screen_tools::build_screen_tools;
 use lai_agent::browser::{BrowserConfig, BrowserManager, HostFactory};
 use lai_agent::browser_tools::build_browser_tools;
 use lai_agent::phase3_handlers::Phase3Handlers;
@@ -22,6 +21,7 @@ use lai_agent::embedding_handlers::EmbeddingHandlers;
 use lai_agent::phase7_handlers::Phase7Handlers;
 use lai_agent::runtime_handlers::{RuntimeHandlers, RuntimeHandlersConfig};
 use lai_agent::scheduler_runner::AgentSchedulerRunner;
+use lai_agent::screen_tools::build_screen_tools;
 use lai_agent::tools::{build_default_tools, ToolRegistry};
 use lai_application::account_service::{AccountGrants, AccountService, AccountServiceDeps};
 use lai_application::automation_service::{AutomationParams, AutomationService};
@@ -347,7 +347,11 @@ impl CoreApplication {
         // GPU: the governor counts the device's GPU use as other apps' only while the assistant
         // runs no inference itself, and the helper leaves the engine workers' GPU time out.
         {
-            let (ms, ms2, emb) = (model_service.clone(), model_service.clone(), embeddings.clone());
+            let (ms, ms2, emb) = (
+                model_service.clone(),
+                model_service.clone(),
+                embeddings.clone(),
+            );
             system_governor.set_own_activity(
                 Arc::new(move || ms.generating()),
                 Arc::new(move || {

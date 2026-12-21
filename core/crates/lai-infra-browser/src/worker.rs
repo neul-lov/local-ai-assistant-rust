@@ -1027,7 +1027,7 @@ impl Worker {
     fn session_for_frame(&self, frame_id: &str) -> Option<Arc<Session>> {
         self.sessions
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .find(|s| s.frame_id == frame_id)
             .cloned()
@@ -1099,6 +1099,8 @@ impl Worker {
             started: std::time::Instant::now(),
         };
         // Only a download from a page of one of our sessions, from an origin the policy allows.
+        // (The request itself was already checked, including the DNS SSRF guard, by the Fetch
+        // interception; this is the backstop for anything that reaches a download directly.)
         let refused = match (&session, &config) {
             (_, None) => Some("downloads are turned off"),
             (None, _) => Some("the download did not come from a session's page"),
@@ -1177,8 +1179,16 @@ impl Worker {
             }
             "completed" => {
                 let staging = self.staging_dir(&record.context_id).join(&record.guid);
-                let saved =
-                    downloads::finalize(&staging, &config.dir, &record.suggested, config.max_bytes);
+                let dir = config.dir.clone();
+                let suggested = record.suggested.clone();
+                let max_bytes = config.max_bytes;
+                // The copy can be up to the size limit: keep it off the (single-threaded) worker
+                // runtime so CDP events keep flowing while a large file is saved.
+                let saved = tokio::task::spawn_blocking(move || {
+                    downloads::finalize(&staging, &dir, &suggested, max_bytes)
+                })
+                .await
+                .unwrap_or_else(|e| Err(io::Error::other(format!("saving the download: {e}"))));
                 let mut downloads = self.downloads.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(r) = downloads.records.get_mut(&guid) {
                     match saved {
@@ -1215,7 +1225,7 @@ impl Worker {
             let found = self
                 .downloads
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .for_session(session)
                 .into_iter()
                 .find(|r| r.started >= since)
@@ -1233,7 +1243,7 @@ impl Worker {
         let list: Vec<Value> = self
             .downloads
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .for_session(&session)
             .into_iter()
             .map(DownloadRecord::to_value)
@@ -1250,7 +1260,7 @@ impl Worker {
         let owned = self
             .downloads
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .records
             .get(&guid)
             .is_some_and(|r| r.session == session);
@@ -1262,9 +1272,10 @@ impl Worker {
             .downloads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .records[&guid]
-            .state;
-        Ok(json_map(json!({"state": state.as_str()})))
+            .records
+            .get(&guid)
+            .map_or("cancelled", |r| r.state.as_str());
+        Ok(json_map(json!({"state": state})))
     }
 
     async fn op_open(&self, cmd: &JsonMap) -> OpResult<JsonMap> {
@@ -1403,7 +1414,7 @@ impl Worker {
         let running = self
             .downloads
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .in_progress(Some(&session.id));
         for record in running {
             self.cancel_download(&record.guid, "the session was closed")

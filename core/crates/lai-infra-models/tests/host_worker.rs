@@ -337,7 +337,10 @@ async fn paced_generation_spaces_steps_and_follows_a_new_pace() {
         assert_eq!(done.completion_tokens, Some(12));
         let gaps: Vec<Duration> = times.windows(2).map(|w| w[1] - w[0]).collect();
         assert!(gaps[0] >= Duration::from_millis(130), "{gaps:?}");
-        assert!(gaps[3..].iter().all(|g| *g < Duration::from_millis(100)), "{gaps:?}");
+        assert!(
+            gaps[3..].iter().all(|g| *g < Duration::from_millis(100)),
+            "{gaps:?}"
+        );
         // A pause is capped by the host (MAX_TOKEN_PAUSE_MS) and a cancel ends it at once.
         let mut req = request("go", 50);
         req.pace_ms = 60_000;

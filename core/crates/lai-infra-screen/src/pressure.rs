@@ -66,7 +66,12 @@ impl NativePressure {
     /// time out of the other apps' share.
     fn excluded_pids(&self) -> Vec<i64> {
         let mut pids = vec![i64::from(std::process::id())];
-        if let Some(source) = self.own_pids.read().expect("own pids lock").as_ref() {
+        if let Some(source) = self
+            .own_pids
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
             pids.extend(source());
         }
         pids.sort_unstable();
@@ -140,7 +145,7 @@ impl PressureSource for NativePressure {
     }
 
     fn set_own_pids(&self, source: OwnPidsSource) {
-        *self.own_pids.write().expect("own pids lock") = Some(source);
+        *self.own_pids.write().unwrap_or_else(|e| e.into_inner()) = Some(source);
     }
 
     async fn stop(&self) {

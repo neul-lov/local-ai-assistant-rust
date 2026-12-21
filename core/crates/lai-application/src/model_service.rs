@@ -41,12 +41,12 @@ use uuid::Uuid;
 
 use lai_contracts::audit::{AuditEvent, AuditOutcome, AuditSink};
 use lai_contracts::base::{utc_now, Timestamp};
+use lai_contracts::components::governor::InferencePacing;
 use lai_contracts::components::model_runtime::{
     ChatMessage, ChunkStream, EngineExit, EngineHost, EngineHostFactory, EngineLoadSpec,
     EngineOptions, FinishReason, GenerationChunk, GenerationRequest, InferenceParams, MemoryEstimate,
     ModelCatalog, ModelDescriptor, ModelState, ModelStatus, SamplingOverrides,
 };
-use lai_contracts::components::governor::InferencePacing;
 use lai_contracts::config::ModelsConfig;
 use lai_contracts::errors::{ErrorKind, LaiError, LaiResult};
 use lai_contracts::lifecycle::{Component, HealthCheck};

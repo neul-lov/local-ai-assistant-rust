@@ -737,12 +737,24 @@ mod tests {
             gpu_utilization: total,
             ..PressureSample::calm()
         };
-        assert_eq!(other_gpu_utilization(&sample(Some(0.4), Some(0.9)), true), Some(0.4));
-        assert_eq!(other_gpu_utilization(&sample(None, Some(0.7)), false), Some(0.7));
+        assert_eq!(
+            other_gpu_utilization(&sample(Some(0.4), Some(0.9)), true),
+            Some(0.4)
+        );
+        assert_eq!(
+            other_gpu_utilization(&sample(None, Some(0.7)), false),
+            Some(0.7)
+        );
         assert_eq!(other_gpu_utilization(&sample(None, Some(0.7)), true), None);
-        assert_eq!(other_gpu_utilization(&sample(None, Some(1.7)), false), Some(1.0));
+        assert_eq!(
+            other_gpu_utilization(&sample(None, Some(1.7)), false),
+            Some(1.0)
+        );
         assert_eq!(other_gpu_utilization(&sample(None, None), false), None);
-        assert_eq!(other_gpu_utilization(&sample(Some(f64::NAN), None), false), None);
+        assert_eq!(
+            other_gpu_utilization(&sample(Some(f64::NAN), None), false),
+            None
+        );
     }
 
     #[test]

@@ -390,7 +390,7 @@ impl ToolRegistry {
     pub fn memory_only(&self, name: &str) -> bool {
         self.tools
             .lock()
-            .expect("tool registry lock")
+            .unwrap_or_else(|e| e.into_inner())
             .get(name)
             .is_some_and(|s| s.memory_only)
     }

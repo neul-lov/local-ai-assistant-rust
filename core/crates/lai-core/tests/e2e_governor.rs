@@ -289,7 +289,13 @@ async fn governor_samples_a_helper_process_and_stops_it_when_off() {
     assert!(!sent.is_empty());
     for call in &sent {
         assert_eq!(call["op"], "system.pressure");
-        assert!(call["args"]["exclude_pids"].as_array().unwrap().contains(&json!(own)), "{call}");
+        assert!(
+            call["args"]["exclude_pids"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(own)),
+            "{call}"
+        );
     }
 
     // GPU: other apps keep the GPU busy (no model is generating here, so the device total counts
@@ -359,7 +365,9 @@ async fn a_level_change_reaches_a_generation_that_is_already_running() {
     load(
         &client,
         "tiny.gguf",
-        Some(params_with(json!({"context_length": 32768, "max_tokens": 512}))),
+        Some(params_with(
+            json!({"context_length": 32768, "max_tokens": 512}),
+        )),
     )
     .await;
     wait_level(&client, "critical").await;

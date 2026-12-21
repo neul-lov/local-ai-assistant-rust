@@ -27,9 +27,9 @@ use tokio::task::JoinHandle;
 use lai_contracts::audit::{AuditEvent, AuditOutcome, AuditSink};
 use lai_contracts::base::{JsonValue, Timestamp};
 use lai_contracts::components::governor::{
-    classify, governed_setting, other_gpu_utilization, policy_for, GovernorPending,
-    GovernorPolicy, GovernorState, GovernorTransition, Hysteresis, InferencePacing, OwnPidsSource,
-    PressureLevel, PressureSample, PressureSource,
+    classify, governed_setting, other_gpu_utilization, policy_for, GovernorPending, GovernorPolicy,
+    GovernorState, GovernorTransition, Hysteresis, InferencePacing, OwnPidsSource, PressureLevel,
+    PressureSample, PressureSource,
 };
 use lai_contracts::errors::{LaiError, LaiResult};
 use lai_contracts::json_map;
@@ -184,7 +184,11 @@ impl SystemGovernor {
     /// is not mistaken for other apps' use) and which processes are its own (left out of the
     /// helper's per-process GPU accounting).
     pub fn set_own_activity(&self, inference: OwnInferenceSource, pids: OwnPidsSource) {
-        *self.inner.own_inference.lock().unwrap_or_else(|e| e.into_inner()) = Some(inference);
+        *self
+            .inner
+            .own_inference
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(inference);
         if let Some(source) = &self.inner.source {
             source.set_own_pids(pids);
         }
@@ -195,7 +199,7 @@ impl SystemGovernor {
             .inner
             .own_inference
             .lock()
-            .expect("own inference lock")
+            .unwrap_or_else(|e| e.into_inner())
             .clone();
         // Unknown counts as active: a device total is then never taken for other apps' use.
         source.is_none_or(|active| active())

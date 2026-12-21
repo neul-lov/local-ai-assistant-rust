@@ -1346,7 +1346,6 @@ async fn repeated_task_sessions_leave_no_browser_context_behind() {
     assert_eq!(fx.manager.status().worker_pid, None);
 }
 
-
 // =============================================================================== downloads
 
 #[tokio::test]
@@ -1372,11 +1371,11 @@ async fn downloads_are_configured_listed_cancelled_and_audited() {
 
     host.download_list.lock().unwrap().extend([
         json_map! {"id" => "g1", "state" => "completed", "name" => "report.pdf",
-                   "url" => format!("{BASE}/file"), "received_bytes" => 13, "total_bytes" => 13,
-                   "suggested_name" => "report.pdf", "error" => JsonValue::Null},
+        "url" => format!("{BASE}/file"), "received_bytes" => 13, "total_bytes" => 13,
+        "suggested_name" => "report.pdf", "error" => JsonValue::Null},
         json_map! {"id" => "g2", "state" => "in_progress", "name" => JsonValue::Null,
-                   "url" => format!("{BASE}/big"), "received_bytes" => 1, "total_bytes" => 9,
-                   "suggested_name" => "big.iso", "error" => JsonValue::Null},
+        "url" => format!("{BASE}/big"), "received_bytes" => 1, "total_bytes" => 9,
+        "suggested_name" => "big.iso", "error" => JsonValue::Null},
     ]);
     let out = fx.call("browser_downloads", json!({}), &mut c).await;
     assert!(out.ok && out.untrusted, "{out:?}");
@@ -1387,7 +1386,10 @@ async fn downloads_are_configured_listed_cancelled_and_audited() {
         .call("browser_downloads", json!({"cancel": "g2"}), &mut c)
         .await;
     assert!(out.ok);
-    assert_eq!(*host.cancelled_downloads.lock().unwrap(), vec!["g2".to_string()]);
+    assert_eq!(
+        *host.cancelled_downloads.lock().unwrap(),
+        vec!["g2".to_string()]
+    );
     // A finished download is audited once, with its name and origin (never its content).
     let audited: Vec<_> = fx
         .audit

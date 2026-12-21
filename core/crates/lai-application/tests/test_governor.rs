@@ -629,7 +629,15 @@ async fn the_gpu_total_counts_as_other_apps_only_while_no_inference_runs() {
     );
     // While the assistant generates, its own GPU use is in the total: no signal.
     assert_eq!(r.step(E).await, vec![PressureLevel::Nominal; E]);
-    assert_eq!(r.governor.state().await.signals.unwrap().gpu_other_utilization, None);
+    assert_eq!(
+        r.governor
+            .state()
+            .await
+            .signals
+            .unwrap()
+            .gpu_other_utilization,
+        None
+    );
     // Idle: the busy GPU is other apps' -> the assistant yields.
     generating.store(false, Ordering::SeqCst);
     let levels = r.step(E).await;
@@ -648,7 +656,11 @@ async fn a_helper_measured_share_of_other_apps_wins_over_the_total() {
     };
     let trace = Trace::new(&repeat(sample, 10));
     let r = rig(&trace.path, Duration::from_millis(10));
-    r.governor.set_own_activity(Arc::new(|| true), Arc::new(Vec::new));
+    r.governor
+        .set_own_activity(Arc::new(|| true), Arc::new(Vec::new));
     assert_eq!(r.step(E).await.last(), Some(&PressureLevel::Reduced));
-    assert_eq!(r.governor.state().await.reasons, vec!["gpu_other=55%".to_string()]);
+    assert_eq!(
+        r.governor.state().await.reasons,
+        vec!["gpu_other=55%".to_string()]
+    );
 }
