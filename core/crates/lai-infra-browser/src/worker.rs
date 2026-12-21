@@ -1179,16 +1179,8 @@ impl Worker {
             }
             "completed" => {
                 let staging = self.staging_dir(&record.context_id).join(&record.guid);
-                let dir = config.dir.clone();
-                let suggested = record.suggested.clone();
-                let max_bytes = config.max_bytes;
-                // The copy can be up to the size limit: keep it off the (single-threaded) worker
-                // runtime so CDP events keep flowing while a large file is saved.
-                let saved = tokio::task::spawn_blocking(move || {
-                    downloads::finalize(&staging, &dir, &suggested, max_bytes)
-                })
-                .await
-                .unwrap_or_else(|e| Err(io::Error::other(format!("saving the download: {e}"))));
+                let saved =
+                    downloads::finalize(&staging, &config.dir, &record.suggested, config.max_bytes);
                 let mut downloads = self.downloads.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(r) = downloads.records.get_mut(&guid) {
                     match saved {
