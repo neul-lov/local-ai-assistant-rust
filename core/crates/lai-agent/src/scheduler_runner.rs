@@ -1,8 +1,13 @@
 //! Runs `agent_goal` scheduled tasks through the Agent Core (Phase 7).
 //!
 //! A scheduled run starts a normal agent task (actor `scheduler`) and waits for its end. The
-//! started agent task id is handed back through the `on_started` hook so it is stored on the run
-//! row; after a crash the interrupted agent task is resumed (never restarted blindly: steps with
+//! scheduled run id is stored on the agent task row in the same INSERT that creates the task
+//! (`StartOptions::scheduler_run_id`), so a crash between creating the task and writing its id
+//! back to the run row can still find and resume the existing task after a restart instead of
+//! spawning a duplicate. The `on_started` hook writes the id back to the run row; its failure is
+//! logged explicitly (the durable link is already on the agent task row).
+//!
+//! After a crash the interrupted agent task is resumed (never restarted blindly: steps with
 //! unknown outcome are not repeated), which is the same guarantee Phase 3 gives `agent.resume`.
 //! Because a scheduled task runs without a person present, any side-effect tool still needs the
 //! user's approval — the approval times out or is denied when no UI is there, so the agent fails
@@ -50,8 +55,16 @@ impl AgentGoalRunner for AgentSchedulerRunner {
         options.session_id = request.session_id;
         options.allowed_tools = request.allowed_tools;
         options.max_steps = request.max_steps;
+        options.scheduler_run_id = Some(request.scheduler_run_id);
         let record = self.agent.start(&request.goal, options).await?;
-        on_started(record.id).await;
+        if let Err(err) = on_started(record.id).await {
+            // The link on the agent task row is durable and written atomically with the task, so
+            // the run continues; recovery can still find the task by `scheduler_run_id`.
+            log::warn!(
+                "scheduler.run_link_failed run_id={} agent_task_id={} error={}",
+                request.scheduler_run_id, record.id, err.message
+            );
+        }
         let final_record = self.agent.wait(record.id, true).await?;
         Ok(outcome(final_record))
     }
@@ -65,5 +78,9 @@ impl AgentGoalRunner for AgentSchedulerRunner {
         }
         let record = self.agent.wait(agent_task_id, true).await?;
         Ok(outcome(record))
+    }
+
+    async fn agent_task_for_run(&self, scheduler_run_id: Uuid) -> LaiResult<Option<Uuid>> {
+        self.agent.find_by_scheduler_run(scheduler_run_id).await
     }
 }

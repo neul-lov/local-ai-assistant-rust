@@ -245,6 +245,12 @@ pub struct AgentTaskRecord {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub finished_at: Option<Timestamp>,
+    /// The scheduled run (`scheduled_task_runs.id`) that started this task, when it was started by
+    /// an `agent_goal` scheduled task. Written in the same INSERT as the task row so recovery can
+    /// find the existing task even if the core died before writing the id back to the run row.
+    /// Internal recovery link: not part of the IPC record (the wire format is unchanged).
+    #[serde(default, skip_serializing)]
+    pub scheduler_run_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -265,6 +271,8 @@ pub struct StatusChange {
 
 #[async_trait]
 pub trait AgentStore: Send + Sync {
+    /// Create a queued task. `scheduler_run_id` links an `agent_goal` scheduled run to its agent
+    /// task atomically (at most one agent task per scheduled run).
     async fn create(
         &self,
         session_id: Option<Uuid>,
@@ -272,8 +280,11 @@ pub trait AgentStore: Send + Sync {
         allowed_tools: Vec<String>,
         max_steps: i64,
         requested_by: String,
+        scheduler_run_id: Option<Uuid>,
     ) -> LaiResult<AgentTaskRecord>;
     async fn get(&self, task_id: Uuid) -> LaiResult<Option<AgentTaskRecord>>;
+    /// The agent task created for a scheduled run (`scheduler_run_id`), if any.
+    async fn find_by_scheduler_run(&self, scheduler_run_id: Uuid) -> LaiResult<Option<Uuid>>;
     async fn detail(&self, task_id: Uuid) -> LaiResult<Option<AgentTaskDetail>>;
     async fn list(
         &self,

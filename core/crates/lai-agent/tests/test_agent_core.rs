@@ -19,11 +19,13 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use lai_agent::agent::{AgentService, ResumeOptions, StartOptions, StepCallback};
+use lai_agent::scheduler_runner::AgentSchedulerRunner;
 use lai_agent::tools::{
     build_default_tools, safe_eval, ArgsModel, ToolContext, ToolRegistry, ToolSpec,
 };
 use lai_application::memory_manager::MemoryManager;
 use lai_application::permissions::PermissionService;
+use lai_application::scheduler_service::{AgentGoalRequest, AgentGoalRunner, AgentStartedHook};
 use lai_application::tasks::TaskRegistry;
 use lai_contracts::components::agent_core::{
     AgentAction, AgentPhase, AgentStore, AgentTaskStatus, StatusChange, StepStatus, ToolErrorCode,
@@ -730,6 +732,7 @@ async fn crash_mid_tool_is_recovered_and_resumed() {
             vec!["calculator".into(), "working_memory_set".into()],
             10,
             "pytest".into(),
+            None,
         )
         .await
         .unwrap();
@@ -809,6 +812,7 @@ async fn concurrent_resumes_run_the_task_once() {
             vec!["calculator".into()],
             10,
             "pytest".into(),
+            None,
         )
         .await
         .unwrap();
@@ -1112,4 +1116,83 @@ async fn shutdown_leaves_running_tasks_interrupted() {
         .await
         .unwrap_err();
     assert_eq!(err.message, "the core is shutting down");
+}
+
+// =============================================================================== scheduler runner
+
+#[tokio::test]
+async fn scheduled_goal_persists_scheduler_run_id_even_when_the_link_hook_fails() {
+    // The scheduled run id is written in the same INSERT as the agent task; a failure to also
+    // write it back to the run row is reported to the runner, logged, and does not lose the task.
+    let stack = Stack::new();
+    stack.replies(vec![final_answer("정리 완료")]);
+    let runner = AgentSchedulerRunner::new(stack.agent.clone());
+    let run_id = Uuid::new_v4();
+    let seen: Arc<Mutex<Option<Uuid>>> = Arc::default();
+    let sink = seen.clone();
+    let hook: AgentStartedHook = Arc::new(move |agent_task_id| {
+        let sink = sink.clone();
+        Box::pin(async move {
+            *sink.lock().unwrap() = Some(agent_task_id);
+            Err(LaiError::storage("the run row update failed"))
+        })
+    });
+    let outcome = runner
+        .run_goal(
+            AgentGoalRequest {
+                scheduler_run_id: run_id,
+                goal: "할 일을 정리해줘".into(),
+                session_id: None,
+                allowed_tools: Some(vec![]),
+                max_steps: Some(4),
+                actor: "scheduler".into(),
+            },
+            hook,
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, "succeeded");
+    assert_eq!(outcome.answer.as_deref(), Some("정리 완료"));
+    let id = seen.lock().unwrap().expect("the hook received the started task id");
+    assert_eq!(outcome.agent_task_id, id);
+    let record = stack.store.get(id).await.unwrap().unwrap();
+    assert_eq!(record.scheduler_run_id, Some(run_id));
+    assert_eq!(runner.agent_task_for_run(run_id).await.unwrap(), Some(id));
+    assert_eq!(runner.agent_task_for_run(Uuid::new_v4()).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn scheduled_agent_task_is_found_by_run_id_and_resumed_after_a_restart() {
+    // First process: an agent task started for a scheduled run is stopped mid-plan by the core
+    // shutdown, which leaves it interrupted (resumable) with `scheduler_run_id` persisted.
+    let stack = Stack::new();
+    *stack.lm.gate.lock().unwrap() = Some(Arc::new(Event::default()));
+    stack.lm.set_default(Reply::text(final_answer("never")));
+    let run_id = Uuid::new_v4();
+    let mut start = options(&["calculator"]);
+    start.scheduler_run_id = Some(run_id);
+    let record = stack.agent.start("예약된 정리", start).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), stack.lm.entered.wait())
+        .await
+        .unwrap();
+    stack.agent.shutdown().await.unwrap();
+    let stopped = stack.store.get(record.id).await.unwrap().unwrap();
+    assert_eq!(stopped.status, AgentTaskStatus::Interrupted);
+    assert_eq!(stopped.scheduler_run_id, Some(run_id));
+
+    // Restart: a new AgentService over the same store recovers the task; the scheduler runner
+    // finds it by the scheduled run id and resumes it instead of starting a duplicate.
+    let lm = Arc::new(ScriptedLm::default());
+    lm.push(Reply::text(final_answer("재개 완료")));
+    let restarted = stack.fresh_agent(lm);
+    restarted.recover().await.unwrap();
+    let runner = AgentSchedulerRunner::new(restarted.clone());
+    assert_eq!(runner.agent_task_for_run(run_id).await.unwrap(), Some(record.id));
+    let outcome = runner.resume_goal(record.id, "scheduler").await.unwrap();
+    assert_eq!(outcome.agent_task_id, record.id);
+    assert_eq!(outcome.status, "succeeded");
+    assert_eq!(outcome.answer.as_deref(), Some("재개 완료"));
+    let detail = restarted.get(record.id).await.unwrap();
+    assert_eq!(detail.task.resume_count, 1);
+    assert_eq!(restarted.list_tasks(None, 50).await.unwrap().len(), 1);
 }

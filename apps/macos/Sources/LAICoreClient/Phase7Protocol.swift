@@ -113,8 +113,8 @@ public struct TaskSpec: WirePayload {
     public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
 }
 
-/// Fields `scheduler.update` may change. `nil` keeps the stored value (an expired `expires_at`
-/// cannot be cleared from the app; it is sent only when set).
+/// Fields `scheduler.update` may change. `nil` keeps the stored value; set `clearExpiresAt` to
+/// `true` (or send `expires_at: null`) to clear an existing expiry.
 public struct TaskUpdate: WirePayload {
     public var taskID: UUID
     public var name: String?
@@ -124,19 +124,23 @@ public struct TaskUpdate: WirePayload {
     public var enabled: Bool?
     public var paused: Bool?
     public var expiresAt: Date?
+    /// `true` clears the stored `expires_at` (a `nil` `expiresAt` is omitted and keeps it).
+    public var clearExpiresAt: Bool?
     public var retry: RetryPolicy?
     public var maxRuntimeSeconds: Int?
     public init(taskID: UUID, name: String? = nil, trigger: TaskTrigger? = nil,
                 arguments: [String: JSONValue]? = nil, priority: Int? = nil, enabled: Bool? = nil,
-                paused: Bool? = nil, expiresAt: Date? = nil, retry: RetryPolicy? = nil,
-                maxRuntimeSeconds: Int? = nil) {
+                paused: Bool? = nil, expiresAt: Date? = nil, clearExpiresAt: Bool? = nil,
+                retry: RetryPolicy? = nil, maxRuntimeSeconds: Int? = nil) {
         self.taskID = taskID; self.name = name; self.trigger = trigger; self.arguments = arguments
         self.priority = priority; self.enabled = enabled; self.paused = paused
-        self.expiresAt = expiresAt; self.retry = retry; self.maxRuntimeSeconds = maxRuntimeSeconds
+        self.expiresAt = expiresAt; self.clearExpiresAt = clearExpiresAt
+        self.retry = retry; self.maxRuntimeSeconds = maxRuntimeSeconds
     }
     enum CodingKeys: String, CodingKey, CaseIterable {
         case taskID = "task_id", name, trigger, arguments, priority, enabled, paused
-        case expiresAt = "expires_at", retry, maxRuntimeSeconds = "max_runtime_seconds"
+        case expiresAt = "expires_at", clearExpiresAt = "clear_expires_at"
+        case retry, maxRuntimeSeconds = "max_runtime_seconds"
     }
     public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
 }

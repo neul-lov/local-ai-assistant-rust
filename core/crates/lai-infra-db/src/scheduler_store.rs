@@ -577,7 +577,8 @@ impl SchedulerStore for SqliteSchedulerStore {
     async fn set_run_agent_task(&self, run_id: Uuid, agent_task_id: Uuid) -> LaiResult<()> {
         let id = run_id.to_string();
         let agent = agent_task_id.to_string();
-        self.db
+        let updated = self
+            .db
             .run(move |conn| {
                 transaction(conn, |conn| {
                     conn.execute(
@@ -588,6 +589,11 @@ impl SchedulerStore for SqliteSchedulerStore {
                 })
             })
             .await?;
+        if updated == 0 {
+            return Err(
+                LaiError::not_found("no such scheduled run").detail("run_id", run_id.to_string())
+            );
+        }
         Ok(())
     }
 
@@ -874,6 +880,36 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].status, TaskRunStatus::Skipped);
         assert_eq!(runs[0].error.as_deref(), Some("battery"));
+    }
+
+    #[tokio::test]
+    async fn run_link_is_persisted_and_requires_an_existing_run() {
+        let (_dir, db) = db().await;
+        let store = SqliteSchedulerStore::new(db);
+        let missing = store
+            .set_run_agent_task(Uuid::new_v4(), Uuid::new_v4())
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, lai_contracts::ErrorCode::NotFound);
+
+        let created = store
+            .create_task(task(TaskTrigger {
+                interval_seconds: Some(60),
+                ..TaskTrigger::default()
+            }))
+            .await
+            .unwrap();
+        let slot = created.next_run_at.unwrap();
+        let run = store
+            .claim_slot(created.id, slot, 3, Timestamp::now())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.agent_task_id, None);
+        let agent_task_id = Uuid::new_v4();
+        store.set_run_agent_task(run.id, agent_task_id).await.unwrap();
+        let linked = store.get_run(run.id).await.unwrap().unwrap();
+        assert_eq!(linked.agent_task_id, Some(agent_task_id));
     }
 
     #[tokio::test]

@@ -4790,6 +4790,11 @@
           "default": null,
           "title": "Arguments"
         },
+        "clear_expires_at": {
+          "default": false,
+          "title": "Clear Expires At",
+          "type": "boolean"
+        },
         "enabled": {
           "anyOf": [
             {

@@ -242,6 +242,8 @@ private struct TaskDraft {
     var paused = false
     var expiresOn = false
     var expiresAt = Date().addingTimeInterval(7 * 86400)
+    /// Whether the stored task already had an expiry (turning the toggle off must clear it).
+    var hadExpiresAt = false
     var maxAttempts = 3
     var backoffSeconds = 60
     var maxRuntimeSeconds = 600
@@ -285,6 +287,7 @@ private struct TaskDraft {
         if let expires = spec.expiresAt {
             expiresOn = true
             expiresAt = expires
+            hadExpiresAt = true
         }
         maxAttempts = spec.retry.maxAttempts
         backoffSeconds = spec.retry.backoffSeconds
@@ -391,6 +394,7 @@ private struct TaskDraft {
             priority: base.priority,
             paused: paused,
             expiresAt: expiresOn ? expiresAt : nil,
+            clearExpiresAt: (!expiresOn && hadExpiresAt) ? true : nil,
             retry: base.retry,
             maxRuntimeSeconds: base.maxRuntimeSeconds
         )

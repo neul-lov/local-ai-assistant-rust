@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Carbon
 import CoreGraphics
+import Darwin
 import Foundation
 
 // Computer Control (Phase 7): the native side of the fixed, allowlisted automation adapters.
@@ -172,6 +173,16 @@ public enum AutomationRules {
 // --------------------------------------------------------------------------- engine
 
 public struct AutomationEngine: Sendable {
+    /// Most bytes kept from one output stream of a `shortcuts` command. Bytes beyond this are
+    /// still read and discarded so the child never blocks writing to a full pipe, while memory
+    /// stays bounded.
+    public static let commandOutputLimit = 64 * 1024
+    /// Runtime limit for `shortcuts run`. The core's request timeout for `run_shortcut` is 60 s,
+    /// so the helper stops the child first and can report the timeout itself.
+    public static let shortcutTimeout: TimeInterval = 55
+    /// Runtime limit for `shortcuts list` (the core's request timeout is 20 s).
+    public static let shortcutListTimeout: TimeInterval = 15
+
     public init() {}
 
     // ---- user activity (read-only)
@@ -259,7 +270,8 @@ public struct AutomationEngine: Sendable {
     }
 
     public func listShortcuts() throws -> [AutomationShortcutInfo] {
-        let output = try Self.runShortcutsCommand(["list"], input: nil)
+        let output = try Self.runShortcutsCommand(
+            ["list"], input: nil, timeout: Self.shortcutListTimeout)
         guard output.exitCode == 0 else {
             throw HelperError("unavailable", "the Shortcuts app did not list shortcuts")
         }
@@ -332,7 +344,8 @@ public struct AutomationEngine: Sendable {
         guard AutomationRules.isValidShortcutInput(input) else {
             throw HelperError("invalid", "input must be at most 4000 characters")
         }
-        let output = try Self.runShortcutsCommand(["run", name], input: input)
+        let output = try Self.runShortcutsCommand(
+            ["run", name], input: input, timeout: Self.shortcutTimeout)
         if output.exitCode != 0 {
             let lowered = output.stderr.lowercased()
             if lowered.contains("couldn't find") || lowered.contains("could not find")
@@ -351,7 +364,7 @@ public struct AutomationEngine: Sendable {
     }
 
     private static func runShortcutsCommand(
-        _ arguments: [String], input: String?
+        _ arguments: [String], input: String?, timeout: TimeInterval
     ) throws -> CommandOutput {
         let executable = URL(fileURLWithPath: "/usr/bin/shortcuts")
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
@@ -365,7 +378,9 @@ public struct AutomationEngine: Sendable {
         process.standardOutput = outPipe
         process.standardError = errPipe
         var inputURL: URL?
+        var inputHandle: FileHandle?
         defer {
+            try? inputHandle?.close()
             if let inputURL { try? FileManager.default.removeItem(at: inputURL) }
         }
         if let input {
@@ -374,7 +389,9 @@ public struct AutomationEngine: Sendable {
             try input.write(to: url, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             inputURL = url
-            process.standardInput = try FileHandle(forReadingFrom: url)
+            let handle = try FileHandle(forReadingFrom: url)
+            inputHandle = handle
+            process.standardInput = handle
         } else {
             process.standardInput = FileHandle.nullDevice
         }
@@ -383,12 +400,113 @@ public struct AutomationEngine: Sendable {
         } catch {
             throw HelperError("unavailable", "could not start the shortcuts command")
         }
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        // Close the parent's copies of the write ends so both pipes reach EOF as soon as the
+        // child (and anything it spawned) exits.
+        try? outPipe.fileHandleForWriting.close()
+        try? errPipe.fileHandleForWriting.close()
+
+        // Drain stdout and stderr concurrently through bounded buffers. Reading sequentially
+        // could deadlock when the child fills stderr while the parent waits for stdout EOF; the
+        // readability handlers keep draining past the cap so the child never blocks on a write.
+        let outCapture = CappedPipeCapture(limit: commandOutputLimit)
+        let errCapture = CappedPipeCapture(limit: commandOutputLimit)
+        let outRead = outPipe.fileHandleForReading
+        let errRead = errPipe.fileHandleForReading
+        outCapture.start(outRead)
+        errCapture.start(errRead)
+
+        // Enforce the execution timeout: SIGTERM, then SIGKILL if the child ignores it.
+        let deadline = Date().addingTimeInterval(timeout)
+        var timedOut = false
+        while process.isRunning {
+            if Date() >= deadline {
+                timedOut = true
+                process.terminate()
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        if timedOut {
+            let grace = Date().addingTimeInterval(2.0)
+            while process.isRunning && Date() < grace {
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            if process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+            }
+        }
         process.waitUntilExit()
+        // Give the readers a moment to reach EOF and flush what they read, then detach them.
+        outCapture.waitForEnd(timeout: 2.0)
+        errCapture.waitForEnd(timeout: 2.0)
+        outRead.readabilityHandler = nil
+        errRead.readabilityHandler = nil
+        if timedOut {
+            throw HelperError(
+                "timeout",
+                "the shortcut command did not finish within \(Int(timeout)) seconds and was terminated")
+        }
+        let outData = outCapture.data()
+        let errData = errCapture.data()
         return CommandOutput(
             exitCode: Int(process.terminationStatus),
             stdout: String(decoding: outData, as: UTF8.self),
             stderr: String(decoding: errData, as: UTF8.self))
+    }
+}
+
+/// Thread-safe, size-bounded capture of one pipe's output. The pipe keeps being read after the
+/// cap is reached (excess bytes are dropped) so the child process can never block on a full pipe.
+private final class CappedPipeCapture: @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int
+    private let finished = DispatchSemaphore(value: 0)
+    private var buffer = Data()
+    private var didFinish = false
+
+    init(limit: Int) {
+        self.limit = limit
+        buffer.reserveCapacity(min(limit, 4096))
+    }
+
+    func start(_ handle: FileHandle) {
+        handle.readabilityHandler = { [self] fileHandle in
+            let chunk = fileHandle.availableData
+            if chunk.isEmpty {
+                fileHandle.readabilityHandler = nil
+                self.markFinished()
+            } else {
+                self.append(chunk)
+            }
+        }
+    }
+
+    private func append(_ chunk: Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !didFinish else { return }
+        let room = limit - buffer.count
+        if room > 0 {
+            buffer.append(chunk.prefix(room))
+        }
+    }
+
+    private func markFinished() {
+        lock.lock()
+        let first = !didFinish
+        didFinish = true
+        lock.unlock()
+        if first { finished.signal() }
+    }
+
+    /// Wait until the pipe reaches EOF (at most `timeout` seconds).
+    func waitForEnd(timeout: TimeInterval) {
+        _ = finished.wait(timeout: .now() + timeout)
+    }
+
+    func data() -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return buffer
     }
 }

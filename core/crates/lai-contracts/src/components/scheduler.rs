@@ -291,6 +291,11 @@ pub struct TaskUpdate {
     /// Present with a timestamp: set it; `null`: clear it; omitted: keep it.
     #[serde(default, deserialize_with = "deserialize_some")]
     pub expires_at: Option<Option<Timestamp>>,
+    /// `true` clears the stored `expires_at` (equivalent to sending `expires_at: null`, but
+    /// expressible from Swift's synthesized `Codable`, where a `nil` optional is omitted).
+    /// Cannot be combined with a timestamp in `expires_at`.
+    #[serde(default)]
+    pub clear_expires_at: bool,
     #[serde(default)]
     pub retry: Option<RetryPolicy>,
     #[serde(default)]
@@ -341,6 +346,11 @@ impl TaskUpdate {
                     "enabled and paused disagree (paused must be true exactly when enabled is false)",
                 ));
             }
+        }
+        if self.clear_expires_at && matches!(self.expires_at, Some(Some(_))) {
+            return Err(LaiError::validation(
+                "clear_expires_at cannot be combined with an expires_at timestamp",
+            ));
         }
         Ok(())
     }
@@ -731,6 +741,18 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(set.expires_at, Some(Some(_))));
+        let cleared_flag: TaskUpdate =
+            serde_json::from_value(json!({"task_id": Uuid::nil(), "clear_expires_at": true}))
+                .unwrap();
+        assert!(cleared_flag.clear_expires_at);
+        assert_eq!(cleared_flag.expires_at, None);
+        assert!(cleared_flag.validate_basic().is_ok());
+        let conflict = TaskUpdate {
+            clear_expires_at: true,
+            expires_at: Some(Some(Timestamp::now())),
+            ..TaskUpdate::default()
+        };
+        assert!(conflict.validate_basic().is_err());
         assert_eq!(
             TaskUpdate {
                 enabled: Some(false),

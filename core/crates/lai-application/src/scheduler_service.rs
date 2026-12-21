@@ -47,7 +47,7 @@ use lai_contracts::{json_map, JsonValue};
 use crate::cron::{next_after_slot, next_occurrence};
 use crate::notifications::{display, NotificationService};
 use crate::screen_service::{Clock, SettingSource};
-use crate::tasks::{TrackOptions, TaskRegistry};
+use crate::tasks::{CancelCallback, TaskRegistry, TrackOptions};
 use crate::util::{truncate_chars, truthy};
 
 pub const ENABLED_KEY: &str = "scheduler.enabled";
@@ -62,6 +62,9 @@ const ACTOR: &str = "scheduler";
 /// A request from an `agent_goal` scheduled run.
 #[derive(Clone, Debug)]
 pub struct AgentGoalRequest {
+    /// The scheduled run row (`scheduled_task_runs.id`); persisted on the agent task so a
+    /// restart can find and resume it even if the id never reached the run row.
+    pub scheduler_run_id: Uuid,
     pub goal: String,
     pub session_id: Option<Uuid>,
     pub allowed_tools: Option<Vec<String>>,
@@ -80,8 +83,10 @@ pub struct AgentGoalOutcome {
     pub error_code: Option<String>,
 }
 
-/// Persists the started agent task id on the run row (so a restart can resume it).
-pub type AgentStartedHook = Arc<dyn Fn(Uuid) -> BoxFuture<'static, ()> + Send + Sync>;
+/// Persists the started agent task id on the run row (so a restart can resume it). The error is
+/// reported back to the runner, which logs it explicitly; the authoritative link lives on the
+/// agent task row (`scheduler_run_id`) either way.
+pub type AgentStartedHook = Arc<dyn Fn(Uuid) -> BoxFuture<'static, LaiResult<()>> + Send + Sync>;
 
 /// Runs and resumes agent tasks for the scheduler. Implemented in `lai-agent` over
 /// `AgentService`; kept as a trait so the scheduler service only depends on contracts.
@@ -97,6 +102,8 @@ pub trait AgentGoalRunner: Send + Sync {
         agent_task_id: Uuid,
         actor: &str,
     ) -> LaiResult<AgentGoalOutcome>;
+    /// The agent task already created for this scheduled run (`scheduler_run_id`), if any.
+    async fn agent_task_for_run(&self, scheduler_run_id: Uuid) -> LaiResult<Option<Uuid>>;
 }
 
 // --------------------------------------------------------------------------- dependencies
@@ -324,7 +331,9 @@ impl SchedulerService {
         if let Some(priority) = update.priority {
             task.spec.priority = priority;
         }
-        if let Some(expires_at) = update.expires_at {
+        if update.clear_expires_at {
+            task.spec.expires_at = None;
+        } else if let Some(expires_at) = update.expires_at {
             task.spec.expires_at = expires_at;
         }
         if let Some(retry) = update.retry {
@@ -780,10 +789,12 @@ impl SchedulerService {
         };
         let mut running = self.inner.running.lock().expect("scheduler running lock");
         let (tx, rx) = watch::channel(false);
+        // The dashboard cancellation callback sends on the same signal as `scheduler.cancel`.
+        let dashboard_cancel = tx.clone();
         let me = self.clone();
         let task_for_run = task.clone();
         let handle = tokio::spawn(async move {
-            me.execute_run(task_for_run, run, rx).await;
+            me.execute_run(task_for_run, run, rx, dashboard_cancel).await;
         });
         // Insert while still holding the lock: the spawned run removes itself under the same
         // lock when it finishes, so a run that finishes immediately cannot leave a stale entry.
@@ -839,12 +850,19 @@ impl SchedulerService {
         task: ScheduledTask,
         run: TaskRun,
         cancel_rx: watch::Receiver<bool>,
+        cancel_tx: watch::Sender<bool>,
     ) {
         let mut cancel_rx = cancel_rx;
+        let cancel: CancelCallback = Arc::new(move || {
+            let cancel_tx = cancel_tx.clone();
+            Box::pin(async move {
+                cancel_tx.send_replace(true);
+            })
+        });
         let guard = self.inner.tasks.track(
             TaskKind::ScheduledTask,
             &format!("Scheduled task: {}", task.spec.name),
-            TrackOptions::new(None, Some(ACTOR)),
+            TrackOptions::new(None, Some(ACTOR)).cancel(cancel),
         );
         let max_runtime = Duration::from_secs(task.spec.max_runtime_seconds.max(1) as u64);
         let outcome = {
@@ -941,22 +959,47 @@ impl SchedulerService {
         let outcome = match run.agent_task_id {
             Some(agent_task_id) => runner.resume_goal(agent_task_id, ACTOR).await,
             None => {
-                let store = self.inner.store.clone();
-                let run_id = run.id;
-                let on_started: AgentStartedHook = Arc::new(move |agent_task_id| {
-                    let store = store.clone();
-                    Box::pin(async move {
-                        let _ = store.set_run_agent_task(run_id, agent_task_id).await;
-                    })
-                });
-                let request = AgentGoalRequest {
-                    goal: args.goal.clone(),
-                    session_id: args.session_id,
-                    allowed_tools: args.allowed_tools.clone(),
-                    max_steps: args.max_steps,
-                    actor: ACTOR.to_string(),
-                };
-                runner.run_goal(request, on_started).await
+                // No agent task id on the run row: either this is a fresh run, or the core died
+                // after creating the agent task (which stores `scheduler_run_id` in the same
+                // INSERT) but before writing its id back to the run row. Look for an existing
+                // task first so recovery resumes it instead of spawning a duplicate.
+                match runner.agent_task_for_run(run.id).await {
+                    Ok(Some(agent_task_id)) => {
+                        if let Err(err) = self
+                            .inner
+                            .store
+                            .set_run_agent_task(run.id, agent_task_id)
+                            .await
+                        {
+                            warn!(
+                                target: "lai_core.application.scheduler",
+                                "could not link recovered agent task {} to run {}: {}",
+                                agent_task_id, run.id, err.message
+                            );
+                        }
+                        runner.resume_goal(agent_task_id, ACTOR).await
+                    }
+                    Ok(None) => {
+                        let store = self.inner.store.clone();
+                        let run_id = run.id;
+                        let on_started: AgentStartedHook = Arc::new(move |agent_task_id| {
+                            let store = store.clone();
+                            Box::pin(async move {
+                                store.set_run_agent_task(run_id, agent_task_id).await
+                            })
+                        });
+                        let request = AgentGoalRequest {
+                            scheduler_run_id: run.id,
+                            goal: args.goal.clone(),
+                            session_id: args.session_id,
+                            allowed_tools: args.allowed_tools.clone(),
+                            max_steps: args.max_steps,
+                            actor: ACTOR.to_string(),
+                        };
+                        runner.run_goal(request, on_started).await
+                    }
+                    Err(err) => Err(err),
+                }
             }
         };
         let _ = task;

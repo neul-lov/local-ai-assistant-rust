@@ -30,12 +30,14 @@ use lai_contracts::components::native_ui::{
 use lai_contracts::components::permissions::PermissionGrant;
 use lai_contracts::components::permissions::PermissionGrantStore;
 use lai_contracts::components::scheduler::{
-    ScheduledTask, SchedulerStore, TaskRunStatus, TaskSpec, TaskStatus, TaskTrigger, TaskUpdate,
+    RetryPolicy, ScheduledTask, SchedulerStore, TaskRunStatus, TaskSpec, TaskStatus, TaskTrigger,
+    TaskUpdate,
 };
 use lai_contracts::config::DatabaseConfig;
 use lai_contracts::errors::{ErrorCode, LaiError, LaiResult};
 use lai_contracts::lifecycle::Component;
 use lai_contracts::storage::{BackupInfo, BackupService};
+use lai_contracts::tasks::TaskTracker;
 use lai_contracts::{JsonMap, JsonValue};
 use lai_infra_db::{SqliteDatabase, SqliteSchedulerStore};
 
@@ -141,6 +143,8 @@ struct FakeRunner {
     max_active: AtomicUsize,
     started: Mutex<Vec<AgentGoalRequest>>,
     resumed: Mutex<Vec<Uuid>>,
+    /// Stands in for `agent_tasks.scheduler_run_id`: scheduled run id → agent task id.
+    agent_tasks: Mutex<HashMap<Uuid, Uuid>>,
 }
 
 impl FakeRunner {
@@ -152,7 +156,16 @@ impl FakeRunner {
             max_active: AtomicUsize::new(0),
             started: Mutex::new(Vec::new()),
             resumed: Mutex::new(Vec::new()),
+            agent_tasks: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Simulates an agent task created for `scheduler_run_id` before a crash, with the run row's
+    /// `agent_task_id` never written back.
+    fn seed_agent_task(&self, scheduler_run_id: Uuid) -> Uuid {
+        let id = Uuid::new_v4();
+        self.agent_tasks.lock().unwrap().insert(scheduler_run_id, id);
+        id
     }
 
     async fn answer(&self, id: Uuid, resumed: bool) -> AgentGoalOutcome {
@@ -189,15 +202,21 @@ impl AgentGoalRunner for FakeRunner {
         request: AgentGoalRequest,
         on_started: AgentStartedHook,
     ) -> LaiResult<AgentGoalOutcome> {
+        let scheduler_run_id = request.scheduler_run_id;
         self.started.lock().unwrap().push(request);
         let id = Uuid::new_v4();
-        on_started(id).await;
+        self.agent_tasks.lock().unwrap().insert(scheduler_run_id, id);
+        on_started(id).await?;
         Ok(self.answer(id, false).await)
     }
 
     async fn resume_goal(&self, agent_task_id: Uuid, _actor: &str) -> LaiResult<AgentGoalOutcome> {
         self.resumed.lock().unwrap().push(agent_task_id);
         Ok(self.answer(agent_task_id, true).await)
+    }
+
+    async fn agent_task_for_run(&self, scheduler_run_id: Uuid) -> LaiResult<Option<Uuid>> {
+        Ok(self.agent_tasks.lock().unwrap().get(&scheduler_run_id).copied())
     }
 }
 
@@ -798,11 +817,20 @@ async fn max_concurrent_tasks_serializes_execution() {
     for run_req in &started {
         assert_eq!(run_req.actor, "scheduler");
     }
-    // the agent task id was persisted on the run row
+    // the agent task id was persisted on the run row, and the run id was passed to the runner
     for t in &specs {
         let runs = fx.store.list_runs(Some(t.id), 10).await.unwrap();
-        assert!(runs[0].agent_task_id.is_some());
+        let agent_task_id = runs[0].agent_task_id.expect("agent task id persisted");
         assert_eq!(runs[0].result["answer"], "done");
+        let started = runner.started.lock().unwrap();
+        let request = started
+            .iter()
+            .find(|r| r.scheduler_run_id == runs[0].id)
+            .expect("the runner was given the run row id as scheduler_run_id");
+        assert_eq!(
+            runner.agent_tasks.lock().unwrap()[&request.scheduler_run_id],
+            agent_task_id
+        );
     }
     fx.service.stop().await.unwrap();
 }
@@ -916,4 +944,201 @@ async fn recovery_fails_a_run_with_no_attempts_left() {
     let runs = fx.store.list_runs(Some(task.id), 10).await.unwrap();
     assert_eq!(runs[0].status, TaskRunStatus::Failed);
     assert!(fx.outbox.notes().iter().any(|n| n.title == "Scheduled task failed"));
+}
+
+#[tokio::test]
+async fn restart_recovery_finds_and_resumes_the_agent_task_by_scheduler_run_id() {
+    // First "process": the run was claimed and its agent task was created with `scheduler_run_id`
+    // (atomically with the task row), then the core died before writing `agent_task_id` back to
+    // `scheduled_task_runs` (the run row still has NULL).
+    let runner = FakeRunner::new(Duration::ZERO);
+    let fx = Fx::new(Some(runner.clone()), None).await;
+    let now = Timestamp::now();
+    let mut spec = TaskSpec::new("링크 없는 회복", "agent_goal", TaskTrigger {
+        interval_seconds: Some(3600),
+        ..TaskTrigger::default()
+    });
+    spec.arguments = json!({"goal": "긴 작업"}).as_object().unwrap().clone();
+    spec.retry = RetryPolicy {
+        max_attempts: 3,
+        backoff_seconds: 0,
+    };
+    let task = fx.service.schedule(spec, "ui").await.unwrap();
+    let slot = task.next_run_at.unwrap();
+    let run = fx.store.claim_slot(task.id, slot, 3, now).await.unwrap().unwrap();
+    assert_eq!(run.agent_task_id, None, "the run link was never written back");
+    let existing = runner.seed_agent_task(run.id);
+
+    // Restart: a new service over the same database recovers the interrupted run and retries the
+    // same slot row. `scheduled_task_runs.agent_task_id` is still NULL, so recovery must find the
+    // existing agent task by `scheduler_run_id` and link/resume it instead of spawning a duplicate.
+    let s = fx.settings.clone();
+    let setting = Arc::new(move |key: &str| {
+        s.lock().unwrap().get(key).cloned().unwrap_or(JsonValue::Null)
+    });
+    let service2 = SchedulerService::new(SchedulerDeps {
+        store: fx.store.clone(),
+        settings: setting,
+        on_battery: Arc::new(|| false),
+        backup: None,
+        notifications: None,
+        agent_runner: Some(runner.clone()),
+        audit: fx.audit.clone(),
+        tasks: TaskRegistry::new(),
+    });
+    service2.recover().await.unwrap();
+    service2.start().await.unwrap();
+    service2.kick();
+    let finished = fx.wait_run(task.id, TaskRunStatus::Succeeded).await;
+    assert_eq!(finished.id, run.id, "the same slot row is retried, never a second row");
+    assert_eq!(finished.attempt, 2);
+    assert_eq!(finished.agent_task_id, Some(existing), "the recovered link is written back");
+    assert_eq!(finished.result["answer"], "resumed");
+    // No duplicate agent task was spawned: the existing one was linked and resumed.
+    assert!(runner.started.lock().unwrap().is_empty());
+    assert_eq!(*runner.resumed.lock().unwrap(), vec![existing]);
+    assert_eq!(fx.store.list_runs(Some(task.id), 10).await.unwrap().len(), 1);
+    service2.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn dashboard_cancel_stops_a_running_scheduled_task() {
+    let runner = FakeRunner::new(Duration::from_secs(30));
+    let fx = Fx::new(Some(runner.clone()), None).await;
+    let now = Timestamp::now();
+    let mut spec = TaskSpec::new("긴 작업", "agent_goal", TaskTrigger {
+        run_at: Some(now.plus_seconds(0.1)),
+        ..TaskTrigger::default()
+    });
+    spec.arguments = json!({"goal": "오래 걸리는 일"}).as_object().unwrap().clone();
+    let task = fx.service.schedule(spec, "ui").await.unwrap();
+    fx.service.start().await.unwrap();
+    fx.service.kick();
+
+    // The running scheduled task shows up in the dashboard registry as cancellable.
+    let mut listed = Vec::new();
+    for _ in 0..200 {
+        listed = TaskTracker::list(&fx.service);
+        if listed
+            .iter()
+            .any(|t| t.kind == lai_contracts::tasks::TaskKind::ScheduledTask)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let entry = listed
+        .iter()
+        .find(|t| {
+            t.kind == lai_contracts::tasks::TaskKind::ScheduledTask
+                && t.title.contains("긴 작업")
+        })
+        .cloned()
+        .expect("the scheduled task is listed in the dashboard registry");
+    assert!(entry.cancellable, "a running scheduled task must be cancellable");
+
+    // Cancelling it through the registry (what the dashboard does) cancels the run.
+    assert!(TaskTracker::cancel(&fx.service, entry.id).await);
+    let cancelled = fx.wait_run(task.id, TaskRunStatus::Cancelled).await;
+    assert_eq!(cancelled.attempt, 1);
+    assert!(cancelled.error.as_deref().unwrap_or("").contains("cancelled"));
+    let done = fx.wait_task(task.id, TaskStatus::Cancelled).await;
+    assert_eq!(done.status, TaskStatus::Cancelled);
+    // The registry entry is removed once the run has settled.
+    for _ in 0..100 {
+        if TaskTracker::list(&fx.service).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(TaskTracker::list(&fx.service).is_empty());
+    assert_eq!(runner.started.lock().unwrap().len(), 1, "never duplicated");
+    fx.service.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn update_can_clear_expires_at() {
+    let fx = Fx::new(None, None).await;
+    let mut spec = reminder_spec("만료 지우기", Timestamp::now().plus_seconds(3600.0));
+    spec.expires_at = Some(Timestamp::now().plus_seconds(1800.0));
+    let task = fx.service.schedule(spec, "ui").await.unwrap();
+    assert!(task.spec.expires_at.is_some());
+
+    // An update that does not mention expiry keeps it.
+    let kept = fx
+        .service
+        .update(
+            TaskUpdate {
+                task_id: task.id,
+                priority: Some(4),
+                ..TaskUpdate::default()
+            },
+            "ui",
+        )
+        .await
+        .unwrap();
+    assert!(kept.spec.expires_at.is_some());
+
+    // `clear_expires_at: true` removes the stored expiry.
+    let cleared = fx
+        .service
+        .update(
+            TaskUpdate {
+                task_id: task.id,
+                clear_expires_at: true,
+                ..TaskUpdate::default()
+            },
+            "ui",
+        )
+        .await
+        .unwrap();
+    assert_eq!(cleared.spec.expires_at, None);
+    assert_eq!(
+        fx.store.get_task(task.id).await.unwrap().unwrap().spec.expires_at,
+        None
+    );
+
+    // Setting it again and clearing with an explicit `null` patch also works.
+    let reset = fx
+        .service
+        .update(
+            TaskUpdate {
+                task_id: task.id,
+                expires_at: Some(Some(Timestamp::now().plus_seconds(3600.0))),
+                ..TaskUpdate::default()
+            },
+            "ui",
+        )
+        .await
+        .unwrap();
+    assert!(reset.spec.expires_at.is_some());
+    let null_cleared = fx
+        .service
+        .update(
+            TaskUpdate {
+                task_id: task.id,
+                expires_at: Some(None),
+                ..TaskUpdate::default()
+            },
+            "ui",
+        )
+        .await
+        .unwrap();
+    assert_eq!(null_cleared.spec.expires_at, None);
+
+    // A timestamp and clear_expires_at together are refused.
+    let err = fx
+        .service
+        .update(
+            TaskUpdate {
+                task_id: task.id,
+                clear_expires_at: true,
+                expires_at: Some(Some(Timestamp::now().plus_seconds(600.0))),
+                ..TaskUpdate::default()
+            },
+            "ui",
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::ValidationFailed);
 }

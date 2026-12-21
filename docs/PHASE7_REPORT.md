@@ -10,16 +10,16 @@ Scheduler and Automation settings screens, and the full management UI.
 | Piece | Where | Role |
 |---|---|---|
 | Contracts | `lai-contracts` `components/scheduler.rs`, `components/automation.rs`, `ipc_payloads.rs`, `config.rs`, `errors.rs`, `tasks.rs` | Task/trigger/retry/run models, kind allowlist (`agent_goal`, `backup`, `reminder`) with strict argument models and JSON Schemas, `TaskScheduler` / `SchedulerStore` and `AutomationBackend` traits, `AutomationActionId` allowlist, `[automation]` config, error codes `AUTOMATION_UNAVAILABLE`, `USER_ACTIVE`, `PERMISSION_NOT_GRANTED`, `ACTION_NOT_ALLOWED`, `TaskKind::ScheduledTask` |
-| Database | `lai-infra-db` `migrations/0007_scheduled_tasks.sql`, `scheduler_store.rs` | `scheduled_tasks` (kind `CHECK` allowlist, JSON columns validated, idempotency key `UNIQUE`) and `scheduled_task_runs` with **`UNIQUE (task_id, scheduled_for)`**; `claim_slot` runs in a `BEGIN IMMEDIATE` transaction |
+| Database | `lai-infra-db` `migrations/0007_scheduled_tasks.sql`, `migrations/0008_scheduler_agent_link.sql`, `scheduler_store.rs`, `agent_store.rs` | `scheduled_tasks` (kind `CHECK` allowlist, JSON columns validated, idempotency key `UNIQUE`) and `scheduled_task_runs` with **`UNIQUE (task_id, scheduled_for)`**; `claim_slot` runs in a `BEGIN IMMEDIATE` transaction; `agent_tasks.scheduler_run_id` links a scheduled run to its agent task atomically (partial `UNIQUE` index) |
 | Scheduler service | `lai-application` `scheduler_service.rs`, `cron.rs` | due-run loop (≤60 s recompute), slot claims, retries with backoff, expiry, battery and concurrency settings, sleep/wake, startup recovery and `agent_goal` resume, notifications, audit; 5-field cron in an IANA time zone |
 | Automation service | `lai-application` `automation_service.rs` | allowlist + strict arguments, user-activity gate (`USER_ACTIVE`), sleep gate (`SUSPENDED`), permission state, untrusted results, audit |
 | Native helper host | `lai-infra-screen` `automation.rs` | `NativeAutomation`: its own `LAINativeHelper` process (started on use, stopped after 30 s idle) speaking `activity.idle_seconds` and `automation.*` |
 | Agent tools | `lai-agent` `automation_tools.rs` | `list_apps`, `list_shortcuts` (read-only, untrusted), `open_app`, `create_note` (grantable `app.control` approval per app, preview), `run_shortcut` (confirm tier, fresh confirmed approval every time, no grant covers it) |
-| Agent runner | `lai-agent` `scheduler_runner.rs` | `AgentSchedulerRunner`: `agent_goal` runs start an agent task (`actor = scheduler`), store its id on the run row and resume it after a crash |
+| Agent runner | `lai-agent` `scheduler_runner.rs` | `AgentSchedulerRunner`: `agent_goal` runs start an agent task (`actor = scheduler`) with `scheduler_run_id` written in the same INSERT as the task, write the id back to the run row (hook errors are logged explicitly), and resume the existing task after a crash (found by run id even when the run-row link is missing) |
 | IPC handlers | `lai-agent` `phase7_handlers.rs` | `scheduler.list/create/update/cancel/runs`, `automation.status/adapters/request_permission` |
 | Power wiring | `lai-agent` `runtime_handlers.rs` | `system.power(sleep)` suspends scheduler and automation; `wake` resumes both |
 | Wiring | `lai-core` `app.rs`, `adapters.rs` | components `scheduler` and `automation` (after `ui_notifications`, before `ipc_server`), `settings_service` listener wakes the scheduler, `agent.recover()` then `scheduler.kick()`, macOS battery probe (`pmset -g batt`, cached 15 s) |
-| Native helper | `apps/macos` `LAINativeHelperKit/Automation.swift`, `HelperServer.swift` | `activity.idle_seconds`, `automation.permissions`, `automation.request_permission`, `automation.list_apps`, `automation.list_shortcuts`, `automation.open_app`, `automation.create_note`, `automation.run_shortcut` |
+| Native helper | `apps/macos` `LAINativeHelperKit/Automation.swift`, `HelperServer.swift` | `activity.idle_seconds`, `automation.permissions`, `automation.request_permission`, `automation.list_apps`, `automation.list_shortcuts`, `automation.open_app`, `automation.create_note`, `automation.run_shortcut`; the `shortcuts` command drains stdout/stderr concurrently with bounded buffers and a timeout that terminates the child |
 | App | `Phase7Protocol.swift`, `AppState+Phase7.swift`, `ScheduledAutomationViews.swift`, `SettingsView.swift`, `WireProtocol.swift`, `RuntimeProtocol.swift` | Swift models + requests, app state actions, Scheduled tab (create/edit/pause/resume/cancel/runs), Automation tab (permissions, idle gate, allowlist, shortcuts) |
 
 ## Computer Control: fixed, allowlisted adapters only
@@ -30,7 +30,7 @@ Exactly three actions exist (`AutomationActionId` is a closed enum):
 |---|---|---|---|
 | `open_app` | Opens an installed app by bundle id with `activates = false` (never takes focus) | `app.control` grant for `app:<bundle_id>` (the user sees the bundle id) | — |
 | `create_note` | Creates a note in Notes using **one fixed AppleScript template**; only the title and HTML body are substituted, escaped as string literals | `app.control` grant for `app:com.apple.Notes`; preview shows title and body (bounded to 2,000 chars with an explicit omission marker) | Apple Events → Notes |
-| `run_shortcut` | Runs one named Shortcut via `/usr/bin/shortcuts run <name>` (argv, no shell; input goes through a 0600 temp file) | **confirm tier**: `confirm = true` on a fresh approval every run; `GrantScope::Once` only; no grant or session approval covers it | — |
+| `run_shortcut` | Runs one named Shortcut via `/usr/bin/shortcuts run <name>` (argv, no shell; input goes through a 0600 temp file). Both pipes are drained concurrently into 64 KiB-capped buffers (excess is read and dropped so the child never blocks) and the child is terminated (SIGTERM, then SIGKILL) after a 55 s timeout (15 s for `shortcuts list`), before the core's request timeout | **confirm tier**: `confirm = true` on a fresh approval every run; `GrantScope::Once` only; no grant or session approval covers it | — |
 
 * **No arbitrary AppleScript / shell / JavaScript.** Unknown argument keys (e.g. a `script` field)
   are rejected with `ACTION_NOT_ALLOWED` by `parse_action_arguments` before any helper call; there
@@ -86,6 +86,10 @@ cannot be granted by a scheduled task on its own.
   `attempt` (1–5), `status` (`running/succeeded/failed/skipped/interrupted/cancelled`),
   `started_at`, `finished_at`, `error`, `result_json`, `agent_task_id`,
   **`UNIQUE (task_id, scheduled_for)`**.
+* `0008_scheduler_agent_link.sql`: `agent_tasks.scheduler_run_id` (nullable, written in the same
+  `INSERT` that creates the agent task) with a partial `UNIQUE` index, so at most one agent task
+  exists per scheduled run. The column is internal recovery state and is not part of the IPC
+  `AgentTaskRecord` JSON (the wire format is unchanged).
 
 ### Slot-claim algorithm (`SqliteSchedulerStore::claim_slot`)
 
@@ -119,11 +123,15 @@ connections on the same file and exactly one wins. Without attempts left, a fail
   allowlist is enforced in contracts, the DB `CHECK`, and at runtime.
 * Lifecycle (`scheduler.update`): rename, trigger, arguments, priority, pause/resume
   (`paused`/`enabled`, must agree when both are sent), expiry (omitted keep / timestamp set /
-  `null` clear), retry policy, runtime limit. `scheduler.cancel` (idempotent) marks the task
+  `null` clear / `clear_expires_at: true` clear — the explicit flag is what the Swift app sends
+  when the `Expires` toggle is turned off, since a `nil` optional is omitted from its JSON),
+  retry policy, runtime limit. `scheduler.cancel` (idempotent) marks the task
   cancelled, clears `next_run_at`, and cancels a run in progress. Creating a second task with the
   same `idempotency_key` is `CONFLICT` with the existing `task_id`.
-* Execution: each run is tracked in the task registry (`TaskKind::scheduled_task`) so it appears
-  in the dashboard and can be cancelled there; `max_runtime_seconds` is enforced by a timeout.
+* Execution: each run is tracked in the task registry (`TaskKind::scheduled_task`) with a real
+  cancel callback (`TrackOptions::cancel` sending on the run's watch signal), so it appears in
+  the dashboard as cancellable and cancelling it there stops the run (`max_runtime_seconds` is
+  enforced by a timeout too).
   Failure retries per `RetryPolicy` (`max_attempts` 1–5, `backoff_seconds` 0–86400);
   final failure notifies the app ("Scheduled task failed", level `error`, honouring
   `ui.show_notifications`) and is audited (`scheduler.failed` with `will_retry`).
@@ -139,6 +147,11 @@ connections on the same file and exactly one wins. Without attempts left, a fail
   marks every `running` run `interrupted`; a retryable one is scheduled again on the same slot row
   after its backoff (an `agent_goal` row that has an `agent_task_id` is resumed through
   `agent.resume`, never started from scratch), one without attempts left is failed and finalized.
+  For an `agent_goal` run whose `agent_task_id` is still NULL (the core died after creating the
+  agent task, which persisted `scheduler_run_id` in the same INSERT, but before writing the id
+  back to the run row), recovery looks up the existing agent task by `scheduler_run_id`, writes
+  the link back (logging any failure explicitly — no `let _ =`) and resumes it instead of
+  spawning a duplicate.
 * Audit: `scheduler.create`, `scheduler.update`, `scheduler.cancel`, `scheduler.run`,
   `scheduler.failed`, `scheduler.recover`; argument bodies (goal text, reminder body) are not in
   the audit log.
@@ -153,7 +166,8 @@ connections on the same file and exactly one wins. Without attempts left, a fail
   `automation.permission_result`).
 * `schemas/ipc/v1`: `client_message.schema.json` and `server_message.schema.json` gained the 8
   request + 6 response definitions and data definitions (TaskSpec, TaskTrigger, RetryPolicy,
-  TaskUpdate, ScheduledTask, TaskRun, TaskKindInfo, AutomationAdapter, AutomationStatus, …);
+  TaskUpdate — including `clear_expires_at` — ScheduledTask, TaskRun, TaskKindInfo,
+  AutomationAdapter, AutomationStatus, …);
   `error_codes.schema.json` gained the four new codes; `TaskKind` gained `scheduled_task`;
   14 new examples: 128 examples over 131 files, `export-schemas --check` passes.
 * Settings: all three `scheduler.*` settings are wired (loop reads them live through the settings
@@ -174,20 +188,29 @@ connections on the same file and exactly one wins. Without attempts left, a fail
 
 Run on Linux (sandbox), Rust toolchain via `zig cc` linker, Swift toolchain unavailable:
 
-* `cargo test --workspace --no-fail-fast -- --test-threads=1`: **595 passed, 13 failed, 3
+* `cargo test --workspace --no-fail-fast -- --test-threads=1`: **603 passed, 13 failed, 3
   ignored**. All 13 failures are the pre-existing Linux sandbox environment failures — 4 in
   `lai-core --test e2e_model_runtime` (sparse model files of 15 GB fail with `FileTooLarge`,
   errno 27) and 9 in `lai-infra-browser --test host_worker` (Chromium not installed, `ENOENT`).
   Every Phase 7 test passes:
-  * `lai-contracts` unit tests: automation allowlist/arguments (4), scheduler triggers/kinds/update (4)
+  * `lai-contracts` unit tests: automation allowlist/arguments (4), scheduler triggers/kinds/update
+    (4, including `clear_expires_at` parsing/validation and `null`-vs-omitted expiry)
   * `lai-application` unit tests: cron parser and next-occurrence (6)
-  * `lai-infra-db` unit tests (`scheduler_store`): unique slot claims, retries on the same row,
-    success final, recovery interrupts, idempotency key and skipped slots, DB allowlist (6)
-  * `lai-application --test test_scheduler` (13): validation, update/pause/resume/cancel,
+  * `lai-infra-db` unit tests (`scheduler_store`, 7): unique slot claims, retries on the same row,
+    success final, recovery interrupts, idempotency key and skipped slots, run link persisted and
+    NotFound on a missing run, DB allowlist
+  * `lai-infra-db` `stores` agent tests: `agent_task_is_linked_to_a_scheduled_run_once`
+    (atomic `scheduler_run_id`, lookup by run id, partial `UNIQUE` duplicate refusal, not in IPC
+    JSON)
+  * `lai-application --test test_scheduler` (16): validation, update/pause/resume/cancel,
     **slot-claim uniqueness across 8 concurrent claimers on 2 connections**, due reminder +
     notification, `scheduler.enabled` off, expiry, battery skip/hold, retry then success, final
     failure notification + audit, max concurrency 1, **sleep holds runs / wake never duplicates**,
-    **restart recovery resumes the agent task on the same row**, recovery with no attempts left
+    **restart recovery resumes the agent task on the same row**, recovery with no attempts left,
+    **restart recovery with `agent_task_id` NULL finds and resumes the agent task by
+    `scheduler_run_id` (no duplicate)**, **dashboard cancel (`TaskRegistry` reports
+    `cancellable: true` and cancels the run)**, **`update` clears `expires_at` (`clear_expires_at`
+    and explicit null)**
   * `lai-application --test test_automation` (6): strict allowlist before any call, **`USER_ACTIVE`
     pause and recovery**, waiting until the user stops, **sleep cancels a wait with `SUSPENDED`**,
     permission error remapping and `AUTOMATION_UNAVAILABLE`, status/permissions
@@ -199,6 +222,13 @@ Run on Linux (sandbox), Rust toolchain via `zig cc` linker, Swift toolchain unav
   * `lai-infra-screen --test subprocess_helper` automation module (3): real fake helper protocol
     (`idle_seconds`, permissions, request_permission, lists, all three actions, exact arguments,
     `NotFound`/`PermissionDenied`/`AutomationUnavailable`, idle stop and restart)
+  * `lai-agent --test test_agent_core`: includes the two scheduler-runner regression tests —
+    **`scheduler_run_id` persisted with the task even when the link hook fails**, and **the
+    existing agent task is found by run id and resumed after a restart (no duplicate)**
+  * `lai-core --test e2e_phase7_recovery` (1): real core restart on the same SQLite database — a
+    scheduled `agent_goal` run whose `agent_task_id` was never written back finds the existing
+    interrupted agent task by `scheduler_run_id`, links it, resumes it (`resume_count >= 1`) and
+    leaves exactly one agent task and one run row
   * `lai-core --test e2e_phase7` (1): real core socket + real helper process: 8 IPCs, 3 adapters,
     `user_active` from idle, permission request and invalid target, scheduler create validation
     and idempotency `CONFLICT`, pause/resume, reminder runs once and notifies, **sleep holds a due
@@ -214,7 +244,14 @@ Run on Linux (sandbox), Rust toolchain via `zig cc` linker, Swift toolchain unav
   Carbon `AECreateDesc`/`AEDeterminePermissionToAutomateTarget` bridging, `NSWorkspace`
   `openApplication(at:configuration:)` concurrency annotations under Swift 6, `NSAppleScript`
   fixed template + error-number mapping, `/usr/bin/shortcuts` stdin temp file, and the helper
-  idle/restart behaviour.
+  idle/restart behaviour. Re-verify the reworked `runShortcutsCommand`: readable pipe handlers
+  under Swift 6 strict concurrency, concurrent bounded drain of large stdout+stderr (no
+  deadlock, memory capped at 64 KiB per stream), and the 55 s / 15 s timeout terminating the
+  child (SIGTERM → SIGKILL) and reporting `timeout`.
+* `apps/macos/Sources/LAICoreClient/Phase7Protocol.swift` fix for clearing expiry: `TaskUpdate`
+  gained `clearExpiresAt` (`clear_expires_at`); `WireProtocolTests` decodes the updated
+  `scheduler.update` example, and `ScheduledAutomationViews.swift` sends
+  `clearExpiresAt: true` when the `Expires` toggle is turned off on a task that had an expiry.
 * `apps/macos/Sources/LAICoreClient/Phase7Protocol.swift` (new), `RuntimeProtocol.swift`
   (`CoreRequests.all` + `TaskKind.scheduledTask`), `WireProtocol.swift` (4 new `ErrorCode` cases):
   `WireProtocolTests` automatically checks all 14 new examples decode and round-trip typed

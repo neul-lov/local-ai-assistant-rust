@@ -333,6 +333,9 @@ pub struct StartOptions {
     pub request_id: Option<Uuid>,
     pub on_step: Option<StepCallback>,
     pub on_task: Option<TaskCallback>,
+    /// Set when a scheduled `agent_goal` run starts this task; stored atomically with the task
+    /// row so a crash before the run row is updated can still find and resume this task.
+    pub scheduler_run_id: Option<Uuid>,
 }
 
 impl StartOptions {
@@ -512,6 +515,11 @@ impl AgentService {
             .ok_or_else(|| not_found(task_id))
     }
 
+    /// The agent task created for a scheduled run (`scheduler_run_id`), if any.
+    pub async fn find_by_scheduler_run(&self, scheduler_run_id: Uuid) -> LaiResult<Option<Uuid>> {
+        self.inner.store.find_by_scheduler_run(scheduler_run_id).await
+    }
+
     /// Create the task and start it in the background; returns the queued record at once.
     ///
     /// The task's lifetime is independent of the caller (an IPC request): it ends by finishing,
@@ -557,6 +565,7 @@ impl AgentService {
                 allowed.clone(),
                 steps,
                 options.actor.clone(),
+                options.scheduler_run_id,
             )
             .await?;
         let mut event = AuditEvent::new("agent.run", &options.actor, AuditOutcome::Success)

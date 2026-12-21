@@ -318,6 +318,7 @@ async fn interrupted_agent_task_survives_restart() {
             vec!["working_memory_set".into()],
             5,
             "chat".into(),
+            None,
         )
         .await
         .unwrap();
