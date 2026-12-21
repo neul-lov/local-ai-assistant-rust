@@ -48,13 +48,22 @@ step() {
     local name="$1"; shift
     if [ "$failed" = 1 ] && [ "$keep" = 0 ]; then results+=("skip  $name (an earlier step failed)"); return; fi
     printf '==> %s\n' "$name" | tee -a "$log"
-    local started=$SECONDS
-    if "$@" >>"$log" 2>&1; then
+    local started=$SECONDS out
+    out="$(mktemp)"
+    if "$@" >"$out" 2>&1; then
         results+=("pass  $name ($((SECONDS - started))s)")
     else
         results+=("FAIL  $name ($((SECONDS - started))s, see $log)")
         failed=1
+        # Show why right away (CI logs and terminals): failing tests, panics, errors, the tail.
+        echo "---- $name failed:"
+        grep -E -A12 '^---- .* stdout ----|panicked at|^error(\[|:)|FAILED|^failures:|^In .* line [0-9]+:' "$out" | head -n 200
+        echo "---- last lines:"
+        tail -n 40 "$out"
+        echo "----"
     fi
+    cat "$out" >>"$log"
+    rm -f "$out"
 }
 skip() { results+=("skip  $1 ($2)"); }
 warn_step() {
@@ -99,10 +108,8 @@ fi
 
 # ---- packaging and scripts
 lint_plists() {
-    local f
-    for f in "$ROOT/packaging/macos/com.localaiassistant.core.plist"; do
-        if [ "$darwin" = 1 ]; then plutil -lint "$f"; else "$python" -c 'import plistlib,sys; plistlib.load(open(sys.argv[1],"rb"))' "$f"; fi
-    done
+    local f="$ROOT/packaging/macos/com.localaiassistant.core.plist"
+    if [ "$darwin" = 1 ]; then plutil -lint "$f"; else "$python" -c 'import plistlib,sys; plistlib.load(open(sys.argv[1],"rb"))' "$f"; fi
     "$python" - "$ROOT/packaging/macos/Info.plist.in" <<'PY'
 import plistlib, sys
 data = open(sys.argv[1], "rb").read().replace(b"@VERSION@", b"1.0").replace(b"@BUILD@", b"1")

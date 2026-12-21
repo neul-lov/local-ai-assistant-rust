@@ -106,7 +106,7 @@ if [ "$venv" = 1 ]; then
     echo "==> embedded Python environment ($extras) with $python"
     "$python" -m venv --copies "$contents/Resources/engines/venv"
     spec="$ROOT/core/engines"
-    [ -n "$extras" ] && [ "$extras" != none ] && spec="$spec[$extras]"
+    [ -n "$extras" ] && [ "$extras" != none ] && spec="${spec}[$extras]"
     if [ "$(uname -s)" = Darwin ] && [ -z "${CMAKE_ARGS:-}" ]; then export CMAKE_ARGS="-DGGML_METAL=on"; fi
     # A regular (non-editable) install: the bundle must not point back into this checkout.
     "$contents/Resources/engines/venv/bin/python" -m pip install --quiet "$spec"

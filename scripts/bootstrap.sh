@@ -68,7 +68,7 @@ fi
 [ "$dev" = 1 ] && extras="${extras:+$extras,}dev"
 
 spec="$ROOT/core/engines"
-[ -n "$extras" ] && spec="$spec[$extras]"
+[ -n "$extras" ] && spec="${spec}[$extras]"
 echo "==> installing lai_engines (${extras:-no extras})"
 case ",$extras," in
     *,llama,*)
