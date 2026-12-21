@@ -684,7 +684,14 @@ async fn ready(host: &SubprocessBrowserHost, session: &str) {
 async fn test_hello_flags_and_clean_stop() {
     let env = Env::new();
     let host = env.host("fake-chrome");
+    // A descriptor an ancestor left open without close-on-exec (a terminal, launchd, a CI runner):
+    // neither the worker nor Chromium may inherit it. `dup` does not set close-on-exec.
+    // SAFETY: duplicating our own stderr; closed again below.
+    let stray = unsafe { libc::dup(2) };
+    assert!(stray > 4, "dup gave {stray}");
     let hello = host.start().await.unwrap();
+    // SAFETY: closing the descriptor duplicated above.
+    unsafe { libc::close(stray) };
     assert_eq!(hello["ev"], "hello");
     let pid = host.pid().unwrap();
     assert_eq!(hello["pid"], json!(pid));

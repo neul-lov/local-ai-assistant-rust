@@ -539,3 +539,47 @@ mod automation {
         auto.stop().await;
     }
 }
+
+/// Open descriptor numbers of `pid` (Linux `/proc`, macOS `lsof`).
+fn fds_of(pid: i64) -> Vec<i64> {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_dir(format!("/proc/{pid}/fd"))
+            .map(|d| {
+                d.flatten()
+                    .filter_map(|e| e.file_name().to_str()?.parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+    let out = std::process::Command::new("lsof")
+        .args(["-a", "-p", &pid.to_string(), "-d", "0-65535", "-F", "f"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix('f')?.parse().ok())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_helper_inherits_no_stray_descriptor() {
+    use lai_contracts::components::screen::ScreenHelper;
+    // A descriptor an ancestor left open without close-on-exec (a terminal, launchd, a CI runner).
+    // SAFETY: duplicating our own stderr; closed again below.
+    let stray = unsafe { libc::fcntl(2, libc::F_DUPFD, 300) };
+    assert!(stray >= 300, "fcntl gave {stray}");
+    let f = Fixture::new(json!({}));
+    let helper = SubprocessScreenHelper::start(&f.command, None)
+        .await
+        .unwrap();
+    // SAFETY: closing the descriptor duplicated above.
+    unsafe { libc::close(stray) };
+    let pid = helper.pid().unwrap();
+    let fds = fds_of(pid);
+    assert!(!fds.is_empty(), "could not list the helper's descriptors");
+    assert!(
+        !fds.contains(&i64::from(stray)),
+        "helper inherited fd {stray}: {fds:?}"
+    );
+    helper.stop().await;
+}

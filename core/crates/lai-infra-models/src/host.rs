@@ -332,11 +332,22 @@ impl Inner {
         }
         cmd.env("HF_HUB_OFFLINE", "1"); // never download anything implicitly
         cmd.env("TRANSFORMERS_OFFLINE", "1");
-        // SAFETY: fd plumbing between fork and exec. Only async-signal-safe calls: clear
-        // close-on-exec on the event pipe's write end (Python's `pass_fds`) and start a new session
-        // (`start_new_session=True`).
+        let fd_limit = inherited_fd_limit();
+        // SAFETY: fd plumbing between fork and exec. Only async-signal-safe calls: mark every
+        // other inherited descriptor close-on-exec (Python's `close_fds=True`; Rust's `Command`
+        // keeps descriptors an ancestor left open), clear close-on-exec on the event pipe's write
+        // end (Python's `pass_fds`) and start a new session (`start_new_session=True`).
         unsafe {
             cmd.pre_exec(move || {
+                for fd in 3..fd_limit {
+                    if fd == raw_write {
+                        continue;
+                    }
+                    let flags = libc::fcntl(fd, libc::F_GETFD);
+                    if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+                        libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                    }
+                }
                 if libc::fcntl(raw_write, libc::F_SETFD, 0) == -1 {
                     return Err(io::Error::last_os_error());
                 }
@@ -1094,4 +1105,19 @@ impl EngineHostFactory for SubprocessEngineHostFactory {
     fn create(&self) -> Arc<dyn EngineHost> {
         Arc::new(SubprocessEngineHost::new(self.config.clone()))
     }
+}
+
+/// Highest descriptor number (exclusive) the worker may have inherited: the soft
+/// `RLIMIT_NOFILE`, capped so the scan between fork and exec stays short. Read before fork.
+fn inherited_fd_limit() -> std::os::fd::RawFd {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit only writes the struct we pass.
+    let ok = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0;
+    if !ok || limit.rlim_cur == libc::RLIM_INFINITY {
+        return 65_536;
+    }
+    limit.rlim_cur.clamp(256, 65_536) as std::os::fd::RawFd
 }

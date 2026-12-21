@@ -52,27 +52,66 @@ pub(crate) fn worker_process_setup() {
     }
 }
 
+/// Highest descriptor number (exclusive) a child may have inherited: the soft `RLIMIT_NOFILE`,
+/// capped so the scan in the child stays short. Read in the parent (before fork).
+pub(crate) fn inherited_fd_limit() -> RawFd {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit only writes the struct we pass.
+    let ok = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0;
+    if !ok || limit.rlim_cur == libc::RLIM_INFINITY {
+        return 65_536;
+    }
+    limit.rlim_cur.clamp(256, 65_536) as RawFd
+}
+
+/// Child side: mark every descriptor from `first` up to `limit` close-on-exec, except `keep`.
+/// Python's `subprocess` closes inherited descriptors by default (`close_fds=True`); Rust's
+/// `Command` does not, so a descriptor an ancestor left open without close-on-exec (a terminal,
+/// a CI runner, launchd) would otherwise reach the worker and Chromium. Async-signal-safe
+/// (`fcntl` only; closed numbers just fail with EBADF).
+fn child_cloexec_from(first: RawFd, limit: RawFd, keep: &[RawFd]) {
+    for fd in first..limit {
+        if keep.contains(&fd) {
+            continue;
+        }
+        // SAFETY: fcntl on a descriptor number of the child; errors (not open) are ignored.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+                libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+            }
+        }
+    }
+}
+
 /// The worker process: start it in a new session (its own process group, like Python's
-/// `start_new_session=True`) and let it inherit `keep` (like `pass_fds=(keep,)`).
+/// `start_new_session=True`) and let it inherit `keep` (like `pass_fds=(keep,)`) and nothing else
+/// beyond stdio.
 pub(crate) fn spawn_in_new_session_with_fd(cmd: &mut tokio::process::Command, keep: RawFd) {
+    let limit = inherited_fd_limit();
     // SAFETY: the closure only makes async-signal-safe calls (setsid, fcntl).
     unsafe {
-        cmd.pre_exec(move || child_new_session_keep_fd(keep));
+        cmd.pre_exec(move || child_new_session_keep_fd(keep, limit));
     }
 }
 
 /// Chromium: its CDP pipe ends become descriptors 3 (commands in) and 4 (answers out), as
-/// `--remote-debugging-pipe` expects.
+/// `--remote-debugging-pipe` expects; nothing else beyond stdio is inherited.
 pub(crate) fn spawn_with_cdp_fds(cmd: &mut tokio::process::Command, read: RawFd, write: RawFd) {
-    // SAFETY: the closure only calls dup2, which is async-signal-safe.
+    let limit = inherited_fd_limit();
+    // SAFETY: the closure only calls dup2 and fcntl, which are async-signal-safe.
     unsafe {
-        cmd.pre_exec(move || child_cdp_fds(read, write));
+        cmd.pre_exec(move || child_cdp_fds(read, write, limit));
     }
 }
 
 /// Child side, between fork and exec: start a new session (own process group) and let `keep`
 /// survive exec. Async-signal-safe.
-fn child_new_session_keep_fd(keep: RawFd) -> io::Result<()> {
+fn child_new_session_keep_fd(keep: RawFd, limit: RawFd) -> io::Result<()> {
+    child_cloexec_from(3, limit, &[keep]);
     // SAFETY: setsid and fcntl are async-signal-safe and only touch the child.
     unsafe {
         check(libc::setsid())?;
@@ -84,12 +123,13 @@ fn child_new_session_keep_fd(keep: RawFd) -> io::Result<()> {
 
 /// Child side, between fork and exec: put the CDP pipe ends on descriptors 3 and 4.
 /// `dup2` clears close-on-exec on the new numbers. Async-signal-safe.
-fn child_cdp_fds(read: RawFd, write: RawFd) -> io::Result<()> {
+fn child_cdp_fds(read: RawFd, write: RawFd, limit: RawFd) -> io::Result<()> {
     // SAFETY: dup2 is async-signal-safe; both sources are open (numbered 64 or above).
     unsafe {
         check(libc::dup2(read, 3))?;
         check(libc::dup2(write, 4))?;
     }
+    child_cloexec_from(5, limit, &[]);
     Ok(())
 }
 

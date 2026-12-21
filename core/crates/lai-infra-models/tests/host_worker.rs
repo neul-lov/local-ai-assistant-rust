@@ -669,3 +669,47 @@ async fn llama_cpp_embeds_with_a_tiny_real_gguf() {
     })
     .await;
 }
+
+/// Open descriptor numbers of `pid` (Linux `/proc`, macOS `lsof`).
+fn fds_of(pid: i64) -> Vec<i64> {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_dir(format!("/proc/{pid}/fd"))
+            .map(|d| {
+                d.flatten()
+                    .filter_map(|e| e.file_name().to_str()?.parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+    let out = std::process::Command::new("lsof")
+        .args(["-a", "-p", &pid.to_string(), "-d", "0-65535", "-F", "f"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix('f')?.parse().ok())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_worker_inherits_no_stray_descriptor() {
+    run(async {
+        // A descriptor an ancestor left open without close-on-exec (a terminal, launchd, a CI
+        // runner); `F_DUPFD` (not `F_DUPFD_CLOEXEC`) keeps it inheritable. Numbered high so the
+        // worker's own files never take the same number.
+        // SAFETY: duplicating our own stderr; closed again below.
+        let stray = unsafe { libc::fcntl(2, libc::F_DUPFD, 300) };
+        assert!(stray >= 300, "fcntl gave {stray}");
+        let fx = Fixture::new();
+        let host = fx.host();
+        let model = fx.model(json!({"reply": "hi"}));
+        let info = host.load(load_spec(&model, 512)).await.unwrap();
+        // SAFETY: closing the descriptor duplicated above.
+        unsafe { libc::close(stray) };
+        let fds = fds_of(info.pid);
+        assert!(!fds.is_empty(), "could not list the worker's descriptors");
+        assert!(!fds.contains(&i64::from(stray)), "worker inherited fd {stray}: {fds:?}");
+        host.shutdown(5.0).await;
+    })
+    .await;
+}

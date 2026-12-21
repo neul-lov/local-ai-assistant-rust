@@ -214,6 +214,21 @@ fn open_private_log(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
+/// Highest descriptor number (exclusive) the helper may have inherited: the soft
+/// `RLIMIT_NOFILE`, capped so the scan between fork and exec stays short. Read before fork.
+fn inherited_fd_limit() -> std::os::fd::RawFd {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit only writes the struct we pass.
+    let ok = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0;
+    if !ok || limit.rlim_cur == libc::RLIM_INFINITY {
+        return 65_536;
+    }
+    limit.rlim_cur.clamp(256, 65_536) as std::os::fd::RawFd
+}
+
 fn kill_group(pid: i64, signal: libc::c_int) {
     if pid > 0 {
         // The helper leads its own process group (pgid == pid).
@@ -272,6 +287,21 @@ impl SubprocessScreenHelper {
             None => Stdio::null(),
         };
         cmd.stderr(stderr);
+        let fd_limit = inherited_fd_limit();
+        // SAFETY: between fork and exec only `fcntl`, which is async-signal-safe: every inherited
+        // descriptor above stdio becomes close-on-exec (Python's `close_fds=True`; Rust's
+        // `Command` keeps descriptors an ancestor left open without close-on-exec).
+        unsafe {
+            cmd.pre_exec(move || {
+                for fd in 3..fd_limit {
+                    let flags = libc::fcntl(fd, libc::F_GETFD);
+                    if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+                        libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                    }
+                }
+                Ok(())
+            });
+        }
         let mut child: Child = cmd.spawn().map_err(|e| {
             LaiError::internal("could not start the screen helper")
                 .detail("program", command.program.display().to_string())
