@@ -398,3 +398,88 @@ pub fn uuid_str(value: &Value) -> String {
         .unwrap()
         .to_string()
 }
+
+// --------------------------------------------------------------------------- leak audits (Phase 9)
+
+/// What this process has open: one entry per file descriptor, the path or kind it points at
+/// (`socket:[..]`, `pipe:[..]`, a file path). Linux reads `/proc/self/fd`, macOS `lsof`.
+pub fn open_fds() -> Vec<String> {
+    if cfg!(target_os = "linux") {
+        let Ok(dir) = std::fs::read_dir("/proc/self/fd") else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = dir
+            .filter_map(|e| e.ok())
+            .filter_map(|e| std::fs::read_link(e.path()).ok())
+            .map(|p| p.display().to_string())
+            .collect();
+        out.sort();
+        return out;
+    }
+    let output = std::process::Command::new("lsof")
+        .args(["-n", "-P", "-F", "n", "-p", &std::process::id().to_string()])
+        .output();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix('n').map(str::to_string))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Open descriptors on SQLite files (`.sqlite3`, `-wal`, `-shm`): one connection holds a few.
+pub fn sqlite_fds() -> usize {
+    open_fds()
+        .iter()
+        .filter(|p| p.contains(".sqlite3"))
+        .count()
+}
+
+/// Every live (non-zombie) descendant of `root`, with its command line.
+pub fn descendants(root: u32) -> Vec<(i64, String)> {
+    let output = std::process::Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,stat=,command="])
+        .output()
+        .expect("ps");
+    let rows: Vec<(i64, i64, String, String)> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let pid = parts.next()?.parse().ok()?;
+            let ppid = parts.next()?.parse().ok()?;
+            let stat = parts.next()?.to_string();
+            let command = parts.collect::<Vec<_>>().join(" ");
+            Some((pid, ppid, stat, command))
+        })
+        .collect();
+    let mut found = Vec::new();
+    let mut frontier = vec![root as i64];
+    while let Some(parent) = frontier.pop() {
+        for (pid, ppid, stat, command) in &rows {
+            if *ppid == parent {
+                frontier.push(*pid);
+                if !stat.starts_with('Z') && !command.starts_with("ps ") {
+                    found.push((*pid, command.clone()));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Wait until this process has no live descendants (subprocesses are stopped asynchronously).
+pub async fn wait_no_descendants() {
+    let me = std::process::id();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = descendants(me);
+        if left.is_empty() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "leaked subprocesses: {left:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
