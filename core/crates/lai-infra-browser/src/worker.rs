@@ -33,7 +33,9 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use lai_contracts::base::JsonMap;
-use lai_contracts::browser_policy::{parse_origin, py_repr, OriginPolicy};
+use lai_contracts::browser_policy::{
+    is_private_host, is_private_ip, parse_ip, parse_origin, py_repr, OriginPolicy,
+};
 use lai_contracts::components::browser::{ActionClass, OriginDecision};
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, BufReader};
@@ -50,6 +52,9 @@ use crate::sys;
 
 pub const NAV_TIMEOUT: Duration = Duration::from_secs(20);
 pub const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the worker waits for a request hostname to resolve before leaving the request to
+/// Chromium (DNS-based SSRF guard, see [`needs_resolution_check`]).
+pub const DNS_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest command line read from the core (4 MiB).
 pub const MAX_COMMAND: usize = 4 * 1024 * 1024;
 const READ_METHODS: [&str; 3] = ["GET", "HEAD", "OPTIONS"];
@@ -246,7 +251,11 @@ pub(crate) struct Session {
 
 impl Session {
     fn approved(&self) -> HashSet<String> {
-        self.state.lock().unwrap().approved.clone()
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .approved
+            .clone()
     }
 }
 
@@ -311,6 +320,18 @@ pub(crate) fn decide_request(
         }
         allowed
     }
+}
+
+/// Whether a request hostname must be resolved and checked against private addresses. Only
+/// names are checked: literal IPs and local names (`localhost`, `*.local`, `*.internal`, ...)
+/// are classified by the origin policy itself (a private one only loads when named explicitly).
+pub(crate) fn needs_resolution_check(host: &str) -> bool {
+    !is_private_host(host) && parse_ip(host).is_none()
+}
+
+/// Whether a resolved address list may be connected to: non-empty and every address public.
+pub(crate) fn addresses_are_public(addrs: &[std::net::SocketAddr]) -> bool {
+    !addrs.is_empty() && addrs.iter().all(|addr| !is_private_ip(addr.ip()))
 }
 
 /// The error for a navigation the policy refused.
@@ -583,20 +604,23 @@ impl Worker {
     pub(crate) fn emit(&self, event: Value) {
         let mut line = serde_json::to_vec(&event).unwrap_or_default();
         line.push(b'\n');
-        let mut out = self.out.lock().unwrap();
+        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
         let _ = out.write_all(&line);
         let _ = out.flush();
     }
 
     fn cdp(&self) -> OpResult<Arc<Cdp>> {
-        match self.cdp.lock().unwrap().as_ref() {
+        match self.cdp.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             Some(cdp) if !cdp.is_closed() => Ok(cdp.clone()),
             _ => Err(WorkerError::new("BROWSER_ERROR", "the browser is not running").into()),
         }
     }
 
     fn policy(&self) -> OriginPolicy {
-        self.policy.lock().unwrap().clone()
+        self.policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     // ------------------------------------------------------------------ Chromium
@@ -631,7 +655,7 @@ impl Worker {
                 }
             }),
         );
-        *self.cdp.lock().unwrap() = Some(cdp);
+        *self.cdp.lock().unwrap_or_else(|e| e.into_inner()) = Some(cdp);
     }
 
     /// Runs the CDP read loop; when Chromium goes away unexpectedly the worker exits (code 3).
@@ -720,7 +744,7 @@ impl Worker {
     }
 
     async fn stop_chromium(&self) {
-        let cdp = self.cdp.lock().unwrap().clone();
+        let cdp = self.cdp.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(cdp) = &cdp {
             if !cdp.is_closed() {
                 let _ = cdp
@@ -753,17 +777,17 @@ impl Worker {
         let session = self
             .by_cdp_session
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(cdp_session.as_deref().unwrap_or(""))
             .cloned();
         let request = params.get("request").cloned().unwrap_or_else(|| json!({}));
         let url = py_str(request.get("url").unwrap_or(&json!("")));
         let method = py_str(request.get("method").unwrap_or(&json!("GET"))).to_uppercase();
-        let allowed = match &session {
+        let mut allowed = match &session {
             None => false,
             Some(session) => {
                 let policy = self.policy();
-                let mut state = session.state.lock().unwrap();
+                let mut state = session.state.lock().unwrap_or_else(|e| e.into_inner());
                 decide_request(
                     &policy,
                     &mut state,
@@ -774,6 +798,21 @@ impl Worker {
                 )
             }
         };
+        // DNS-based SSRF guard: a public-looking hostname must not resolve to a private address
+        // (for example a name that points at 127.0.0.1, the LAN or a cloud metadata endpoint).
+        if allowed && self.blocked_by_resolution(&url).await {
+            allowed = false;
+            if let Some(session) = &session {
+                let top = params.get("resourceType") == Some(&json!("Document"))
+                    && params.get("frameId") == Some(&json!(session.frame_id));
+                if top {
+                    let mut state = session.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if state.refused.is_none() {
+                        state.refused = Some((url.clone(), "block".to_string()));
+                    }
+                }
+            }
+        }
         let cdp = self.cdp()?;
         if allowed {
             cdp.send(
@@ -795,6 +834,27 @@ impl Worker {
         Ok(())
     }
 
+    /// Whether `url`'s hostname resolves to a private address (DNS-based SSRF guard). When the
+    /// name does not resolve at all the request is left to Chromium, which cannot connect to it
+    /// either; when any answer is loopback/private/link-local/shared/reserved it is blocked.
+    async fn blocked_by_resolution(&self, url: &str) -> bool {
+        let Ok(origin) = parse_origin(url) else {
+            return false;
+        };
+        if !needs_resolution_check(&origin.host) {
+            return false;
+        }
+        let target = (origin.host.as_str(), origin.port);
+        let resolved = tokio::time::timeout(DNS_TIMEOUT, tokio::net::lookup_host(target)).await;
+        match resolved {
+            Ok(Ok(addrs)) => {
+                let addrs: Vec<std::net::SocketAddr> = addrs.collect();
+                !addrs.is_empty() && !addresses_are_public(&addrs)
+            }
+            _ => false,
+        }
+    }
+
     async fn on_target_created(self: Arc<Self>, params: Value) -> OpResult<()> {
         let info = params
             .get("targetInfo")
@@ -805,7 +865,7 @@ impl Worker {
             return Ok(());
         }
         let (ours, contexts): (HashSet<String>, HashSet<String>) = {
-            let sessions = self.sessions.lock().unwrap();
+            let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
             (
                 sessions.values().map(|s| s.target_id.clone()).collect(),
                 sessions.values().map(|s| s.context_id.clone()).collect(),
@@ -853,13 +913,13 @@ impl Worker {
         let session = self
             .by_cdp_session
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(cdp_session.unwrap_or(""))
             .cloned();
         let frame_id = params.get("frame").and_then(|f| f.get("id"));
         if let Some(session) = session {
             if frame_id == Some(&json!(session.frame_id)) {
-                let mut state = session.state.lock().unwrap();
+                let mut state = session.state.lock().unwrap_or_else(|e| e.into_inner());
                 state.world = None; // a new document: a new isolated world (and ref table)
                 state.escalated.clear();
             }
@@ -871,7 +931,7 @@ impl Worker {
     fn session(&self, cmd: &JsonMap) -> OpResult<Arc<Session>> {
         self.sessions
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&py_str_opt(cmd.get("session")))
             .cloned()
             .ok_or_else(|| WorkerError::new("NO_SESSION", "this browser session is closed").into())
@@ -884,13 +944,19 @@ impl Worker {
                 _ => Vec::new(),
             }
         };
-        *self.policy.lock().unwrap() = OriginPolicy::from_lists(&list("allowed"), &list("blocked"));
+        *self.policy.lock().unwrap_or_else(|e| e.into_inner()) =
+            OriginPolicy::from_lists(&list("allowed"), &list("blocked"));
         Ok(JsonMap::new())
     }
 
     async fn op_open(&self, cmd: &JsonMap) -> OpResult<JsonMap> {
         let sid = py_str(required(cmd, "session")?);
-        if self.sessions.lock().unwrap().contains_key(&sid) {
+        if self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&sid)
+        {
             return Err(WorkerError::new("CONFLICT", "the session is already open").into());
         }
         let cdp = self.cdp()?;
@@ -905,10 +971,15 @@ impl Worker {
         let context = py_str(required(&created, "browserContextId")?);
         let opened = self.open_in_context(&cdp, &sid, &context).await;
         if let Err(err) = opened {
-            if let Some(session) = self.sessions.lock().unwrap().remove(&sid) {
+            if let Some(session) = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&sid)
+            {
                 self.by_cdp_session
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .remove(&session.cdp_session);
             }
             let _ = cdp
@@ -972,11 +1043,11 @@ impl Worker {
         });
         self.sessions
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(sid.to_string(), session.clone());
         self.by_cdp_session
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(cdp_session.clone(), session);
         let s = Some(cdp_session.as_str());
         cdp.send(
@@ -1011,14 +1082,14 @@ impl Worker {
         let session = self
             .sessions
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .remove(&py_str_opt(cmd.get("session")));
         let Some(session) = session else {
             return Ok(json_map(json!({"closed": false})));
         };
         self.by_cdp_session
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .remove(&session.cdp_session);
         if let Ok(cdp) = self.cdp() {
             let _ = cdp
@@ -1041,7 +1112,7 @@ impl Worker {
         session
             .state
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .approved
             .insert(origin.clone());
         Ok(json_map(json!({"origin": origin})))
@@ -1050,7 +1121,12 @@ impl Worker {
     // ------------------------------------------------------------------ page helpers
 
     async fn world(&self, session: &Session) -> OpResult<i64> {
-        if let Some(world) = session.state.lock().unwrap().world {
+        if let Some(world) = session
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .world
+        {
             return Ok(world);
         }
         let created = self
@@ -1064,7 +1140,11 @@ impl Worker {
             .await?;
         let world = py_int(required(&created, "executionContextId")?)
             .ok_or_else(|| OpError::Other("bad executionContextId".into()))?;
-        session.state.lock().unwrap().world = Some(world);
+        session
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .world = Some(world);
         self.eval_in(session, js::PRELUDE, world, true).await?;
         Ok(world)
     }
@@ -1087,7 +1167,11 @@ impl Worker {
             .await;
         let result = match result {
             Err(OpError::Worker(e)) if e.message.to_lowercase().contains("context") => {
-                session.state.lock().unwrap().world = None; // the document changed under us
+                session
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .world = None; // the document changed under us
                 return Err(
                     WorkerError::new("STALE_REF", "the page changed; take a new snapshot").into(),
                 );
@@ -1185,7 +1269,12 @@ impl Worker {
     }
 
     fn take_refusal(&self, session: &Session) -> Option<(String, String)> {
-        session.state.lock().unwrap().refused.take()
+        session
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .refused
+            .take()
     }
 
     fn raise_refusal(&self, session: &Session) -> OpResult<()> {
@@ -1205,7 +1294,11 @@ impl Worker {
             return Err(refusal_error(&url, decision.as_str()).into());
         }
         let _guard = session.lock.lock().await;
-        session.state.lock().unwrap().refused = None;
+        session
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .refused = None;
         let result = self
             .cdp()?
             .send(
@@ -1279,7 +1372,7 @@ impl Worker {
         let escalated = session
             .state
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .escalated
             .get(&(action.to_string(), r#ref, key.map(str::to_string)))
             .copied();
@@ -1344,7 +1437,7 @@ impl Worker {
             .into());
         }
         {
-            let mut state = session.state.lock().unwrap();
+            let mut state = session.state.lock().unwrap_or_else(|e| e.into_inner());
             state.refused = None;
             state.blocked_writes.clear();
             state.allow_post = matches!(actual, ActionClass::Submit | ActionClass::Login);
@@ -1354,11 +1447,15 @@ impl Worker {
             Ok(()) => self.settle(&session, SETTLE_TIMEOUT).await,
             Err(e) => Err(e),
         };
-        session.state.lock().unwrap().allow_post = false;
+        session
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .allow_post = false;
         done?;
         self.raise_refusal(&session)?;
         let sent = {
-            let mut state = session.state.lock().unwrap();
+            let mut state = session.state.lock().unwrap_or_else(|e| e.into_inner());
             if !state.blocked_writes.is_empty()
                 && matches!(actual, ActionClass::Interact | ActionClass::Navigate)
             {
@@ -1731,7 +1828,10 @@ mod tests {
 
     impl Write for Sink {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
+            self.0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend_from_slice(buf);
             Ok(buf.len())
         }
         fn flush(&mut self) -> io::Result<()> {
@@ -1741,7 +1841,7 @@ mod tests {
 
     impl Sink {
         fn events(&self) -> Vec<Value> {
-            String::from_utf8(self.0.lock().unwrap().clone())
+            String::from_utf8(self.0.lock().unwrap_or_else(|e| e.into_inner()).clone())
                 .unwrap()
                 .lines()
                 .map(|l| serde_json::from_str(l).unwrap())
@@ -1950,6 +2050,42 @@ mod tests {
             "https://a.example/api",
             "POST"
         ));
+    }
+
+    #[test]
+    fn hostnames_are_checked_against_private_resolutions() {
+        // Names (not literal IPs, not local names) are resolved and their addresses checked.
+        for host in ["example.com", "cdn.example.org", "a.b.c.d"] {
+            assert!(needs_resolution_check(host), "{host}");
+        }
+        for host in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "::1",
+            "100.64.0.1",
+            "localhost",
+            "printer.local",
+            "db.internal",
+            "router",
+        ] {
+            assert!(!needs_resolution_check(host), "{host}");
+        }
+        let addrs = |list: &[&str]| -> Vec<std::net::SocketAddr> {
+            list.iter().map(|s| s.parse().unwrap()).collect()
+        };
+        assert!(addresses_are_public(&addrs(&[
+            "93.184.216.34:443",
+            "[2606:4700::1111]:443"
+        ])));
+        assert!(!addresses_are_public(&addrs(&[
+            "93.184.216.34:443",
+            "127.0.0.1:443"
+        ])));
+        assert!(!addresses_are_public(&addrs(&["10.0.0.5:80"])));
+        assert!(!addresses_are_public(&addrs(&["100.64.0.7:443"])));
+        assert!(!addresses_are_public(&addrs(&["169.254.169.254:80"])));
+        assert!(!addresses_are_public(&addrs(&["[fe80::1]:443"])));
+        assert!(!addresses_are_public(&addrs(&[])));
     }
 
     #[test]
@@ -2192,10 +2328,10 @@ mod tests {
             json!({"ev": "result", "id": 9, "result": {}})
         );
         // a pop-up in our context is closed; a frame navigation resets the world
-        worker.sessions.lock().unwrap()["S"]
+        worker.sessions.lock().unwrap_or_else(|e| e.into_inner())["S"]
             .state
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .world = Some(4);
         chrome_out.write_all(b"{\"method\":\"Page.frameNavigated\",\"params\":{\"frame\":{\"id\":\"F1\"}},\"sessionId\":\"CS1\"}\0").await.unwrap();
         chrome_out.write_all(b"{\"method\":\"Target.targetCreated\",\"params\":{\"targetInfo\":{\"type\":\"page\",\"targetId\":\"P9\",\"browserContextId\":\"C1\"}}}\0").await.unwrap();
@@ -2206,10 +2342,10 @@ mod tests {
         assert_eq!(msg["method"], "Target.closeTarget");
         assert_eq!(msg["params"], json!({"targetId": "P9"}));
         assert_eq!(
-            worker.sessions.lock().unwrap()["S"]
+            worker.sessions.lock().unwrap_or_else(|e| e.into_inner())["S"]
                 .state
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .world,
             None
         );

@@ -68,6 +68,10 @@ pub struct PermissionRequest {
     /// decision must carry `confirm = true`.
     #[serde(default)]
     pub confirm: bool,
+    /// Must be asked fresh even when an existing grant matches: the agent task has read untrusted
+    /// content, so an earlier approval (once, for the session or always) does not cover this call.
+    #[serde(default)]
+    pub fresh: bool,
     /// Upper bound on the wait (e.g. what is left of the IPC request that is waiting), below the
     /// configured approval timeout; in (0, 3600].
     #[serde(default)]
@@ -90,6 +94,7 @@ impl PermissionRequest {
             goal: None,
             preview: None,
             confirm: false,
+            fresh: false,
             max_wait_seconds: None,
         }
     }

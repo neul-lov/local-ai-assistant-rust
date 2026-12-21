@@ -14,8 +14,9 @@
 //! 1. Only `http` and `https` load (`about:blank` is the empty page; `data:` and `blob:` only as
 //!    sub-resources). URLs with embedded credentials never load.
 //! 2. A host matching a blocked entry never loads, as a page or as a sub-resource.
-//! 3. Private-network hosts (loopback, RFC 1918, link-local, `localhost`, `*.local`, `*.internal`)
-//!    never load unless an allowed entry or a user approval names them explicitly.
+//! 3. Private-network hosts (loopback, RFC 1918, link-local, shared address space 100.64.0.0/10,
+//!    `localhost`, `*.local`, `*.internal`) never load unless an allowed entry or a user approval
+//!    names them explicitly.
 //! 4. A top-level page loads only from an allowed or user-approved origin; anything else needs the
 //!    user's approval first (`ask`). Sub-resources of an allowed page may come from other origins.
 //!
@@ -431,6 +432,8 @@ const fn v4(a: u32, b: u32, c: u32, d: u32) -> u32 {
 const V4_PRIVATE: &[(u32, u32)] = &[
     (v4(0, 0, 0, 0), 8),
     (v4(10, 0, 0, 0), 8),
+    // Shared address space (RFC 6598), used by carrier-grade NAT and overlay VPNs: not public.
+    (v4(100, 64, 0, 0), 10),
     (v4(127, 0, 0, 0), 8),
     (v4(169, 254, 0, 0), 16),
     (v4(172, 16, 0, 0), 12),
@@ -547,6 +550,22 @@ pub fn is_private_host(host: &str) -> bool {
     // Non-canonical IPv4 literals (127.1, 0x7f.0.0.1, 0177.0.0.1) are normalized by browsers as
     // IPv4, so they must be classified here the same way.
     parse_ipv4_whatwg(host).is_some_and(v4_special)
+}
+
+/// Whether an IP address (for example one a hostname resolved to) is loopback, private,
+/// link-local, shared (100.64.0.0/10), multicast, reserved or unspecified: anything a page must
+/// not reach by resolving a public-looking name to it.
+pub fn is_private_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4_special(u32::from(v4)),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                v4_special(u32::from(mapped))
+            } else {
+                v6_special(u128::from(v6))
+            }
+        }
+    }
 }
 
 // --------------------------------------------------------------------------- IDNA (Python `encodings.idna`)
@@ -1152,23 +1171,48 @@ mod tests {
             "192.168.0.1",
             "172.16.0.9",
             "169.254.1.1",
+            "100.64.0.1",
+            "100.127.255.255",
             "::1",
             "fe80::1",
             "0.0.0.0",
             "::ffff:127.0.0.1",
+            "::ffff:100.64.0.1",
             "app.localhost",
         ] {
             assert!(is_private_host(host), "{host}");
         }
-        for host in ["example.com", "8.8.8.8", "2606:4700::1111"] {
+        for host in [
+            "example.com",
+            "8.8.8.8",
+            "100.128.0.1",
+            "100.63.255.255",
+            "2606:4700::1111",
+        ] {
             assert!(!is_private_host(host), "{host}");
+        }
+        // The same classification for addresses a hostname resolved to.
+        for ip in [
+            "127.0.0.1",
+            "10.0.0.5",
+            "100.64.0.1",
+            "169.254.169.254",
+            "::1",
+            "fd00::1",
+        ] {
+            assert!(is_private_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["8.8.8.8", "100.128.0.1", "2606:4700::1111"] {
+            assert!(!is_private_ip(ip.parse().unwrap()), "{ip}");
         }
     }
 
     #[test]
     fn private_host_edge_cases_match_python() {
         let cases = [
-            ("100.64.0.1", false),
+            // Python 3.12's `ipaddress.is_private` leaves the shared range out (3.13 adds it);
+            // this policy also blocks 100.64.0.0/10 (carrier-grade NAT / overlay VPNs).
+            ("100.64.0.1", true),
             ("192.0.2.1", true),
             ("::", true),
             ("fc00::1", true),

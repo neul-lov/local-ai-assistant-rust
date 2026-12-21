@@ -231,7 +231,11 @@ impl IpcClient {
                         Err(e) => break Some(e.to_string()),
                     };
                     if message.is_event() {
-                        let handler = handlers.lock().unwrap().get(&message.request_id).cloned();
+                        let handler = handlers
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get(&message.request_id)
+                            .cloned();
                         match handler {
                             Some(handler) => handler(message),
                             None => {
@@ -240,7 +244,10 @@ impl IpcClient {
                         }
                         continue;
                     }
-                    let waiter = pending.lock().unwrap().remove(&message.request_id);
+                    let waiter = pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&message.request_id);
                     match waiter {
                         Some(tx) => {
                             if let Err(Ok(message)) = tx.send(Ok(message)) {
@@ -256,7 +263,7 @@ impl IpcClient {
                     Some(e) => format!("connection closed: {e}"),
                     None => "connection closed".to_string(),
                 };
-                for (_, tx) in pending.lock().unwrap().drain() {
+                for (_, tx) in pending.lock().unwrap_or_else(|e| e.into_inner()).drain() {
                     let _ = tx.send(Err(why.clone()));
                 }
             })
@@ -295,14 +302,17 @@ impl IpcClient {
         let rid = message.request_id;
         let (tx, rx) = oneshot::channel();
         {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             if pending.contains_key(&rid) {
                 return Err(ClientError::DuplicateRequestId);
             }
             pending.insert(rid, tx);
         }
         if let Some(handler) = on_event {
-            self.handlers.lock().unwrap().insert(rid, handler);
+            self.handlers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(rid, handler);
         }
         let result = async {
             self.send_frame(&encode_message(message)).await?;
@@ -321,8 +331,14 @@ impl IpcClient {
             }
         }
         .await;
-        self.pending.lock().unwrap().remove(&rid);
-        self.handlers.lock().unwrap().remove(&rid);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&rid);
+        self.handlers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&rid);
         result
     }
 
@@ -393,7 +409,11 @@ impl IpcClient {
 
     pub async fn close(&self) {
         let _ = self.writer.lock().await.shutdown().await;
-        let task = self.reader_task.lock().unwrap().take();
+        let task = self
+            .reader_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         if let Some(task) = task {
             task.abort();
             let _ = task.await;

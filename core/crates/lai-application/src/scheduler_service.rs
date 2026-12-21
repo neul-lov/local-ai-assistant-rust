@@ -207,7 +207,7 @@ impl SchedulerService {
         self.inner
             .running
             .lock()
-            .expect("scheduler running lock")
+            .unwrap_or_else(|e| e.into_inner())
             .len()
     }
 
@@ -215,7 +215,7 @@ impl SchedulerService {
         self.inner
             .running
             .lock()
-            .expect("scheduler running lock")
+            .unwrap_or_else(|e| e.into_inner())
             .contains_key(&task_id)
     }
 
@@ -431,7 +431,7 @@ impl SchedulerService {
             .inner
             .running
             .lock()
-            .expect("scheduler running lock")
+            .unwrap_or_else(|e| e.into_inner())
             .get(&task_id)
             .map(|r| r.cancel.clone());
         if let Some(sender) = sender {
@@ -786,7 +786,7 @@ impl SchedulerService {
             self.settle_unclaimable(&task, slot, now).await;
             return;
         };
-        let mut running = self.inner.running.lock().expect("scheduler running lock");
+        let mut running = self.inner.running.lock().unwrap_or_else(|e| e.into_inner());
         let (tx, rx) = watch::channel(false);
         // The dashboard cancellation callback sends on the same signal as `scheduler.cancel`.
         let dashboard_cancel = tx.clone();
@@ -921,7 +921,7 @@ impl SchedulerService {
         self.inner
             .running
             .lock()
-            .expect("scheduler running lock")
+            .unwrap_or_else(|e| e.into_inner())
             .remove(&task_id);
         self.kick();
     }
@@ -1354,7 +1354,7 @@ impl Component for SchedulerService {
             .inner
             .loop_task
             .lock()
-            .expect("scheduler loop lock")
+            .unwrap_or_else(|e| e.into_inner())
             .replace(task)
         {
             old.abort();
@@ -1367,7 +1367,7 @@ impl Component for SchedulerService {
             .inner
             .loop_task
             .lock()
-            .expect("scheduler loop lock")
+            .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some(task) = task {
             task.abort();
@@ -1381,7 +1381,7 @@ impl Component for SchedulerService {
             .inner
             .running
             .lock()
-            .expect("scheduler running lock")
+            .unwrap_or_else(|e| e.into_inner())
             .drain()
             .map(|(_, r)| r)
             .collect();

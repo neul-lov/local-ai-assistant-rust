@@ -66,8 +66,9 @@ public struct HotKeySpec: Equatable, Sendable {
         var modifiers: UInt32 = 0
         var symbols = ""
         for name in ["control", "option", "shift", "command"] where parts.dropLast().contains(name) {
-            modifiers |= Self.mods[name]!.0
-            symbols += Self.mods[name]!.1
+            guard let mod = Self.mods[name] else { continue }
+            modifiers |= mod.0
+            symbols += mod.1
         }
         guard parts.dropLast().allSatisfy({ Self.mods[$0] != nil }), modifiers != 0 else { return nil }
         keyCode = key.0

@@ -246,7 +246,7 @@ impl ArgsModel {
         }
         if let Some(pattern) = schema.get("pattern").and_then(JsonValue::as_str) {
             let matched = {
-                let mut cache = self.patterns.lock().expect("pattern cache");
+                let mut cache = self.patterns.lock().unwrap_or_else(|e| e.into_inner());
                 let re = cache
                     .entry(pattern.to_string())
                     .or_insert_with(|| Regex::new(pattern).ok());

@@ -137,8 +137,16 @@ impl ErrorKind {
 }
 
 /// A deliberate core error.
+///
+/// The payload is boxed ([`LaiErrorInner`]) so `Result<T, LaiError>` stays small: the error is
+/// one pointer wide instead of ~216 bytes, which keeps every fallible function's return value
+/// compact. Field reads and writes work as before through `Deref`/`DerefMut`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct LaiError {
+pub struct LaiError(Box<LaiErrorInner>);
+
+/// The payload of a [`LaiError`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct LaiErrorInner {
     pub kind: ErrorKind,
     pub code: ErrorCode,
     pub message: String,
@@ -151,11 +159,25 @@ pub struct LaiError {
     pub info: JsonMap,
 }
 
+impl std::ops::Deref for LaiError {
+    type Target = LaiErrorInner;
+
+    fn deref(&self) -> &LaiErrorInner {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for LaiError {
+    fn deref_mut(&mut self) -> &mut LaiErrorInner {
+        &mut self.0
+    }
+}
+
 pub type LaiResult<T> = Result<T, LaiError>;
 
 impl LaiError {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        Self {
+        Self(Box::new(LaiErrorInner {
             kind,
             code: kind.default_code(),
             message: message.into(),
@@ -163,7 +185,7 @@ impl LaiError {
             request_id: None,
             reason: None,
             info: JsonMap::new(),
-        }
+        }))
     }
 
     /// A plain `LAIError` with an explicit code.
@@ -171,6 +193,11 @@ impl LaiError {
         let mut err = Self::new(ErrorKind::Lai, message);
         err.code = code;
         err
+    }
+
+    /// Consumes the error and returns its message without cloning it.
+    pub fn into_message(self) -> String {
+        self.0.message
     }
 
     pub fn code(mut self, code: ErrorCode) -> Self {

@@ -173,7 +173,7 @@ impl AutomationService {
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, GateState> {
-        self.inner.state.lock().expect("automation state lock")
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn backend(&self) -> LaiResult<&Arc<dyn AutomationBackend>> {

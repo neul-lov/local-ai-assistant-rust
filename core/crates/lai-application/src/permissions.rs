@@ -108,12 +108,16 @@ impl PermissionService {
     pub fn add_listener(&self, listener: ApprovalListener) {
         self.listeners
             .lock()
-            .expect("permissions lock")
+            .unwrap_or_else(|e| e.into_inner())
             .push(listener);
     }
 
     async fn tell(&self, approval: &PendingApproval, allowed: Option<bool>, reason: &str) {
-        let listeners = self.listeners.lock().expect("permissions lock").clone();
+        let listeners = self
+            .listeners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         for listener in listeners {
             listener(approval.clone(), allowed, reason.to_string()).await;
         }
@@ -130,11 +134,16 @@ impl PermissionService {
     }
 
     async fn existing(&self, request: &PermissionRequest) -> LaiResult<Option<PermissionGrant>> {
+        if request.fresh {
+            // Tainted task: an earlier approval (once, for the session or always) does not cover
+            // this call, so the user is asked again.
+            return Ok(None);
+        }
         let resource = request.resource.as_deref();
         let session = self
             .state
             .lock()
-            .expect("permissions lock")
+            .unwrap_or_else(|e| e.into_inner())
             .session_grants
             .values()
             .find(|g| Self::matches(g, request.capability, resource))
@@ -207,13 +216,17 @@ impl PermissionService {
             confirm: request.confirm,
         };
         let (sender, receiver) = oneshot::channel::<Decision>();
-        self.state.lock().expect("permissions lock").pending.insert(
-            approval.id,
-            Pending {
-                approval: approval.clone(),
-                sender: Some(sender),
-            },
-        );
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending
+            .insert(
+                approval.id,
+                Pending {
+                    approval: approval.clone(),
+                    sender: Some(sender),
+                },
+            );
         let mut guard = PendingGuard {
             id: approval.id,
             approval: Some(approval.clone()),
@@ -253,7 +266,7 @@ impl PermissionService {
                     if let Some(core) = self
                         .state
                         .lock()
-                        .expect("permissions lock")
+                        .unwrap_or_else(|e| e.into_inner())
                         .core_denials
                         .get(&approval.id)
                     {
@@ -287,7 +300,7 @@ impl PermissionService {
             } else {
                 self.state
                     .lock()
-                    .expect("permissions lock")
+                    .unwrap_or_else(|e| e.into_inner())
                     .session_grants
                     .insert(grant.id, grant);
             }
@@ -319,7 +332,7 @@ impl PermissionService {
         let mut out: Vec<PendingApproval> = self
             .state
             .lock()
-            .expect("permissions lock")
+            .unwrap_or_else(|e| e.into_inner())
             .pending
             .values()
             .map(|p| p.approval.clone())
@@ -335,7 +348,7 @@ impl PermissionService {
         scope: GrantScope,
         confirm: bool,
     ) -> LaiResult<()> {
-        let mut state = self.state.lock().expect("permissions lock");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let pending = match state.pending.get_mut(&approval_id) {
             Some(p) if p.sender.is_some() => p,
             _ => {
@@ -367,7 +380,7 @@ impl PermissionService {
 
     /// Deny a waiting approval on the core's own behalf (the user never saw it).
     pub async fn deny_pending(&self, approval_id: Uuid, reason: &str) -> bool {
-        let mut state = self.state.lock().expect("permissions lock");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let sender = match state.pending.get_mut(&approval_id) {
             Some(p) => p.sender.take(),
             None => None,
@@ -386,7 +399,7 @@ impl PermissionService {
         let mut out: Vec<PermissionGrant> = self
             .state
             .lock()
-            .expect("permissions lock")
+            .unwrap_or_else(|e| e.into_inner())
             .session_grants
             .values()
             .cloned()
@@ -399,7 +412,7 @@ impl PermissionService {
         let in_session = self
             .state
             .lock()
-            .expect("permissions lock")
+            .unwrap_or_else(|e| e.into_inner())
             .session_grants
             .shift_remove(&grant_id)
             .is_some();

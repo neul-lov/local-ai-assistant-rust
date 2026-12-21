@@ -335,7 +335,7 @@ impl ToolRegistry {
 
     /// Python raises `ValueError`; here a validation error.
     pub fn register(&self, spec: ToolSpec) -> LaiResult<()> {
-        let mut tools = self.tools.lock().expect("tool registry lock");
+        let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
         if tools.contains_key(&spec.name) {
             return Err(LaiError::validation(format!(
                 "tool {} is already registered",
@@ -353,7 +353,7 @@ impl ToolRegistry {
     pub fn names(&self) -> Vec<String> {
         self.tools
             .lock()
-            .expect("tool registry lock")
+            .unwrap_or_else(|e| e.into_inner())
             .keys()
             .cloned()
             .collect()
@@ -362,7 +362,7 @@ impl ToolRegistry {
     pub fn infos(&self, names: Option<&HashSet<String>>) -> Vec<ToolInfo> {
         self.tools
             .lock()
-            .expect("tool registry lock")
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .filter(|s| names.map_or(true, |n| n.contains(&s.name)))
             .map(|s| s.info())
@@ -372,7 +372,7 @@ impl ToolRegistry {
     pub fn side_effect(&self, name: &str) -> bool {
         self.tools
             .lock()
-            .expect("tool registry lock")
+            .unwrap_or_else(|e| e.into_inner())
             .get(name)
             .is_some_and(|s| s.side_effect)
     }
@@ -380,7 +380,7 @@ impl ToolRegistry {
     fn spec(&self, name: &str) -> Option<Arc<ToolSpec>> {
         self.tools
             .lock()
-            .expect("tool registry lock")
+            .unwrap_or_else(|e| e.into_inner())
             .get(name)
             .cloned()
     }
@@ -463,7 +463,11 @@ impl ToolRegistry {
                 Ok(Ok(Ok(found))) => need = found,
             }
         }
-        if need.is_none() && (spec.irreversible || (spec.side_effect && ctx.tainted)) {
+        // A task that has read untrusted content must get a fresh approval for every side-effect
+        // tool, even when a preflight already produced a need (open_app, create_note) and even
+        // when an earlier approval was stored as "always allow".
+        let tainted_side_effect = spec.side_effect && ctx.tainted;
+        if need.is_none() && (spec.irreversible || tainted_side_effect) {
             need = Some(ApprovalNeed {
                 capability: spec.capability,
                 resource: name.to_string(),
@@ -499,6 +503,7 @@ impl ToolRegistry {
             request.goal = (!goal.is_empty()).then_some(goal);
             request.preview = Some(truncate_chars(&need.preview, MAX_PREVIEW_CHARS));
             request.confirm = need.confirm;
+            request.fresh = tainted_side_effect;
             let decision = permissions.request(request).await;
             if let Some(on_waiting) = &ctx.on_waiting {
                 on_waiting(false).await?;

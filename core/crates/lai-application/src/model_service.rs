@@ -89,7 +89,7 @@ struct Resident {
 
 impl Resident {
     fn st(&self) -> std::sync::MutexGuard<'_, ResidentState> {
-        self.st.lock().expect("resident lock")
+        self.st.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -194,19 +194,19 @@ impl ModelService {
     /// Pace generations by `source` (the Resource Governor): a delay before each one starts and a
     /// smaller token limit under pressure. Never raises a limit.
     pub fn set_pacing(&self, source: PacingSource) {
-        *self.pacing.write().expect("pacing lock") = Some(source);
+        *self.pacing.write().unwrap_or_else(|e| e.into_inner()) = Some(source);
     }
 
     fn current_pacing(&self) -> InferencePacing {
         self.pacing
             .read()
-            .expect("pacing lock")
+            .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map_or(InferencePacing::NONE, |p| p())
     }
 
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().expect("model service lock")
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn resident(&self) -> Option<Arc<Resident>> {
@@ -239,13 +239,17 @@ impl ModelService {
     pub fn add_listener(&self, listener: StatusListener) {
         self.listeners
             .lock()
-            .expect("listeners lock")
+            .unwrap_or_else(|e| e.into_inner())
             .push(listener);
     }
 
     fn changed(&self) {
         let status = self.status();
-        let listeners = self.listeners.lock().expect("listeners lock").clone();
+        let listeners = self
+            .listeners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         for listener in listeners {
             listener(&status);
         }
@@ -850,7 +854,7 @@ impl ModelService {
         F: std::future::Future<Output = ()> + Send + 'static,
     {
         let task = runtime.spawn(future);
-        let mut background = self.background.lock().expect("background lock");
+        let mut background = self.background.lock().unwrap_or_else(|e| e.into_inner());
         background.retain(|t| !t.is_finished());
         background.push(task);
     }
@@ -1292,7 +1296,7 @@ impl Component for ModelService {
 
     async fn stop(&self) -> LaiResult<()> {
         let tasks: Vec<JoinHandle<()>> =
-            std::mem::take(&mut *self.background.lock().expect("background lock"));
+            std::mem::take(&mut *self.background.lock().unwrap_or_else(|e| e.into_inner()));
         for task in &tasks {
             task.abort();
         }

@@ -39,7 +39,13 @@ ok() { echo "  pass  $*"; pass=$((pass + 1)); }
 bad() { echo "  FAIL  $*"; fail=$((fail + 1)); }
 
 core_pid() { launchctl print "$target" 2>/dev/null | awk '/^\tpid = /{print $3; exit}'; }
-healthy() { "$core" health --timeout 10 2>/dev/null | grep -q '"status": *"ok"'; }
+healthy() {
+    # Not `... | grep -q`: under `set -o pipefail` grep -q exits at the first match and the
+    # writer's SIGPIPE (141) would turn a healthy core into a failure.
+    local out
+    out="$("$core" health --timeout 10 2>/dev/null)" || return 1
+    grep -q '"status": *"ok"' <<<"$out"
+}
 wait_pid() {  # wait for a running core whose pid differs from $1
     local old="$1" deadline=$((SECONDS + ${2:-20})) pid
     while [ $SECONDS -lt $deadline ]; do

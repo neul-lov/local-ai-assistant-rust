@@ -230,7 +230,7 @@ impl Session {
 type SessionRef = Arc<Mutex<Session>>;
 
 fn lock(session: &SessionRef) -> std::sync::MutexGuard<'_, Session> {
-    session.lock().expect("browser session lock")
+    session.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Keeps a session marked busy while a worker call runs (also when the call is cancelled).
@@ -278,6 +278,11 @@ struct Inner {
     config_enabled: bool,
     host: Mutex<Option<Arc<dyn BrowserWorkerHost>>>,
     start_lock: tokio::sync::Mutex<()>,
+    /// Serializes session admission and closing: the cap check, shedding, `open` in the worker
+    /// and the "empty → stop the worker" decision. Without it two concurrent `open_session`
+    /// calls both pass the check and exceed `browser.max_sessions`, and closing the last session
+    /// could stop the worker while another session is being opened in it.
+    session_gate: tokio::sync::Mutex<()>,
     sessions: Mutex<HashMap<Uuid, SessionRef>>,
     policy_key: Mutex<Option<(Vec<String>, Vec<String>)>>,
     housekeeping: Mutex<Option<JoinHandle<()>>>,
@@ -308,6 +313,7 @@ impl BrowserManager {
                 config_enabled: config.config_enabled,
                 host: Mutex::new(None),
                 start_lock: tokio::sync::Mutex::new(()),
+                session_gate: tokio::sync::Mutex::new(()),
                 sessions: Mutex::new(HashMap::new()),
                 policy_key: Mutex::new(None),
                 housekeeping: Mutex::new(None),
@@ -323,7 +329,7 @@ impl BrowserManager {
         self.inner
             .on_closed
             .lock()
-            .expect("browser callbacks lock")
+            .unwrap_or_else(|e| e.into_inner())
             .push(callback);
     }
 
@@ -336,7 +342,11 @@ impl BrowserManager {
     }
 
     fn host(&self) -> Option<Arc<dyn BrowserWorkerHost>> {
-        self.inner.host.lock().expect("browser host lock").clone()
+        self.inner
+            .host
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn set_host(
@@ -344,13 +354,16 @@ impl BrowserManager {
         host: Option<Arc<dyn BrowserWorkerHost>>,
     ) -> Option<Arc<dyn BrowserWorkerHost>> {
         std::mem::replace(
-            &mut *self.inner.host.lock().expect("browser host lock"),
+            &mut *self.inner.host.lock().unwrap_or_else(|e| e.into_inner()),
             host,
         )
     }
 
     fn session_map(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, SessionRef>> {
-        self.inner.sessions.lock().expect("browser sessions lock")
+        self.inner
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     fn all_sessions(&self) -> Vec<SessionRef> {
@@ -391,7 +404,11 @@ impl BrowserManager {
             if host.alive() {
                 if let Some(pid) = host.pid() {
                     measured = (self.inner.footprint)(pid);
-                    *self.inner.last_measured.lock().expect("measure lock") = measured;
+                    *self
+                        .inner
+                        .last_measured
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = measured;
                 }
             }
         }
@@ -458,7 +475,11 @@ impl BrowserManager {
         let host = factory();
         host.start().await?;
         self.set_host(Some(host.clone()));
-        *self.inner.policy_key.lock().expect("policy lock") = None;
+        *self
+            .inner
+            .policy_key
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         self.sync_policy(&host).await?;
         self.audit_event(
             "browser.worker_start",
@@ -471,7 +492,12 @@ impl BrowserManager {
 
     async fn sync_policy(&self, host: &Arc<dyn BrowserWorkerHost>) -> LaiResult<()> {
         let key = (self.allowed_list(), self.blocked_list());
-        let current = self.inner.policy_key.lock().expect("policy lock").clone();
+        let current = self
+            .inner
+            .policy_key
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if current.as_ref() != Some(&key) {
             host.call(
                 "configure",
@@ -479,7 +505,11 @@ impl BrowserManager {
                 json_map! {"allowed" => key.0.clone(), "blocked" => key.1.clone()},
             )
             .await?;
-            *self.inner.policy_key.lock().expect("policy lock") = Some(key);
+            *self
+                .inner
+                .policy_key
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(key);
         }
         Ok(())
     }
@@ -514,10 +544,13 @@ impl BrowserManager {
         task_id: Option<Uuid>,
         approved: Option<HashSet<String>>,
     ) -> LaiResult<Uuid> {
+        // One admission at a time: the cap check, the shedding, the worker `open` and the
+        // session's insertion into the map are one step.
+        let _gate = self.inner.session_gate.lock().await;
         let limit = as_int(&self.setting("browser.max_sessions"));
         // Make room: close idle sessions, least recently used first, until one more fits (the
         // limit may have dropped below the open count, e.g. under system pressure).
-        if self.shed_sessions(limit - 1).await >= limit.max(1) {
+        if self.shed_sessions_locked(limit - 1).await >= limit.max(1) {
             return Err(LaiError::conflict(format!(
                 "{limit} browser sessions are already in use"
             )));
@@ -546,7 +579,12 @@ impl BrowserManager {
         let mut origins: Vec<String> = approved.unwrap_or_default().into_iter().collect();
         origins.sort();
         for origin in origins {
-            self.approve_on(&session, &origin).await?;
+            if let Err(err) = self.approve_on(&session, &origin).await {
+                // Do not leave a half-open session behind when an approval cannot be applied.
+                self.close_session_locked(session_id, "could not be opened", "core")
+                    .await;
+                return Err(err);
+            }
         }
         self.audit_event(
             "browser.session_open",
@@ -562,6 +600,12 @@ impl BrowserManager {
     }
 
     pub async fn close_session(&self, session_id: Uuid, reason: &str, actor: &str) -> bool {
+        let _gate = self.inner.session_gate.lock().await;
+        self.close_session_locked(session_id, reason, actor).await
+    }
+
+    /// [`Self::close_session`] with the session gate already held.
+    async fn close_session_locked(&self, session_id: Uuid, reason: &str, actor: &str) -> bool {
         let removed = self.session_map().remove(&session_id);
         if removed.is_none() {
             return false;
@@ -589,7 +633,7 @@ impl BrowserManager {
         .await;
         self.notify_closed(session_id, reason).await;
         if self.session_map().is_empty() && !self.stopping() {
-            // No sessions: give the memory back.
+            // No sessions (and no open in progress, it would hold the gate): give the memory back.
             self.stop_worker().await;
         }
         true
@@ -607,7 +651,7 @@ impl BrowserManager {
             .inner
             .on_closed
             .lock()
-            .expect("browser callbacks lock")
+            .unwrap_or_else(|e| e.into_inner())
             .clone();
         for callback in callbacks {
             let _ = AssertUnwindSafe(callback(session_id, reason.to_string()))
@@ -932,6 +976,12 @@ impl BrowserManager {
     /// sign-ins) must not vanish between two of its steps; it closes when the task ends
     /// ([`Self::close_for_task`]) or after `browser.idle_close_seconds`. Returns how many stay open.
     pub async fn shed_sessions(&self, keep: i64) -> i64 {
+        let _gate = self.inner.session_gate.lock().await;
+        self.shed_sessions_locked(keep).await
+    }
+
+    /// [`Self::shed_sessions`] with the session gate already held.
+    async fn shed_sessions_locked(&self, keep: i64) -> i64 {
         loop {
             let sessions = self.all_sessions();
             if sessions.len() as i64 <= keep.max(0) {
@@ -948,7 +998,8 @@ impl BrowserManager {
             let Some((_, _, oldest)) = oldest else {
                 return sessions.len() as i64;
             };
-            self.close_session(oldest, "session limit", "core").await;
+            self.close_session_locked(oldest, "session limit", "core")
+                .await;
         }
     }
 
@@ -1051,7 +1102,11 @@ impl Component for BrowserManager {
         self.inner
             .stopping
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        let mut housekeeping = self.inner.housekeeping.lock().expect("housekeeping lock");
+        let mut housekeeping = self
+            .inner
+            .housekeeping
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if housekeeping.is_none() {
             *housekeeping = Some(tokio::spawn(housekeeping_loop(Arc::downgrade(&self.inner))));
         }
@@ -1066,7 +1121,7 @@ impl Component for BrowserManager {
             .inner
             .housekeeping
             .lock()
-            .expect("housekeeping lock")
+            .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some(task) = task {
             task.abort();

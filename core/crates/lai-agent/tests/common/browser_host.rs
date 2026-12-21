@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 
@@ -232,6 +233,8 @@ pub struct FakeHost {
     pub ops: Mutex<Vec<String>>,
     /// Failures the next `navigate` calls answer with, in order, before the page loads.
     pub nav_failures: Mutex<std::collections::VecDeque<LaiError>>,
+    /// Artificial delay of the `open` op (widens the window between two concurrent opens).
+    open_delay_ms: Arc<AtomicI64>,
     web: Arc<Web>,
     state: Mutex<State>,
 }
@@ -266,7 +269,7 @@ fn form_encode(text: &str) -> String {
 }
 
 impl FakeHost {
-    pub fn new(pid: i64, web: Arc<Web>) -> Self {
+    pub fn new(pid: i64, web: Arc<Web>, open_delay_ms: Arc<AtomicI64>) -> Self {
         Self {
             pid,
             alive: AtomicBool::new(false),
@@ -274,6 +277,7 @@ impl FakeHost {
             shutdowns: AtomicUsize::new(0),
             ops: Mutex::new(Vec::new()),
             nav_failures: Mutex::new(std::collections::VecDeque::new()),
+            open_delay_ms,
             web,
             state: Mutex::new(State {
                 next_ref: 1,
@@ -735,6 +739,12 @@ impl BrowserWorkerHost for FakeHost {
         if !self.alive() {
             return Err(LaiError::browser("the browser worker is not running"));
         }
+        if op == "open" {
+            let delay = self.open_delay_ms.load(Ordering::SeqCst);
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay as u64)).await;
+            }
+        }
         let mut state = self.state.lock().unwrap();
         let key = args
             .get("session")
@@ -828,13 +838,19 @@ impl BrowserWorkerHost for FakeHost {
 pub struct Hosts {
     pub web: Arc<Web>,
     pub made: Arc<Mutex<Vec<Arc<FakeHost>>>>,
+    /// Delay of the worker's `open` op in milliseconds (0: none).
+    pub open_delay_ms: Arc<AtomicI64>,
     next_pid: Arc<AtomicI64>,
 }
 
 impl Hosts {
     pub fn make(&self) -> Arc<FakeHost> {
         let pid = 4000 + self.next_pid.fetch_add(10, Ordering::SeqCst);
-        let host = Arc::new(FakeHost::new(pid, self.web.clone()));
+        let host = Arc::new(FakeHost::new(
+            pid,
+            self.web.clone(),
+            self.open_delay_ms.clone(),
+        ));
         self.made.lock().unwrap().push(host.clone());
         host
     }

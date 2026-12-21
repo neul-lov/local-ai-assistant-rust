@@ -34,12 +34,15 @@ impl InstanceLock {
     }
 
     pub fn is_held(&self) -> bool {
-        self.file.lock().unwrap().is_some()
+        self.file
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
     }
 
     /// Take the lock (no-op if already held by this object).
     pub fn acquire(&self) -> LaiResult<()> {
-        let mut guard = self.file.lock().unwrap();
+        let mut guard = self.file.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_some() {
             return Ok(());
         }
@@ -80,7 +83,7 @@ impl InstanceLock {
 
     /// Release the lock (no-op if not held).
     pub fn release(&self) {
-        if let Some(file) = self.file.lock().unwrap().take() {
+        if let Some(file) = self.file.lock().unwrap_or_else(|e| e.into_inner()).take() {
             // SAFETY: unlocking a descriptor we own; closing the file also releases it.
             unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
         }
