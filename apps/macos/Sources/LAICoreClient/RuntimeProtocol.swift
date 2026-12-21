@@ -126,7 +126,7 @@ public enum CoreRequests {
         TaskCancel.self, ApprovalsList.self, ApprovalDecide.self, PermissionsList.self,
         PermissionRevoke.self, ResourcesSnapshot.self, DashboardSnapshot.self, MemoryStatsGet.self,
         MemoryClear.self, Power.self,
-    ] + Phase3Requests.all + Phase4Requests.all + Phase5Requests.all + Phase6Requests.all + Phase7Requests.all
+    ] + Phase3Requests.all + Phase4Requests.all + Phase5Requests.all + Phase6Requests.all + Phase7Requests.all + Phase85Requests.all
 }
 
 /// Server events. `chat.delta` belongs to its request and comes before its response. Agent events

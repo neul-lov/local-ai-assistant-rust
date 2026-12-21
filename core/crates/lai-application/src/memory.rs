@@ -155,6 +155,16 @@ pub fn reservation_requests(
 
 pub type BudgetSource = Arc<dyn Fn() -> i64 + Send + Sync>;
 pub type MeasuredSource = Arc<dyn Fn() -> Option<i64> + Send + Sync>;
+/// Called (synchronously, under the governor's lock) to evict an evictable holder: it must stop
+/// the process holding the memory and must not call back into the governor. The governor drops
+/// the holder's leases itself.
+pub type EvictFn = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Leases that may be taken back for a non-evictable reservation (Phase 8.5: the embedding worker).
+struct Evictable {
+    lease_ids: Vec<Uuid>,
+    evict: EvictFn,
+}
 
 /// `ResourceGovernor` for model memory. The budget never exceeds the 15 GB hard cap.
 pub struct ModelMemoryGovernor {
@@ -164,6 +174,11 @@ pub struct ModelMemoryGovernor {
     /// Reservation is all-or-nothing under this lock (Python's `asyncio.Lock`; nothing is awaited
     /// while it is held, so a plain mutex keeps it race free).
     leases: Mutex<IndexMap<Uuid, ResourceLease>>,
+    /// Phase 8.5: evictable holders in reservation order (guarded by `leases`' lock order: always
+    /// taken after it).
+    evictable: Mutex<Vec<Evictable>>,
+    /// Phase 8.5: measured footprints of other budgeted processes (the embedding worker).
+    extra_measured: RwLock<Vec<MeasuredSource>>,
     /// Phase 8: the system Resource Governor reported in the snapshot. It never changes the
     /// budget: `budget_bytes` stays `min(setting, 15 GB)` at every pressure level.
     system: RwLock<Option<SystemGovernor>>,
@@ -176,6 +191,8 @@ impl ModelMemoryGovernor {
             probe,
             measured: RwLock::new(Arc::new(|| None)),
             leases: Mutex::new(IndexMap::new()),
+            evictable: Mutex::new(Vec::new()),
+            extra_measured: RwLock::new(Vec::new()),
             system: RwLock::new(None),
         }
     }
@@ -206,22 +223,71 @@ impl ModelMemoryGovernor {
             .sum()
     }
 
+    /// All-or-nothing reservation for the chat/generation model (or any non-evictable holder).
+    /// When the budget is short and evicting evictable holders (oldest first) would make room,
+    /// they are evicted; otherwise nothing is evicted and `MEMORY_CAP_EXCEEDED` is returned.
     pub async fn reserve(
         &self,
         requests: Vec<ResourceReservationRequest>,
     ) -> LaiResult<Vec<ResourceLease>> {
+        self.reserve_inner(requests, None)
+    }
+
+    /// Reserve leases that yield to every non-evictable reservation: `evict` is called when the
+    /// room is needed. An evictable reservation never evicts anything itself.
+    pub async fn reserve_evictable(
+        &self,
+        requests: Vec<ResourceReservationRequest>,
+        evict: EvictFn,
+    ) -> LaiResult<Vec<ResourceLease>> {
+        self.reserve_inner(requests, Some(evict))
+    }
+
+    fn reserve_inner(
+        &self,
+        requests: Vec<ResourceReservationRequest>,
+        evict: Option<EvictFn>,
+    ) -> LaiResult<Vec<ResourceLease>> {
         let mut leases = self.leases.lock().expect("governor lock");
+        let mut evictable = self.evictable.lock().expect("governor lock");
         let budget = self.budget_bytes();
         let reserved: i64 = leases.values().map(|l| l.memory_bytes).sum();
         let wanted: i64 = requests.iter().map(|r| r.memory_bytes).sum();
         if reserved + wanted > budget {
-            return Err(
-                LaiError::memory_cap_exceeded("the model memory cap would be exceeded")
-                    .detail("requested_bytes", wanted)
-                    .detail("reserved_bytes", reserved)
-                    .detail("budget_bytes", budget)
-                    .detail("hard_cap_bytes", MODEL_MEMORY_HARD_CAP_BYTES),
-            );
+            let bytes_of = |leases: &IndexMap<Uuid, ResourceLease>, holder: &Evictable| -> i64 {
+                holder
+                    .lease_ids
+                    .iter()
+                    .filter_map(|id| leases.get(id))
+                    .map(|l| l.memory_bytes)
+                    .sum()
+            };
+            let reclaimable: i64 = evictable.iter().map(|h| bytes_of(&leases, h)).sum();
+            if evict.is_some() || reserved - reclaimable + wanted > budget {
+                return Err(
+                    LaiError::memory_cap_exceeded("the model memory cap would be exceeded")
+                        .detail("requested_bytes", wanted)
+                        .detail("reserved_bytes", reserved)
+                        .detail("budget_bytes", budget)
+                        .detail("hard_cap_bytes", MODEL_MEMORY_HARD_CAP_BYTES),
+                );
+            }
+            let mut free = budget - reserved;
+            while free < wanted && !evictable.is_empty() {
+                let holder = evictable.remove(0);
+                let owner = holder
+                    .lease_ids
+                    .first()
+                    .and_then(|id| leases.get(id))
+                    .map(|l| l.owner.clone())
+                    .unwrap_or_default();
+                free += bytes_of(&leases, &holder);
+                for id in &holder.lease_ids {
+                    leases.shift_remove(id);
+                }
+                log::warn!("resources.evicted owner={owner} for={}", requests.first().map_or("", |r| r.owner.as_str()));
+                (holder.evict)(&owner);
+            }
         }
         let made: Vec<ResourceLease> = requests
             .into_iter()
@@ -235,7 +301,48 @@ impl ModelMemoryGovernor {
         for lease in &made {
             leases.insert(lease.id, lease.clone());
         }
+        if let Some(evict) = evict {
+            evictable.push(Evictable {
+                lease_ids: made.iter().map(|l| l.id).collect(),
+                evict,
+            });
+        }
         Ok(made)
+    }
+
+    /// Bytes held by evictable leases.
+    pub fn evictable_bytes(&self) -> i64 {
+        let leases = self.leases.lock().expect("governor lock");
+        let evictable = self.evictable.lock().expect("governor lock");
+        evictable
+            .iter()
+            .flat_map(|h| h.lease_ids.iter())
+            .filter_map(|id| leases.get(id))
+            .map(|l| l.memory_bytes)
+            .sum()
+    }
+
+    /// Count another budgeted process's measured footprint (Phase 8.5: the embedding worker).
+    pub fn add_measured_source(&self, measured: MeasuredSource) {
+        self.extra_measured
+            .write()
+            .expect("governor lock")
+            .push(measured);
+    }
+
+    /// Measured footprint of every budgeted process (`None` when nothing is measured).
+    pub fn measured_total(&self) -> Option<i64> {
+        let main = self.measured.read().expect("governor lock").clone();
+        let extra = self.extra_measured.read().expect("governor lock").clone();
+        let values: Vec<i64> = std::iter::once(main())
+            .chain(extra.iter().map(|m| m()))
+            .flatten()
+            .collect();
+        if values.is_empty() {
+            None
+        } else {
+            Some(values.iter().sum())
+        }
     }
 
     pub async fn release(&self, lease_ids: &[Uuid]) {
@@ -248,10 +355,11 @@ impl ModelMemoryGovernor {
         for id in lease_ids {
             leases.shift_remove(id);
         }
+        let mut evictable = self.evictable.lock().expect("governor lock");
+        evictable.retain(|h| h.lease_ids.iter().any(|id| leases.contains_key(id)));
     }
 
     pub async fn snapshot(&self) -> ResourceSnapshot {
-        let measured = self.measured.read().expect("governor lock").clone();
         let system = self.system.read().expect("governor lock").clone();
         let governor = match system {
             Some(g) => g.state().await,
@@ -267,7 +375,7 @@ impl ModelMemoryGovernor {
             budget_bytes: self.budget_bytes(),
             hard_cap_bytes: MODEL_MEMORY_HARD_CAP_BYTES,
             reserved_bytes: self.reserved_bytes(),
-            measured_model_bytes: measured(),
+            measured_model_bytes: self.measured_total(),
             system_total_bytes: system_memory.total_bytes,
             system_available_bytes: system_memory.available_bytes,
             leases: self

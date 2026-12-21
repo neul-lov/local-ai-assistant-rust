@@ -214,6 +214,31 @@ All writes: MemoryManager (the only API) ─▶ SqliteMemoryStore (SQLite = sing
   no sampling, no helper. State in `resources.snapshot` / `dashboard.snapshot` (`governor`).
   See [PHASE8_REPORT.md](PHASE8_REPORT.md).
 
+## Korean embeddings and hybrid retrieval (Phase 8.5, Rust only)
+
+* **Models** (`lai-infra-models` `embeddings.rs`): GGUF embedding models live in `<base>/models/embeddings/`
+  (never listed as chat models: the chat scan skips that folder and any GGUF with a pooling type or an
+  encoder architecture). `memory.embedding_model_id` (default `qwen3-embedding-0.6b`) matches a file stem
+  or its prefix, case-insensitive.
+* **Worker** (`engines/src/lai_engines` `LlamaCppEmbedder`, `lai-infra-models` `host.rs`): its own engine
+  process, `load` with `"mode": "embedding"` and the `embed` op (llama.cpp embedding mode, the model's
+  pooling, L2-normalised on the Rust side). Qwen3-Embedding queries get its retrieval instruction.
+* **Evictable lease** (`lai-application` `memory.rs`, `embedding.rs`): the worker reserves weights + KV +
+  compute + overhead with `ModelMemoryGovernor::reserve_evictable`. A chat/generation model's `reserve`
+  evicts it (kills the process, releases the lease) only when that makes the reservation fit; the worker's
+  own reservation never evicts anything and is refused when the budget is taken. Its measured RSS is added
+  to `measured_model_bytes`; the monitor evicts it if the measured total passes the budget, unloads it when
+  idle at CRITICAL pressure or after 5 idle minutes. The 15 GB cap is unchanged.
+* **Writes and search** (`memory_manager.rs`): a memory write embeds the content when the worker can run
+  (a failure leaves the memory saved, without a vector); search fuses FTS5 and cosine ranks with RRF and
+  silently stays FTS-only when no vector path is available.
+* **Reindex** (`embedding_reindex.rs`, table `embedding_reindex_jobs`, migration 0009): a batch job embeds
+  searchable memories without an up-to-date vector (content SHA-256, model and dimension must match),
+  persists its cursor after each batch, resumes after a restart, can be cancelled, pauses while a chat
+  generation runs, at CONSTRAINED/CRITICAL pressure or while the chat model holds the budget, and purges
+  other models' vectors when the model changes. IPC: `memory.embeddings_status`,
+  `memory.reindex_embeddings`. See [PHASE8_5_REPORT.md](PHASE8_5_REPORT.md).
+
 ## Data locations (`<base>` = `LAI_BASE_DIR` or `~/Library/Application Support/LocalAIAssistant`)
 
 | Path | Mode | Content |
@@ -227,6 +252,7 @@ All writes: MemoryManager (the only API) ─▶ SqliteMemoryStore (SQLite = sing
 | `<base>/logs/core.log` | 0600 | JSON lines, rotated |
 | `<base>/logs/engine.log` | 0600 | engine worker stderr |
 | `<base>/models/` | 0700 | local models: `*.gguf` files and MLX folders |
+| `<base>/models/embeddings/` | 0700 | GGUF embedding models (Phase 8.5) |
 | `<base>/data/exports/memory-export-<ts>/` | 0700/0600 | `memory.export`: `memories.jsonl`, `memories.md`, optional `archive.jsonl` |
 | `<base>/data/uploads/` | 0700 | the only folder `browser_upload` may read from (plain file names, no symlinks) |
 | `<base>/run/browser/<uuid>/` | 0700 | throw-away Chromium profile of the running browser worker, removed on exit |

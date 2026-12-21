@@ -21,5 +21,7 @@ unicode-general-category.workspace = true
 idna.workspace = true
 futures.workspace = true
 indexmap.workspace = true
+sha2.workspace = true
+hex.workspace = true
 
 [dev-dependencies]

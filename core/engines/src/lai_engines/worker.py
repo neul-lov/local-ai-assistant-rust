@@ -6,9 +6,12 @@ written as JSON lines to the inherited pipe ``N`` (stdout is redirected to stder
 prints can never corrupt the protocol). If stdin closes — the core exited or crashed — the worker
 exits, so a model never outlives its core.
 
-Commands: ``load``, ``generate``, ``count``, ``cancel``, ``shutdown``.
+Commands: ``load``, ``generate``, ``count``, ``embed``, ``cancel``, ``shutdown``.
 Events:   ``hello``, ``loaded``, ``load_failed``, ``chunk``, ``done``, ``gen_failed``, ``counted``,
-          ``count_failed``, ``bye``.
+          ``count_failed``, ``embedded``, ``embed_failed``, ``bye``.
+
+A worker loaded with ``"mode": "embedding"`` hosts an embedding model: it answers ``embed`` (one
+vector per text, run on a thread and cancellable with ``cancel``) and nothing else.
 
 ``count`` uses only the tokenizer and chat template (never the KV cache), so it is answered
 immediately on the command thread, even while a generation runs.
@@ -23,10 +26,13 @@ import traceback
 from typing import Any
 
 from lai_engines.engines import (
+    Cancelled,
     ContextOverflow,
+    Embedder,
     Engine,
     Finished,
     GenParams,
+    open_embedder,
     open_engine,
 )
 
@@ -36,6 +42,7 @@ class Worker:
         self._out = os.fdopen(event_fd, "w", encoding="utf-8", buffering=1)
         self._out_lock = threading.Lock()
         self._engine: Engine | None = None
+        self._embedder: Embedder | None = None
         self._gen_thread: threading.Thread | None = None
         self._cancel: dict[str, threading.Event] = {}
         self._engine_lock = threading.Lock()
@@ -49,8 +56,27 @@ class Worker:
     # ----------------------------------------------------------------- commands
 
     def load(self, cmd: dict[str, Any]) -> None:
-        if self._engine is not None:
+        if self._engine is not None or self._embedder is not None:
             self.emit({"ev": "load_failed", "error": "a model is already loaded in this worker"})
+            return
+        if cmd.get("mode") == "embedding":
+            try:
+                embedder, seconds = open_embedder(str(cmd["engine"]), str(cmd["path"]), int(cmd["context_length"]))
+            except Exception as exc:  # noqa: BLE001
+                traceback.print_exc(file=sys.stderr)
+                self.emit({"ev": "load_failed", "error": f"{type(exc).__name__}: {exc}"[:2000]})
+                return
+            self._embedder = embedder
+            self.emit(
+                {
+                    "ev": "loaded",
+                    "load_seconds": seconds,
+                    "context_length": embedder.context_length,
+                    "constrains_json": False,
+                    "dimensions": embedder.dimensions,
+                    "pooling": getattr(embedder, "pooling", None),
+                }
+            )
             return
         try:
             engine, seconds = open_engine(
@@ -140,6 +166,35 @@ class Worker:
         self._gen_thread = threading.Thread(target=run, name=f"gen-{gen_id[:8]}", daemon=True)
         self._gen_thread.start()
 
+    def embed(self, cmd: dict[str, Any]) -> None:
+        embed_id = str(cmd["id"])
+        embedder = self._embedder
+        if embedder is None:
+            self.emit({"ev": "embed_failed", "id": embed_id, "error": "no embedding model"})
+            return
+        if self._gen_thread is not None and self._gen_thread.is_alive():
+            self.emit({"ev": "embed_failed", "id": embed_id, "error": "engine busy"})
+            return
+        cancel = threading.Event()
+        self._cancel[embed_id] = cancel
+        texts = [str(t) for t in cmd["texts"]]
+
+        def run() -> None:
+            try:
+                with self._engine_lock:
+                    vectors = embedder.embed(texts, cancel.is_set)
+                self.emit({"ev": "embedded", "id": embed_id, "vectors": vectors})
+            except Cancelled:
+                self.emit({"ev": "embed_failed", "id": embed_id, "error": "cancelled", "cancelled": True})
+            except Exception as exc:  # noqa: BLE001
+                traceback.print_exc(file=sys.stderr)
+                self.emit({"ev": "embed_failed", "id": embed_id, "error": f"{type(exc).__name__}: {exc}"[:2000]})
+            finally:
+                self._cancel.pop(embed_id, None)
+
+        self._gen_thread = threading.Thread(target=run, name=f"embed-{embed_id[:8]}", daemon=True)
+        self._gen_thread.start()
+
     def cancel(self, cmd: dict[str, Any]) -> None:
         event = self._cancel.get(str(cmd["id"]))
         if event is not None:
@@ -154,6 +209,10 @@ class Worker:
             with self._engine_lock:
                 self._engine.close()
             self._engine = None
+        if self._embedder is not None:
+            with self._engine_lock:
+                self._embedder.close()
+            self._embedder = None
         self.emit({"ev": "bye"})
 
     # ----------------------------------------------------------------- loop
@@ -176,6 +235,8 @@ class Worker:
                 self.generate(cmd)
             elif op == "count":
                 self.count(cmd)
+            elif op == "embed":
+                self.embed(cmd)
             elif op == "cancel":
                 self.cancel(cmd)
             elif op == "shutdown":

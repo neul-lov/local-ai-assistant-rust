@@ -15,7 +15,11 @@ like a broken model would::
       "stdout_noise": false,               # print to stdout (must land in the engine log)
       "constrains_json": true,
       "memory_bytes": 0,                   # resident bytes allocated at load (memory-cap tests)
-      "prompt_log": null                   # file: one JSON line per generation with its messages
+      "prompt_log": null,                  # file: one JSON line per generation with its messages
+      "embedding_dim": 32,                 # embedding mode: vector size
+      "concepts": [["바다", "해변"]],       # embedding mode: words that share one direction
+      "embed_delay": 0.0,                  # embedding mode: seconds per text
+      "fail_embed": null                   # embedding mode: message: embed raises RuntimeError
     }
 
 The spec of a model directory (MLX layout) is its ``fake.json``; the spec of a model file is the
@@ -31,11 +35,12 @@ import itertools
 import json
 import math
 import time
+import zlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-from lai_engines.engines import Event, Finished, GenParams, Piece, fit_messages
+from lai_engines.engines import Cancelled, Event, Finished, GenParams, Piece, fit_messages
 
 TOKEN_CHARS = 3
 
@@ -72,6 +77,9 @@ class FakeEngine:
         self._replies: list[str] = [str(r) for r in raw.get("replies") or []]
         self._ballast = b"\x01" * int(raw.get("memory_bytes") or 0)  # touched, so resident
         self.closed = False
+        self.dimensions = int(raw.get("embedding_dim") or 32)
+        self.pooling = "fake"
+        self._concepts: list[list[str]] = [[str(w).lower() for w in group] for group in raw.get("concepts") or []]
 
     def count(self, messages: list[dict[str, str]]) -> int:
         return sum(approx_tokens(m["content"]) + 4 for m in messages) + 2
@@ -116,6 +124,33 @@ class FakeEngine:
             produced += 1
             yield Piece(piece)
         yield Finished(reason, prompt_tokens, produced)
+
+    def embed(self, texts: list[str], cancelled: Callable[[], bool]) -> list[list[float]]:
+        """Deterministic vectors: one direction per concept group a text mentions (so paraphrases
+        that share no words still meet), plus hashed character bigrams."""
+        spec = self._spec
+        if spec.get("fail_embed"):
+            raise RuntimeError(str(spec["fail_embed"]))
+        delay = float(spec.get("embed_delay") or 0.0)
+        out: list[list[float]] = []
+        dim = self.dimensions
+        n_concepts = min(len(self._concepts), dim - 1)
+        for text in texts:
+            if delay:
+                time.sleep(delay)
+            if cancelled():
+                raise Cancelled()
+            lowered = text.lower()
+            vector = [0.0] * dim
+            for i, group in enumerate(self._concepts[:n_concepts]):
+                if any(word in lowered for word in group):
+                    vector[i] += 4.0
+            compact = "".join(lowered.split())
+            span = dim - n_concepts
+            for a, b in zip(compact, compact[1:]):
+                vector[n_concepts + zlib.crc32((a + b).encode("utf-8")) % span] += 1.0
+            out.append(vector)
+        return out
 
     def close(self) -> None:
         self.closed = True

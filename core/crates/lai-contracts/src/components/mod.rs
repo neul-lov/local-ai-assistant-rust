@@ -5,6 +5,7 @@ pub mod agent_core;
 pub mod automation;
 pub mod browser;
 pub mod context;
+pub mod embeddings;
 pub mod governor;
 pub mod llm;
 pub mod memory;

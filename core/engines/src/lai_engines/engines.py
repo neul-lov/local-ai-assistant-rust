@@ -69,6 +69,23 @@ class Engine(Protocol):
     def close(self) -> None: ...
 
 
+class Embedder(Protocol):
+    """An engine loaded in embedding mode (``load`` with ``"mode": "embedding"``)."""
+
+    context_length: int
+    dimensions: int
+
+    def embed(self, texts: list[str], cancelled: Callable[[], bool]) -> list[list[float]]:
+        """One vector per text (not normalized; the core normalizes)."""
+        ...
+
+    def close(self) -> None: ...
+
+
+class Cancelled(Exception):
+    pass
+
+
 def fit_messages(
     messages: list[dict[str, str]], count: Callable[[list[dict[str, str]]], int], limit: int
 ) -> tuple[list[dict[str, str]], int]:
@@ -260,10 +277,125 @@ class LlamaCppEngine:
         self._llm.close()
 
 
+class LlamaCppEmbedder:
+    """llama.cpp in embedding mode: one pooled vector per text.
+
+    The pooling comes from the GGUF (``<arch>.pooling_type``: mean for BERT-style models such as
+    bge-m3, last-token for Qwen3-Embedding); a model without one (a plain decoder) is mean-pooled.
+    Texts are embedded one at a time, each truncated to the context, so a long memory can never
+    overflow the batch.
+    """
+
+    def __init__(self, path: str, context_length: int) -> None:
+        import llama_cpp
+        from llama_cpp import Llama
+
+        probe_pooling = _gguf_pooling(path)
+        pooling = (
+            llama_cpp.LLAMA_POOLING_TYPE_MEAN
+            if probe_pooling is None
+            else llama_cpp.LLAMA_POOLING_TYPE_UNSPECIFIED
+        )
+        self._llm = Llama(
+            model_path=path,
+            n_ctx=context_length,
+            n_batch=context_length,
+            n_ubatch=context_length,
+            n_gpu_layers=-1,
+            embedding=True,
+            pooling_type=pooling,
+            verbose=False,
+        )
+        self.context_length = context_length
+        self.dimensions = int(self._llm.n_embd())
+        self.pooling = "mean" if probe_pooling is None else probe_pooling
+        vocab = self._llm._model.vocab
+        eos = self._llm.token_eos()
+        # Last-token pooling reads the final token's state: it must be EOS, as the model was trained.
+        self._append_eos = (
+            self.pooling == "last" and eos != -1 and not bool(llama_cpp.llama_vocab_get_add_eos(vocab))
+        )
+        self._eos = eos
+
+    def _tokens(self, text: str) -> list[int]:
+        tokens = self._llm.tokenize(text.encode("utf-8"), add_bos=True, special=False)
+        limit = self.context_length - 1
+        tokens = tokens[:limit]
+        if self._append_eos and (not tokens or tokens[-1] != self._eos):
+            tokens.append(self._eos)
+        return tokens
+
+    def embed(self, texts: list[str], cancelled: Callable[[], bool]) -> list[list[float]]:
+        out: list[list[float]] = []
+        for text in texts:
+            if cancelled():
+                raise Cancelled()
+            vector = self._embed_tokens(self._tokens(text))
+            out.append(vector)
+        return out
+
+    def _embed_tokens(self, tokens: list[int]) -> list[float]:
+        import llama_cpp
+
+        llm = self._llm
+        llm._ctx.kv_cache_clear()
+        batch = llama_cpp.llama_batch_init(len(tokens), 0, 1)
+        try:
+            batch.n_tokens = len(tokens)
+            for i, token in enumerate(tokens):
+                batch.token[i] = token
+                batch.pos[i] = i
+                batch.n_seq_id[i] = 1
+                batch.seq_id[i][0] = 0
+                batch.logits[i] = True
+            rc = llama_cpp.llama_decode(llm._ctx.ctx, batch)
+            if rc != 0:
+                raise RuntimeError(f"llama_decode failed ({rc})")
+            ptr = llama_cpp.llama_get_embeddings_seq(llm._ctx.ctx, 0)
+            if not ptr:
+                raise RuntimeError("the model returned no pooled embedding")
+            return [float(ptr[i]) for i in range(self.dimensions)]
+        finally:
+            llama_cpp.llama_batch_free(batch)
+            llm._ctx.kv_cache_clear()
+
+    def close(self) -> None:
+        self._llm.close()
+
+
+_POOLING_NAMES = {0: None, 1: "mean", 2: "cls", 3: "last", 4: "rank"}
+
+
+def _gguf_pooling(path: str) -> str | None:
+    """``<arch>.pooling_type`` of a GGUF file (metadata and vocabulary only, no weights)."""
+    from llama_cpp import Llama
+
+    llm = Llama(model_path=path, vocab_only=True, verbose=False)
+    try:
+        meta: dict[str, str] = llm.metadata
+        arch = meta.get("general.architecture", "")
+        value = meta.get(f"{arch}.pooling_type")
+        return _POOLING_NAMES.get(int(value)) if value is not None else None
+    finally:
+        llm.close()
+
+
 #: Test hook: when set to ``1`` in the worker's environment, every load opens the scripted
 #: :class:`lai_engines.fake.FakeEngine` instead of MLX / llama.cpp (used by the core's host tests on
 #: machines without the real engines).
 FAKE_ENGINE_ENV: Final[str] = "LAI_ENGINES_FAKE"
+
+
+def open_embedder(engine: str, path: str, context_length: int) -> tuple[Embedder, float]:
+    started = time.monotonic()
+    if os.environ.get(FAKE_ENGINE_ENV) == "1":
+        from lai_engines.fake import FakeEngine
+
+        fake: Embedder = FakeEngine(path, context_length)
+        return fake, time.monotonic() - started
+    if engine != "llama_cpp":
+        raise ValueError(f"engine {engine!r} has no embedding mode")
+    return LlamaCppEmbedder(path, context_length), time.monotonic() - started
 
 
 def open_engine(engine: str, path: str, context_length: int, memory_limit_bytes: int) -> tuple[Engine, float]:

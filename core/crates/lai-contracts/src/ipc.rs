@@ -252,6 +252,11 @@ message_enum! {
         AutomationAdapters(EmptyPayload) = "automation.adapters",
         /// Ask macOS for a permission: `accessibility` or a bundle id (e.g. `com.apple.Notes`).
         AutomationRequestPermission(AutomationRequestPermissionPayload) = "automation.request_permission",
+        // Phase 8.5: Korean embeddings and hybrid retrieval
+        /// The embedding worker, model, vector coverage and the latest reindex job.
+        MemoryEmbeddingsStatus(EmptyPayload) = "memory.embeddings_status",
+        /// Start (`force`: re-embed everything) or cancel the batch reindex.
+        MemoryReindexEmbeddings(MemoryReindexEmbeddingsPayload) = "memory.reindex_embeddings",
     }
 }
 
@@ -341,6 +346,8 @@ message_enum! {
         AutomationStatusResult(AutomationStatusResultPayload) = "automation.status_result",
         AutomationAdaptersResult(AutomationAdaptersResultPayload) = "automation.adapters_result",
         AutomationPermissionResult(AutomationPermissionResultPayload) = "automation.permission_result",
+        // Phase 8.5
+        MemoryEmbeddingsStatusResult(MemoryEmbeddingsStatusPayload) = "memory.embeddings_status_result",
     }
 }
 
@@ -423,6 +430,8 @@ pub const RESPONSE_TYPE_FOR_REQUEST: &[(&str, &str)] = &[
     ("automation.status", "automation.status_result"),
     ("automation.adapters", "automation.adapters_result"),
     ("automation.request_permission", "automation.permission_result"),
+    ("memory.embeddings_status", "memory.embeddings_status_result"),
+    ("memory.reindex_embeddings", "memory.embeddings_status_result"),
 ];
 
 /// Look up [`RESPONSE_TYPE_FOR_REQUEST`].
@@ -717,8 +726,8 @@ mod tests {
         for t in EVENT_TYPES {
             assert!(ServerMessage::TYPES.contains(t));
         }
-        assert_eq!(ServerMessage::TYPES.len(), 61);
-        assert_eq!(ClientMessage::TYPES.len(), 67);
+        assert_eq!(ServerMessage::TYPES.len(), 62);
+        assert_eq!(ClientMessage::TYPES.len(), 69);
     }
 
     #[test]

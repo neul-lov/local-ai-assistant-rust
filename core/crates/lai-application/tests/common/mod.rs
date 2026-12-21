@@ -242,6 +242,8 @@ impl EngineHost for FakeEngine {
             load_seconds: 0.0123,
             context_length: spec.context_length,
             constrains_json: false,
+            dimensions: None,
+            pooling: None,
         })
     }
 

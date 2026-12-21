@@ -17,6 +17,7 @@ use lai_agent::phase3_handlers::Phase3Handlers;
 use lai_agent::phase4_handlers::Phase4Handlers;
 use lai_agent::phase5_handlers::Phase5Handlers;
 use lai_agent::phase6_handlers::Phase6Handlers;
+use lai_agent::embedding_handlers::EmbeddingHandlers;
 use lai_agent::phase7_handlers::Phase7Handlers;
 use lai_agent::runtime_handlers::{RuntimeHandlers, RuntimeHandlersConfig};
 use lai_agent::scheduler_runner::AgentSchedulerRunner;
@@ -27,6 +28,8 @@ use lai_application::chat_service::ChatService;
 use lai_application::consolidation::ConsolidationService;
 use lai_application::context_manager::ContextManager;
 use lai_application::dispatcher::RequestRouter;
+use lai_application::embedding::{EmbeddingConfig, EmbeddingService};
+use lai_application::embedding_reindex::{EmbeddingReindexer, ReindexConfig};
 use lai_application::governor::{RecordedPressureSource, SystemGovernor};
 use lai_application::handlers::SystemHandlers;
 use lai_application::lifecycle::{AuditLifecycleMarker, LifecycleManager};
@@ -42,6 +45,7 @@ use lai_application::settings_service::SettingsService;
 use lai_application::tasks::TaskRegistry;
 use lai_contracts::audit::AuditSink;
 use lai_contracts::components::automation::AutomationBackend;
+use lai_contracts::components::embeddings::EMBEDDINGS_DIR;
 use lai_contracts::components::browser::BrowserWorkerHost;
 use lai_contracts::components::context::ContextStore;
 use lai_contracts::components::governor::{PressureLevel, PressureSource};
@@ -62,7 +66,10 @@ use lai_infra_db::{
     SqlitePermissionGrantStore, SqliteSchedulerStore, SqliteSettingsStore,
 };
 use lai_infra_ipc::UnixSocketIpcServer;
-use lai_infra_models::{EngineHostConfig, FilesystemModelCatalog, SubprocessEngineHostFactory};
+use lai_infra_models::{
+    resolve_embedding_model, scan_embedding_models, EngineHostConfig, FilesystemModelCatalog,
+    SubprocessEngineHostFactory,
+};
 use lai_infra_screen::{
     HelperCommand, NativeAutomation, NativeKeychain, NativePressure, SubprocessHelperLauncher,
 };
@@ -102,6 +109,7 @@ pub fn prepare_directories(settings: &AppSettings) -> LaiResult<()> {
         settings.quarantine_dir(),
         settings.log_dir(),
         settings.models_dir(),
+        settings.models_dir().join(EMBEDDINGS_DIR),
         settings.uploads_dir(),
     ] {
         ensure_private_dir(&directory)?;
@@ -152,6 +160,9 @@ pub struct CoreApplication {
     pub permissions: Arc<PermissionService>,
     pub chat_store: Arc<SqliteChatStore>,
     pub memory: Arc<MemoryManager>,
+    /// Phase 8.5: the embedding worker (evictable lease) and the batch reindexer.
+    pub embeddings: Arc<EmbeddingService>,
+    pub reindexer: Arc<EmbeddingReindexer>,
     pub tools: Arc<ToolRegistry>,
     pub chromium: Option<String>,
     pub browser: BrowserManager,
@@ -298,9 +309,67 @@ impl CoreApplication {
         // ---- Phase 3: long-term memory, agent core, context lifecycle
         let llm = Arc::new(RuntimeLanguageModel::new(model_service.clone()));
         let memory_store = Arc::new(SqliteMemoryStore::new(database.clone()));
+        // ---- Phase 8.5: Korean embeddings. The worker's memory is an evictable lease in the
+        // 15 GB budget: a chat model reservation evicts it, and it never evicts anything itself.
+        let embeddings_dir = settings.models_dir().join(EMBEDDINGS_DIR);
+        let embeddings = {
+            let enabled = flag("memory.embeddings_enabled");
+            let model_id = {
+                let value = value.clone();
+                move || {
+                    value("memory.embedding_model_id")
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                }
+            };
+            let sg = system_governor.clone();
+            EmbeddingService::new(
+                governor.clone(),
+                Self::engine_host_factory(&settings),
+                Arc::new(move || scan_embedding_models(&embeddings_dir)),
+                Arc::new(|models, id| resolve_embedding_model(models, id).cloned()),
+                Arc::new(enabled),
+                Arc::new(model_id),
+                Arc::new(move || sg.level()),
+                EmbeddingConfig {
+                    load_timeout_seconds: settings.models.load_timeout_seconds,
+                    ..EmbeddingConfig::default()
+                },
+            )
+        };
+        let reindexer = {
+            let ms = model_service.clone();
+            let sg = system_governor.clone();
+            EmbeddingReindexer::new(
+                embeddings.clone(),
+                memory_store.clone(),
+                Arc::new(move || ms.generating()),
+                Arc::new(move || sg.level()),
+                ReindexConfig::default(),
+            )
+        };
+        {
+            let (svc, rx) = (embeddings.clone(), reindexer.clone());
+            settings_service.add_listener(Arc::new(move |keys| {
+                if keys.iter().any(|k| {
+                    k == "memory.embeddings_enabled" || k == "memory.embedding_model_id"
+                }) {
+                    let (svc, rx) = (svc.clone(), rx.clone());
+                    tokio::spawn(async move {
+                        svc.refresh_models();
+                        svc.settings_changed().await;
+                        if let Err(err) = rx.catch_up().await {
+                            log_error("memory.reindex_start_failed", &err);
+                        }
+                    });
+                }
+            }));
+        }
         let memory = Arc::new(
             MemoryManager::new(memory_store, audit.clone())
-                .with_agent_reads_sensitive(Arc::new(flag("memory.agent_can_read_sensitive"))),
+                .with_agent_reads_sensitive(Arc::new(flag("memory.agent_can_read_sensitive")))
+                .with_embedder(embeddings.clone()),
         );
         let tool_timeout = int("agent.tool_timeout_seconds");
         let tools = Arc::new(ToolRegistry::with_timeout_cap(
@@ -512,6 +581,8 @@ impl CoreApplication {
             permissions,
             chat_store,
             memory,
+            embeddings,
+            reindexer,
             tools,
             chromium,
             browser,
@@ -685,12 +756,14 @@ impl CoreApplication {
             self.scheduler.clone(),
             self.automation.clone(),
         ));
+        let p85 = Arc::new(EmbeddingHandlers::new(self.reindexer.clone()));
         h.register_plain(&self.router)?;
         p3.register_plain(&self.router)?;
         p4.register(&self.router)?;
         p5.register(&self.router)?;
         p6.register(&self.router)?;
         p7.register(&self.router)?;
+        p85.register(&self.router)?;
         h.register_streaming(&self.router)?;
         p3.register_streaming(&self.router)?;
         Ok(())
@@ -703,12 +776,19 @@ impl CoreApplication {
         self.agent.recover().await?;
         // Only now (agent tasks recovered) let the scheduler's loop recover interrupted runs.
         self.scheduler.kick();
+        // Finish an interrupted reindex, or embed memories that have no up-to-date vector.
+        let rx = self.reindexer.clone();
+        let catch_up = tokio::spawn(async move {
+            if let Err(err) = rx.catch_up().await {
+                log_error("memory.reindex_start_failed", &err);
+            }
+        });
         let housekeeping = tokio::spawn(self.clone().housekeeping_loop());
         let recovery = tokio::spawn(self.clone().recovery_loop());
         self.background
             .lock()
             .expect("background lock")
-            .extend([housekeeping, recovery]);
+            .extend([catch_up, housekeeping, recovery]);
         log_event(
             LOGGER,
             Level::Info,
@@ -801,6 +881,9 @@ impl CoreApplication {
             log_error("agent.shutdown_failed", &err);
         }
         self.consolidation.wait_background().await;
+        // The reindex job stays `running` in the database and resumes at the next start.
+        self.reindexer.shutdown().await;
+        self.embeddings.unload("shutdown").await;
         self.lifecycle.stop().await?;
         log_event(LOGGER, Level::Info, "core.stopped", json_map! {});
         Ok(())

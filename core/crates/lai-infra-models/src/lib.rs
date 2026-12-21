@@ -6,10 +6,12 @@
 //! over JSON lines.
 
 pub mod discovery;
+pub mod embeddings;
 pub mod gguf_reader;
 pub mod host;
 
 pub use discovery::{CustomModelRegistry, FilesystemModelCatalog};
+pub use embeddings::{resolve_embedding_model, scan_embedding_models};
 pub use host::{
     EngineHostConfig, FootprintFn, SubprocessEngineHost, SubprocessEngineHostFactory, WORKER_MODULE,
 };

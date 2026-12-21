@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 
 use lai_contracts::audit::{AuditEvent, AuditOutcome, AuditSink};
 use lai_contracts::base::{utc_now, JsonMap, JsonValue, Timestamp};
+use lai_contracts::components::embeddings::content_sha256;
 use lai_contracts::components::memory::{
     transact, ArchiveEvent, ArchiveKind, EmbeddingProvider, ErasureReport, ErasureTarget,
     LinkRelation, MemoryChanges, MemoryDetail, MemoryHit, MemoryInsert, MemoryKind, MemoryProposal,
@@ -744,7 +745,7 @@ impl MemoryManager {
         principal: &Principal,
         kind: MemoryKind,
     ) -> LaiResult<()> {
-        if let (Some(memory), Some(_)) = (&result.memory, &self.embedder) {
+        if let (Some(memory), Some(_)) = (&result.memory, self.active_embedder()) {
             // An embedding failure never loses the memory.
             if let Err(err) = self.embed(std::slice::from_ref(memory)).await {
                 log::error!("memory.embedding_failed: {err}");
@@ -821,7 +822,7 @@ impl MemoryManager {
                     .with_details(details),
             )
             .await?;
-        if let (Some(memory), Some(_)) = (&result.memory, &self.embedder) {
+        if let (Some(memory), Some(_)) = (&result.memory, self.active_embedder()) {
             // The change is already committed: an embedding failure is logged and never reported
             // as a failed edit (same policy as `after_write`, L-4).
             if let Err(err) = self.embed(std::slice::from_ref(memory)).await {
@@ -1084,7 +1085,7 @@ impl MemoryManager {
         }
         let mut vector_rank: HashMap<Uuid, usize> = HashMap::new();
         let mut vector_order: Vec<Uuid> = Vec::new();
-        if self.embedder.is_some() {
+        if self.active_embedder().is_some() {
             match self.vector_ranks(&q.text, pool).await {
                 Ok(ranked) => {
                     for (rank, uid) in ranked.into_iter().enumerate() {
@@ -1252,8 +1253,17 @@ impl MemoryManager {
 
     // ================================================================== embeddings
 
+    /// The embedder when it is configured and currently usable.
+    fn active_embedder(&self) -> Option<&Arc<dyn EmbeddingProvider>> {
+        self.embedder.as_ref().filter(|e| e.active())
+    }
+
+    pub fn embedder(&self) -> Option<&Arc<dyn EmbeddingProvider>> {
+        self.embedder.as_ref()
+    }
+
     async fn embed(&self, records: &[MemoryRecord]) -> LaiResult<()> {
-        let Some(embedder) = &self.embedder else {
+        let Some(embedder) = self.active_embedder() else {
             return Ok(());
         };
         if records.is_empty() {
@@ -1279,7 +1289,7 @@ impl MemoryManager {
                     &embedder.model_name(),
                     packed,
                     dimensions as i64,
-                    &normalize(&record.content),
+                    &content_sha256(&record.content),
                 )
                 .await?;
         }
@@ -1288,25 +1298,19 @@ impl MemoryManager {
 
     /// The memories nearest to `text`, best first (at most `limit`).
     async fn vector_ranks(&self, text: &str, limit: i64) -> LaiResult<Vec<Uuid>> {
-        let Some(embedder) = &self.embedder else {
+        let Some(embedder) = self.active_embedder() else {
             return Ok(Vec::new());
         };
-        let mut vectors = embedder.embed(vec![text.to_string()]).await?;
-        if vectors.len() != 1 {
-            return Err(LaiError::internal(
-                "the embedder returned the wrong number of vectors",
-            ));
-        }
-        let query_vector = vectors.remove(0);
+        let query_vector = embedder.embed_query(text.to_string()).await?;
         let norm = norm_or_one(&query_vector);
         let q: Vec<f64> = query_vector.iter().map(|x| x / norm).collect();
         let mut scored: Vec<(f64, Uuid)> = Vec::new();
         for (uid, blob) in self.store.embeddings(&embedder.model_name()).await? {
             let vec = unpack_f32(&blob)?;
             if vec.len() != q.len() {
-                return Err(LaiError::internal(
-                    "a stored embedding has the wrong dimension",
-                ));
+                // Written by an earlier model with the same id but another size: re-embedded by
+                // the next reindex, never compared.
+                continue;
             }
             let dot: f64 = q.iter().zip(&vec).map(|(a, b)| a * b).sum();
             scored.push((dot, uid));

@@ -3302,6 +3302,298 @@
       "title": "DashboardSnapshotResultResponse",
       "type": "object"
     },
+    "EmbeddingModelInfo": {
+      "additionalProperties": false,
+      "description": "An embedding model found under ``models/embeddings/``.",
+      "properties": {
+        "architecture": {
+          "title": "Architecture",
+          "type": "string"
+        },
+        "context_length": {
+          "title": "Context Length",
+          "type": "integer"
+        },
+        "dimensions": {
+          "title": "Dimensions",
+          "type": "integer"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "pooling": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "size_bytes": {
+          "title": "Size Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "size_bytes",
+        "architecture",
+        "dimensions",
+        "context_length"
+      ],
+      "title": "EmbeddingModelInfo",
+      "type": "object"
+    },
+    "EmbeddingReindexJob": {
+      "additionalProperties": false,
+      "description": "A batch (re)embedding job; persisted, so it resumes after a core restart.",
+      "properties": {
+        "done": {
+          "title": "Done",
+          "type": "integer"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "failed": {
+          "title": "Failed",
+          "type": "integer"
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "force": {
+          "title": "Force",
+          "type": "boolean"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "model_id": {
+          "title": "Model Id",
+          "type": "string"
+        },
+        "pause_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "started_at": {
+          "format": "date-time",
+          "title": "Started At",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ReindexJobStatus"
+        },
+        "total": {
+          "title": "Total",
+          "type": "integer"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "model_id",
+        "status",
+        "total",
+        "done",
+        "failed",
+        "force",
+        "started_at",
+        "updated_at"
+      ],
+      "title": "EmbeddingReindexJob",
+      "type": "object"
+    },
+    "EmbeddingWorkerState": {
+      "enum": [
+        "disabled",
+        "unavailable",
+        "idle",
+        "loading",
+        "ready",
+        "evicted",
+        "failed"
+      ],
+      "title": "EmbeddingWorkerState",
+      "type": "string"
+    },
+    "EmbeddingWorkerStatus": {
+      "additionalProperties": false,
+      "description": "The embedding worker process and its evictable lease in the model memory budget.",
+      "properties": {
+        "evictions": {
+          "title": "Evictions",
+          "type": "integer"
+        },
+        "last_error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "lease_bytes": {
+          "title": "Lease Bytes",
+          "type": "integer"
+        },
+        "model_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "pid": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "resident_bytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "state": {
+          "$ref": "#/$defs/EmbeddingWorkerState"
+        }
+      },
+      "required": [
+        "state",
+        "lease_bytes",
+        "evictions"
+      ],
+      "title": "EmbeddingWorkerStatus",
+      "type": "object"
+    },
+    "EmbeddingsStatus": {
+      "additionalProperties": false,
+      "description": "Embeddings settings, model, worker, vector coverage and the latest reindex job.",
+      "properties": {
+        "available_models": {
+          "items": {
+            "$ref": "#/$defs/EmbeddingModelInfo"
+          },
+          "title": "Available Models",
+          "type": "array"
+        },
+        "eligible": {
+          "title": "Eligible",
+          "type": "integer"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "indexed": {
+          "title": "Indexed",
+          "type": "integer"
+        },
+        "job": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmbeddingReindexJob"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmbeddingModelInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "model_id": {
+          "title": "Model Id",
+          "type": "string"
+        },
+        "stale": {
+          "title": "Stale",
+          "type": "integer"
+        },
+        "worker": {
+          "$ref": "#/$defs/EmbeddingWorkerStatus"
+        }
+      },
+      "required": [
+        "enabled",
+        "model_id",
+        "available_models",
+        "worker",
+        "eligible",
+        "indexed",
+        "stale"
+      ],
+      "title": "EmbeddingsStatus",
+      "type": "object"
+    },
     "ErasureReport": {
       "additionalProperties": false,
       "properties": {
@@ -3983,6 +4275,59 @@
         "payload"
       ],
       "title": "MemoryDetailResponse",
+      "type": "object"
+    },
+    "MemoryEmbeddingsStatusPayload": {
+      "additionalProperties": false,
+      "description": "``memory.embeddings_status`` / ``memory.reindex_embeddings`` result.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/EmbeddingsStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "MemoryEmbeddingsStatusPayload",
+      "type": "object"
+    },
+    "MemoryEmbeddingsStatusResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/MemoryEmbeddingsStatusPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "memory.embeddings_status_result",
+          "default": "memory.embeddings_status_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "MemoryEmbeddingsStatusResultResponse",
       "type": "object"
     },
     "MemoryErasedPayload": {
@@ -5910,6 +6255,17 @@
       ],
       "title": "PressureSample",
       "type": "object"
+    },
+    "ReindexJobStatus": {
+      "enum": [
+        "running",
+        "paused",
+        "completed",
+        "cancelled",
+        "failed"
+      ],
+      "title": "ReindexJobStatus",
+      "type": "string"
     },
     "RemovedPayload": {
       "additionalProperties": false,
@@ -7922,6 +8278,7 @@
       "error": "#/$defs/ErrorResponse",
       "memory.cleared": "#/$defs/MemoryClearedResponse",
       "memory.detail": "#/$defs/MemoryDetailResponse",
+      "memory.embeddings_status_result": "#/$defs/MemoryEmbeddingsStatusResultResponse",
       "memory.erased": "#/$defs/MemoryErasedResponse",
       "memory.exported": "#/$defs/MemoryExportedResponse",
       "memory.search_result": "#/$defs/MemorySearchResultResponse",
@@ -8139,6 +8496,9 @@
     },
     {
       "$ref": "#/$defs/AutomationPermissionResultResponse"
+    },
+    {
+      "$ref": "#/$defs/MemoryEmbeddingsStatusResultResponse"
     }
   ],
   "title": "LocalAIAssistant IPC v1 server->client message"

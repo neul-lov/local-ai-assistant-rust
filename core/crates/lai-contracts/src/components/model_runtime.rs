@@ -312,6 +312,9 @@ pub struct EngineLoadSpec {
     pub context_length: i64,
     /// Passed to the engine's allocator where supported (MLX); always enforced by measurement.
     pub memory_limit_bytes: i64,
+    /// Load the model in embedding mode (Phase 8.5): the worker then answers only `embed`.
+    #[serde(default)]
+    pub embedding: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -322,6 +325,12 @@ pub struct EngineInfo {
     pub context_length: i64,
     #[serde(default)]
     pub constrains_json: bool,
+    /// Embedding mode: the vector size reported by the engine.
+    #[serde(default)]
+    pub dimensions: Option<i64>,
+    /// Embedding mode: the pooling the engine uses (`mean`, `last`, `cls`, ...).
+    #[serde(default)]
+    pub pooling: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -351,6 +360,11 @@ pub trait EngineHost: Send + Sync {
     async fn count_tokens(&self, messages: Vec<ChatMessage>) -> LaiResult<i64>;
     /// Exact tokens of each text with the model's own tokenizer (no template).
     async fn count_texts(&self, texts: Vec<String>) -> LaiResult<Vec<i64>>;
+    /// Embedding mode: one vector per text. Dropping the future cancels the batch.
+    async fn embed(&self, texts: Vec<String>) -> LaiResult<Vec<Vec<f64>>> {
+        let _ = texts;
+        Err(LaiError::model("this engine has no embedding mode"))
+    }
     /// Graceful unload; escalates to SIGKILL after `timeout` seconds.
     async fn shutdown(&self, timeout: f64);
     fn kill(&self, reason: &str);

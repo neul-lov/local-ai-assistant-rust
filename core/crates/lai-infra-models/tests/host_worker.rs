@@ -4,6 +4,8 @@
 //!
 //! Needs a Python 3.12+ interpreter (`LAI_TEST_PYTHON`, default `python3`).
 
+mod common;
+
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -104,6 +106,7 @@ fn load_spec(path: &str, context_length: i64) -> EngineLoadSpec {
         path: path.to_string(),
         context_length,
         memory_limit_bytes: 1 << 30,
+        embedding: false,
     }
 }
 
@@ -545,6 +548,124 @@ async fn dropping_the_host_ends_the_worker() {
         assert!(pid_alive(info.pid));
         drop(host); // like the core going away: the worker sees EOF on stdin and exits
         wait_until(|| !pid_alive(info.pid)).await;
+    })
+    .await;
+}
+
+// --------------------------------------------------------------------------- embedding mode
+
+fn embed_spec(path: &str) -> EngineLoadSpec {
+    EngineLoadSpec {
+        embedding: true,
+        ..load_spec(path, 512)
+    }
+}
+
+fn cosine(a: &[f64], b: &[f64]) -> f64 {
+    let dot: f64 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let na = a.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let nb = b.iter().map(|x| x * x).sum::<f64>().sqrt();
+    dot / (na * nb)
+}
+
+#[tokio::test]
+async fn an_embedding_worker_returns_one_vector_per_text() {
+    run(async {
+        let fx = Fixture::new();
+        let host = fx.host();
+        let model = fx.model(json!({"embedding_dim": 24, "concepts": [["바다", "해변"]]}));
+        let info = host.load(embed_spec(&model)).await.unwrap();
+        assert_eq!(info.dimensions, Some(24));
+        let vectors = host
+            .embed(vec![
+                "바다에 가고 싶다".into(),
+                "해변을 걷고 싶어".into(),
+                "주식 시장".into(),
+            ])
+            .await
+            .unwrap();
+        assert_eq!(vectors.len(), 3);
+        assert!(vectors.iter().all(|v| v.len() == 24));
+        assert!(cosine(&vectors[0], &vectors[1]) > cosine(&vectors[0], &vectors[2]));
+        assert!(host.embed(Vec::new()).await.unwrap().is_empty());
+        host.shutdown(5.0).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn embed_failures_and_cancellation_are_reported() {
+    run(async {
+        let fx = Fixture::new();
+        let host = fx.host();
+        let broken = fx.model(json!({"fail_embed": "boom"}));
+        host.load(embed_spec(&broken)).await.unwrap();
+        let err = host.embed(vec!["x".into()]).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::ModelError);
+        host.shutdown(5.0).await;
+
+        // A slow batch abandoned midway is cancelled in the worker, which stays usable.
+        let host = fx.host();
+        let slow = fx.model(json!({"embed_delay": 0.2}));
+        host.load(embed_spec(&slow)).await.unwrap();
+        let texts: Vec<String> = (0..50).map(|i| format!("text {i}")).collect();
+        let abandoned = tokio::time::timeout(Duration::from_millis(300), host.embed(texts)).await;
+        assert!(abandoned.is_err());
+        let started = tokio::time::Instant::now();
+        let mut result = host.embed(vec!["after".into()]).await;
+        // The cancel races the next command: retry once while the worker drains the old batch.
+        if result.is_err() {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            result = host.embed(vec!["after".into()]).await;
+        }
+        assert_eq!(result.unwrap().len(), 1);
+        assert!(started.elapsed() < Duration::from_secs(5), "the batch was not cancelled");
+        host.shutdown(5.0).await;
+    })
+    .await;
+}
+
+/// The real llama.cpp engine in embedding mode on a tiny random GGUF (needs `llama_cpp` in the
+/// interpreter: the repo's `.venv`; skipped when it is missing).
+#[tokio::test]
+async fn llama_cpp_embeds_with_a_tiny_real_gguf() {
+    let venv = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.venv/bin/python");
+    let has_llama = std::process::Command::new(&venv)
+        .args(["-c", "import llama_cpp"])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !has_llama {
+        eprintln!("skipped: no llama_cpp in {}", venv.display());
+        return;
+    }
+    run(async {
+        let fx = Fixture::new();
+        let gguf = common::build_gguf_llama_random(&fx.tmp.path().join("tiny"));
+        let mut config = fx.config();
+        config.python = venv.clone();
+        if let Some(env) = config.env.as_mut() {
+            env.remove("LAI_ENGINES_FAKE");
+        }
+        let host = fx.host_with(config);
+        let info = host
+            .load(embed_spec(&gguf.to_string_lossy()))
+            .await
+            .unwrap();
+        assert_eq!(info.dimensions, Some(64));
+        assert_eq!(info.pooling.as_deref(), Some("mean"));
+        let vectors = host
+            .embed(vec!["안녕하세요".into(), "hello".into()])
+            .await
+            .unwrap();
+        assert_eq!(vectors.len(), 2);
+        assert!(vectors.iter().all(|v| v.len() == 64 && v.iter().any(|x| *x != 0.0)));
+        // Same text, same vector (deterministic, no state carried between texts).
+        let again = host.embed(vec!["안녕하세요".into()]).await.unwrap();
+        // The worker's measured footprint (reported in docs/PHASE8_5_REPORT.md).
+        eprintln!("embedding worker resident bytes (tiny GGUF): {:?}", host.resident_bytes());
+        assert!(cosine(&again[0], &vectors[0]) > 0.9999);
+        host.shutdown(5.0).await;
     })
     .await;
 }

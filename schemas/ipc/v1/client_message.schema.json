@@ -2155,6 +2155,58 @@
       "title": "MemoryDeleteRequest",
       "type": "object"
     },
+    "MemoryEmbeddingsStatusRequest": {
+      "additionalProperties": false,
+      "description": "The embedding worker, model, vector coverage and the latest reindex job.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/EmptyPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "memory.embeddings_status",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "MemoryEmbeddingsStatusRequest",
+      "type": "object"
+    },
     "MemoryExportPayload": {
       "additionalProperties": false,
       "properties": {
@@ -2530,6 +2582,75 @@
         "uid"
       ],
       "title": "MemoryRefPayload",
+      "type": "object"
+    },
+    "MemoryReindexEmbeddingsPayload": {
+      "additionalProperties": false,
+      "description": "``memory.reindex_embeddings``: start (or restart) the batch reindex, or cancel it.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ReindexAction",
+          "default": "start"
+        },
+        "force": {
+          "default": false,
+          "title": "Force",
+          "type": "boolean"
+        }
+      },
+      "title": "MemoryReindexEmbeddingsPayload",
+      "type": "object"
+    },
+    "MemoryReindexEmbeddingsRequest": {
+      "additionalProperties": false,
+      "description": "Start (``force``: re-embed everything) or cancel the batch reindex.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/MemoryReindexEmbeddingsPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "memory.reindex_embeddings",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "MemoryReindexEmbeddingsRequest",
       "type": "object"
     },
     "MemoryRememberPayload": {
@@ -3720,6 +3841,14 @@
       ],
       "title": "PowerRequest",
       "type": "object"
+    },
+    "ReindexAction": {
+      "enum": [
+        "start",
+        "cancel"
+      ],
+      "title": "ReindexAction",
+      "type": "string"
     },
     "ResourcesSnapshotRequest": {
       "additionalProperties": false,
@@ -5127,8 +5256,10 @@
       "dashboard.snapshot": "#/$defs/DashboardSnapshotRequest",
       "memory.clear": "#/$defs/MemoryClearRequest",
       "memory.delete": "#/$defs/MemoryDeleteRequest",
+      "memory.embeddings_status": "#/$defs/MemoryEmbeddingsStatusRequest",
       "memory.export": "#/$defs/MemoryExportRequest",
       "memory.get": "#/$defs/MemoryGetRequest",
+      "memory.reindex_embeddings": "#/$defs/MemoryReindexEmbeddingsRequest",
       "memory.remember": "#/$defs/MemoryRememberRequest",
       "memory.retract": "#/$defs/MemoryRetractRequest",
       "memory.search": "#/$defs/MemorySearchRequest",
@@ -5370,6 +5501,12 @@
     },
     {
       "$ref": "#/$defs/AutomationRequestPermissionRequest"
+    },
+    {
+      "$ref": "#/$defs/MemoryEmbeddingsStatusRequest"
+    },
+    {
+      "$ref": "#/$defs/MemoryReindexEmbeddingsRequest"
     }
   ],
   "title": "LocalAIAssistant IPC v1 client->server message"

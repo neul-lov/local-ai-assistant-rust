@@ -91,6 +91,8 @@ public final class AppState {
     public internal(set) var schedulerKinds: [TaskKindInfo] = []
     public internal(set) var automationStatus: AutomationStatus?
     public internal(set) var automationAdapters: [AutomationAdapter] = []
+    // Phase 8.5: Korean embeddings (actions in AppState+Phase85.swift)
+    public internal(set) var embeddingsStatus: EmbeddingsStatus?
     /// A link waiting for the browser (consent page open).
     public internal(set) var pendingLink: AccountsLinkStartedPayload?
     var linkTask: Task<Void, Never>?

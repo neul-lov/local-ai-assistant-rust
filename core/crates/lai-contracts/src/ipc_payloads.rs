@@ -21,6 +21,7 @@ use crate::components::agent_core::{
 };
 use crate::components::browser::BrowserStatus;
 use crate::components::context::{ConsolidationReport, ContextStatus};
+use crate::components::embeddings::EmbeddingsStatus;
 use crate::components::memory::{
     ErasureReport, MemoryDetail, MemoryHit, MemoryProposal, MemoryQuery, MemoryWriteResult,
 };
@@ -837,4 +838,45 @@ pub struct AutomationRequestPermissionPayload {
 #[serde(deny_unknown_fields)]
 pub struct AutomationPermissionResultPayload {
     pub state: AutomationPermissionState,
+}
+
+// ---------------------------------------------------------------------------- Phase 8.5: embeddings
+
+crate::str_enum! {
+    /// `memory.reindex_embeddings` action.
+    pub enum ReindexAction {
+        Start = "start",
+        Cancel = "cancel",
+    }
+}
+
+/// `memory.reindex_embeddings`: start (or restart) the batch reindex, or cancel it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryReindexEmbeddingsPayload {
+    #[serde(default = "d_reindex_action")]
+    pub action: ReindexAction,
+    /// Re-embed every memory, not only those without an up-to-date vector.
+    #[serde(default)]
+    pub force: bool,
+}
+
+fn d_reindex_action() -> ReindexAction {
+    ReindexAction::Start
+}
+
+impl Default for MemoryReindexEmbeddingsPayload {
+    fn default() -> Self {
+        Self {
+            action: ReindexAction::Start,
+            force: false,
+        }
+    }
+}
+
+/// `memory.embeddings_status` / `memory.reindex_embeddings` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryEmbeddingsStatusPayload {
+    pub status: EmbeddingsStatus,
 }

@@ -619,6 +619,7 @@ struct MemoryTab: View {
                 SettingInt(state: state, key: "memory.retrieval_max_items", title: "Memories recalled per message", range: 0...50, unit: "")
                 SettingToggle(state: state, key: "memory.agent_can_read_sensitive", title: "Let agent tasks read sensitive memories")
             }
+            EmbeddingsSection(state: state)
             Section("Agent tasks") {
                 SettingInt(state: state, key: "agent.max_steps", title: "Steps per task", range: 1...100, unit: "")
                 SettingInt(state: state, key: "agent.max_tool_calls", title: "Tool calls per task", range: 1...200, unit: "")
@@ -640,6 +641,103 @@ struct MemoryTab: View {
             Button("Delete", role: .destructive) { Task { await state.clearMemory() } }
         } message: {
             Text("This removes every chat session and message, every long-term memory, summary and agent task from this Mac. It cannot be undone.")
+        }
+    }
+}
+
+/// Semantic (hybrid) recall: the local embedding model, its worker and the batch reindex.
+struct EmbeddingsSection: View {
+    @Bindable var state: AppState
+
+    var body: some View {
+        Section("Semantic recall (embeddings)") {
+            SettingToggle(state: state, key: "memory.embeddings_enabled", title: "Find memories by meaning (Korean and English)")
+            modelPicker
+            if let status = state.embeddingsStatus {
+                LabeledContent("Worker", value: workerText(status.worker))
+                if let error = status.worker.lastError {
+                    Text(error).font(.caption).foregroundStyle(.orange)
+                }
+                LabeledContent("Indexed", value: "\(status.indexed) of \(status.eligible) memories")
+                if status.eligible > 0 {
+                    ProgressView(value: Double(status.indexed), total: Double(max(status.eligible, 1)))
+                }
+                if let job = status.job { jobRow(job) }
+                HStack {
+                    if status.reindexing {
+                        Button("Cancel reindex") { Task { await state.cancelReindex() } }
+                    } else {
+                        Button("Embed missing") { Task { await state.startReindex() } }
+                            .disabled(!status.enabled || status.model == nil || status.stale == 0)
+                        Button("Re-embed all") { Task { await state.startReindex(force: true) } }
+                            .disabled(!status.enabled || status.model == nil || status.eligible == 0)
+                    }
+                }
+                Text("The embedding model shares the 15 GB model budget and always gives way to the chat model.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .task {
+            // Poll while the tab is open: worker state and reindex progress change on their own.
+            while !Task.isCancelled {
+                await state.refreshEmbeddings()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    @ViewBuilder private var modelPicker: some View {
+        let current = state.setting("memory.embedding_model_id")?.stringValue ?? ""
+        let models = state.embeddingsStatus?.availableModels ?? []
+        VStack(alignment: .leading, spacing: 2) {
+            Picker("Model", selection: Binding(
+                get: { state.embeddingsStatus?.model?.id ?? current },
+                set: { value in Task { await state.updateSettings(["memory.embedding_model_id": .string(value)]) } }
+            )) {
+                if !models.contains(where: { $0.id == (state.embeddingsStatus?.model?.id ?? current) }) {
+                    Text("\(current) (not found)").tag(current)
+                }
+                ForEach(models) { model in
+                    Text("\(model.id) · \(model.dimensions)d · \(Bytes.format(model.sizeBytes))").tag(model.id)
+                }
+            }
+            if models.isEmpty {
+                Text("Put a GGUF embedding model (e.g. Qwen3-Embedding-0.6B) in models/embeddings/.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func workerText(_ worker: EmbeddingWorkerStatus) -> String {
+        var text: String
+        switch worker.state {
+        case .disabled: text = "Off"
+        case .unavailable: text = "No model"
+        case .idle: text = "Idle (starts when needed)"
+        case .loading: text = "Loading"
+        case .ready: text = "Running"
+        case .evicted: text = "Paused for the chat model"
+        case .failed: text = "Failed"
+        }
+        if let resident = worker.residentBytes { text += " · \(Bytes.format(resident))" }
+        if worker.evictions > 0 { text += " · yielded \(worker.evictions)×" }
+        return text
+    }
+
+    @ViewBuilder private func jobRow(_ job: EmbeddingReindexJob) -> some View {
+        let label: String = switch job.status {
+        case .running: "Reindexing"
+        case .paused: "Reindex waiting"
+        case .completed: "Last reindex done"
+        case .cancelled: "Last reindex cancelled"
+        case .failed: "Last reindex failed"
+        }
+        LabeledContent(label, value: "\(job.done)/\(job.total)" + (job.failed > 0 ? " · \(job.failed) failed" : ""))
+        if let reason = job.pauseReason, job.status == .paused {
+            Text(reason).font(.caption).foregroundStyle(.secondary)
+        }
+        if let error = job.error, job.status == .failed {
+            Text(error).font(.caption).foregroundStyle(.orange)
         }
     }
 }

@@ -528,6 +528,18 @@ fn registry() -> Vec<RegisteredSetting> {
         json!(false),
         "Let agent tasks read memories classified as sensitive (health, finance, ...).",
     );
+    register(
+        "memory.embeddings_enabled",
+        T::Bool,
+        json!(true),
+        "Embed memories with the local embedding model for semantic (hybrid) recall.",
+    );
+    register(
+        "memory.embedding_model_id",
+        T::Str,
+        json!(crate::components::embeddings::DEFAULT_EMBEDDING_MODEL_ID),
+        "Embedding model under models/embeddings/ (file name or its prefix).",
+    );
     // --- agent
     register(
         "agent.max_steps",
@@ -682,7 +694,7 @@ mod tests {
             .iter()
             .map(|d| d.key.as_str())
             .collect();
-        assert_eq!(keys.len(), 42);
+        assert_eq!(keys.len(), 44);
         assert_eq!(keys[0], "ui.launch_at_login");
         assert_eq!(keys[keys.len() - 1], "ui.approval_disconnect_grace_seconds");
         for d in setting_definitions() {

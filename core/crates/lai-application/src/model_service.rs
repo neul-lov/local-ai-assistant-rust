@@ -532,6 +532,7 @@ impl ModelService {
                 path: model.path.clone().unwrap_or_default(),
                 context_length: effective.context_length,
                 memory_limit_bytes: estimate.budget_bytes,
+                embedding: false,
             };
             tokio::select! {
                 result = host.load(spec) => result,
@@ -1025,6 +1026,16 @@ impl ModelService {
 
     pub fn suspended(&self) -> bool {
         self.inner().suspended
+    }
+
+    /// A chat generation is running or queued (background embedding work yields to it).
+    pub fn generating(&self) -> bool {
+        let inner = self.inner();
+        inner.queued > 0
+            || inner
+                .resident
+                .as_ref()
+                .is_some_and(|r| !r.st().generations.is_empty())
     }
 
     /// System is going to sleep: cancel running generations and refuse new ones.

@@ -1,0 +1,58 @@
+{
+  "payload": {
+    "status": {
+      "available_models": [
+        {
+          "architecture": "qwen3",
+          "context_length": 32768,
+          "dimensions": 1024,
+          "id": "qwen3-embedding-0.6b-q8_0",
+          "path": "/Users/me/Library/Application Support/LocalAIAssistant/models/embeddings/Qwen3-Embedding-0.6B-Q8_0.gguf",
+          "pooling": "last",
+          "size_bytes": 639150592
+        }
+      ],
+      "eligible": 412,
+      "enabled": true,
+      "indexed": 180,
+      "job": {
+        "done": 180,
+        "error": null,
+        "failed": 0,
+        "finished_at": null,
+        "force": false,
+        "id": "2b7e9c41-0d3a-4f5e-9a1b-6c8d7e0f1a2b",
+        "model_id": "qwen3-embedding-0.6b-q8_0",
+        "pause_reason": "a chat generation is running",
+        "started_at": "2026-12-21T09:28:02.123456Z",
+        "status": "paused",
+        "total": 412,
+        "updated_at": "2026-12-21T09:30:14.123456Z"
+      },
+      "model": {
+        "architecture": "qwen3",
+        "context_length": 32768,
+        "dimensions": 1024,
+        "id": "qwen3-embedding-0.6b-q8_0",
+        "path": "/Users/me/Library/Application Support/LocalAIAssistant/models/embeddings/Qwen3-Embedding-0.6B-Q8_0.gguf",
+        "pooling": "last",
+        "size_bytes": 639150592
+      },
+      "model_id": "qwen3-embedding-0.6b",
+      "stale": 232,
+      "worker": {
+        "evictions": 1,
+        "last_error": null,
+        "lease_bytes": 1400000000,
+        "model_id": "qwen3-embedding-0.6b-q8_0",
+        "pid": 48213,
+        "resident_bytes": 812000000,
+        "state": "ready"
+      }
+    }
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timestamp": "2026-12-21T09:30:15.123456Z",
+  "type": "memory.embeddings_status_result"
+}

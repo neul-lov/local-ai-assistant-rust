@@ -5,6 +5,7 @@
 //! models that are missing are listed as `available = false` catalog entries with instructions
 //! instead of being silently absent.
 
+use lai_contracts::components::embeddings::EMBEDDINGS_DIR;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -356,6 +357,10 @@ pub fn describe_gguf(
     if header.get_str("general.architecture") == Some("clip") {
         return Ok(None);
     }
+    // Phase 8.5: embedding models are never offered as chat models.
+    if crate::embeddings::is_embedding_model(&header) {
+        return Ok(None);
+    }
     let architecture = gguf_architecture(&header)?;
     let shards = shard_files(path);
     let missing: Vec<String> = shards
@@ -647,6 +652,9 @@ fn walk(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let p = entry.path();
         let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
         if is_dir {
+            if depth == 0 && name.eq_ignore_ascii_case(EMBEDDINGS_DIR) {
+                continue; // `<models>/embeddings/`: the embedding worker's models (Phase 8.5)
+            }
             if is_mlx_dir(&p) {
                 out.push(p);
             } else if depth < MAX_DEPTH {

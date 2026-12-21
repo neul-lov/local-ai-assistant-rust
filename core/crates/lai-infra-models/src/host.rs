@@ -38,6 +38,7 @@ pub const WORKER_MODULE: &str = "lai_engines.worker";
 const HELLO_TIMEOUT: Duration = Duration::from_secs(60);
 const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
 const COUNT_TIMEOUT: Duration = Duration::from_secs(60);
+const EMBED_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_EVENT_LINE: usize = 4 * 1024 * 1024;
 /// After EOF on the event pipe: how long to wait for the process before killing it, then after.
 const EXIT_WAIT: Duration = Duration::from_secs(5);
@@ -411,6 +412,10 @@ impl Inner {
                     let _ = tx.send(StreamItem::Event(event));
                 }
             }
+            "embedded" | "embed_failed" => {
+                let key = format!("embed:{}", py_str(event.get("id")));
+                self.resolve(&key, event);
+            }
             "counted" | "count_failed" => {
                 let key = format!("count:{}", py_str(event.get("id")));
                 self.resolve(&key, event);
@@ -609,6 +614,28 @@ impl Inner {
             }
         })
         .await;
+    }
+}
+
+/// Cancels an `embed` batch in the worker when its future is dropped (or fails) before the result.
+struct EmbedGuard {
+    inner: Arc<Inner>,
+    id: String,
+    armed: bool,
+}
+
+impl Drop for EmbedGuard {
+    fn drop(&mut self) {
+        if !self.armed || !self.inner.alive() {
+            return;
+        }
+        let inner = Arc::clone(&self.inner);
+        let id = std::mem::take(&mut self.id);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = inner.send(json!({"op": "cancel", "id": id})).await;
+            });
+        }
     }
 }
 
@@ -811,6 +838,7 @@ impl EngineHost for SubprocessEngineHost {
                     "path": spec.path,
                     "context_length": spec.context_length,
                     "memory_limit_bytes": spec.memory_limit_bytes,
+                    "mode": if spec.embedding { "embedding" } else { "generate" },
                 }))
                 .await?;
             wait_event(loaded, duration_secs(load_timeout)).await
@@ -846,6 +874,11 @@ impl EngineHost for SubprocessEngineHost {
             load_seconds,
             context_length,
             constrains_json: truthy(event.get("constrains_json")),
+            dimensions: py_int(event.get("dimensions")),
+            pooling: event
+                .get("pooling")
+                .and_then(Value::as_str)
+                .map(str::to_string),
         })
     }
 
@@ -956,6 +989,68 @@ impl EngineHost for SubprocessEngineHost {
         counts
             .iter()
             .map(|n| py_int(Some(n)).ok_or_else(invalid_event))
+            .collect()
+    }
+
+    async fn embed(&self, texts: Vec<String>) -> LaiResult<Vec<Vec<f64>>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let inner = &self.inner;
+        let embed_id = Uuid::new_v4().to_string();
+        let key = format!("embed:{embed_id}");
+        let rx = inner.register_waiter(key.clone());
+        // A batch of short memories takes milliseconds; a cold Metal pipeline or a long text a few
+        // seconds. Generous, so only a wedged engine times out.
+        let timeout = EMBED_TIMEOUT + Duration::from_millis(500) * texts.len() as u32;
+        let wanted = texts.len();
+        let mut guard = EmbedGuard {
+            inner: Arc::clone(inner),
+            id: embed_id.clone(),
+            armed: true,
+        };
+        let result = async {
+            inner
+                .send(json!({"op": "embed", "id": embed_id, "texts": texts}))
+                .await?;
+            match wait_event(rx, timeout).await {
+                Ok(event) => Ok(event),
+                Err(WaitError::Timeout) => Err(LaiError::model("embedding timed out")
+                    .detail("timeout_s", timeout.as_secs_f64())),
+                Err(WaitError::Failed(err)) => Err(*err),
+            }
+        }
+        .await;
+        inner.state().waiters.remove(&key);
+        let event = match result {
+            Ok(event) => {
+                guard.armed = false;
+                event
+            }
+            Err(err) => return Err(err),
+        };
+        if event.get("ev").and_then(Value::as_str) == Some("embed_failed") {
+            if truthy(event.get("cancelled")) {
+                return Err(LaiError::cancelled("embedding cancelled"));
+            }
+            return Err(LaiError::model("the engine could not embed the texts")
+                .detail("error", py_str(event.get("error"))));
+        }
+        let Some(Value::Array(vectors)) = event.get("vectors") else {
+            return Err(invalid_event());
+        };
+        if vectors.len() != wanted {
+            return Err(invalid_event());
+        }
+        vectors
+            .iter()
+            .map(|v| match v {
+                Value::Array(xs) => xs
+                    .iter()
+                    .map(|x| x.as_f64().filter(|f| f.is_finite()).ok_or_else(invalid_event))
+                    .collect(),
+                _ => Err(invalid_event()),
+            })
             .collect()
     }
 

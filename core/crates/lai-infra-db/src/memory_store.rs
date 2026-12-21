@@ -23,6 +23,11 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use lai_contracts::components::embeddings::{
+    content_sha256, EmbeddingCoverage, EmbeddingIndexStore, EmbeddingReindexJob, EmbeddingWork,
+    ReindexJobStatus,
+};
+
 use crate::database::SqliteDatabase;
 use crate::pyjson::{dumps, Dumps};
 use crate::sql::{
@@ -1634,6 +1639,239 @@ impl MemoryStore for SqliteMemoryStore {
                 .db()?;
             }
             Ok((events.len() as i64, ids.len() as i64))
+        })
+        .await
+    }
+}
+
+// --------------------------------------------------------------------------- Phase 8.5: vectors
+
+const SEARCHABLE: &str = "('candidate', 'active', 'disputed')";
+
+/// One searchable memory with its stored vector metadata for `model` (if any).
+struct VectorRow {
+    id: i64,
+    uid: String,
+    content: String,
+    dim: Option<i64>,
+    digest: Option<String>,
+}
+
+fn vector_rows(
+    conn: &Connection,
+    model: &str,
+    after_id: i64,
+    limit: i64,
+) -> LaiResult<Vec<VectorRow>> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT m.id, m.uid, m.content, e.dim, e.content_sha256 FROM memories m \
+             LEFT JOIN memory_embeddings e ON e.memory_id = m.id AND e.model = ? \
+             WHERE m.status IN {SEARCHABLE} AND m.id > ? ORDER BY m.id LIMIT ?"
+        ))
+        .db()?;
+    let rows = stmt
+        .query_map(params![model, after_id, limit], |r| {
+            Ok(VectorRow {
+                id: r.get(0)?,
+                uid: r.get(1)?,
+                content: r.get(2)?,
+                dim: r.get(3)?,
+                digest: r.get(4)?,
+            })
+        })
+        .db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .db()?;
+    Ok(rows)
+}
+
+impl VectorRow {
+    fn current(&self, dim: i64) -> bool {
+        self.dim == Some(dim)
+            && self.digest.as_deref() == Some(content_sha256(&self.content).as_str())
+    }
+}
+
+fn job_status(text: &str) -> LaiResult<ReindexJobStatus> {
+    parse_enum(text)
+}
+
+#[async_trait]
+impl EmbeddingIndexStore for SqliteMemoryStore {
+    async fn coverage(&self, model: &str, dim: i64) -> LaiResult<EmbeddingCoverage> {
+        let model = model.to_string();
+        self.read(move |tx| {
+            let mut out = EmbeddingCoverage::default();
+            let mut after = 0;
+            loop {
+                let rows = vector_rows(tx.conn, &model, after, 1000)?;
+                let Some(last) = rows.last() else { break };
+                after = last.id;
+                for row in &rows {
+                    out.eligible += 1;
+                    if row.current(dim) {
+                        out.indexed += 1;
+                    }
+                }
+            }
+            out.stale = out.eligible - out.indexed;
+            Ok(out)
+        })
+        .await
+    }
+
+    async fn pending(
+        &self,
+        model: &str,
+        dim: i64,
+        after_id: i64,
+        limit: i64,
+        force: bool,
+    ) -> LaiResult<(Vec<EmbeddingWork>, Option<i64>)> {
+        let model = model.to_string();
+        let limit = limit.max(1);
+        self.read(move |tx| {
+            let mut work = Vec::new();
+            let mut cursor = after_id;
+            loop {
+                let rows = vector_rows(tx.conn, &model, cursor, 500)?;
+                if rows.is_empty() {
+                    return Ok((work, None));
+                }
+                for row in rows {
+                    cursor = row.id;
+                    if force || !row.current(dim) {
+                        work.push(EmbeddingWork {
+                            memory_id: row.id,
+                            uid: parse_uuid(&row.uid)?,
+                            content: row.content,
+                        });
+                        if work.len() as i64 >= limit {
+                            return Ok((work, Some(cursor)));
+                        }
+                    }
+                }
+            }
+        })
+        .await
+    }
+
+    async fn put_vector(
+        &self,
+        memory_id: i64,
+        model: &str,
+        dim: i64,
+        vector: Vec<u8>,
+        content_sha256: &str,
+    ) -> LaiResult<bool> {
+        let model = model.to_string();
+        let digest = content_sha256.to_string();
+        self.write(move |tx| {
+            if !exists(tx.conn, "SELECT 1 FROM memories WHERE id = ?", memory_id)? {
+                return Ok(false);
+            }
+            tx.conn
+                .execute(
+                    "INSERT INTO memory_embeddings (memory_id, model, dim, vector, content_sha256, created_at) \
+                     VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (memory_id, model) DO UPDATE SET vector = excluded.vector, \
+                     dim = excluded.dim, content_sha256 = excluded.content_sha256, created_at = excluded.created_at",
+                    params![memory_id, model, dim, vector, digest, iso(&tx.now)],
+                )
+                .db()?;
+            Ok(true)
+        })
+        .await
+    }
+
+    async fn purge_other_models(&self, keep_model: &str) -> LaiResult<i64> {
+        let keep = keep_model.to_string();
+        self.write(move |tx| {
+            Ok(tx
+                .conn
+                .execute("DELETE FROM memory_embeddings WHERE model <> ?", [keep])
+                .db()? as i64)
+        })
+        .await
+    }
+
+    async fn save_job(&self, job: &EmbeddingReindexJob, cursor: i64) -> LaiResult<()> {
+        let job = job.clone();
+        self.write(move |tx| {
+            tx.conn
+                .execute(
+                    "INSERT INTO embedding_reindex_jobs (id, model_id, status, total, done, failed, force, cursor, \
+                     pause_reason, error, started_at, updated_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                     ON CONFLICT (id) DO UPDATE SET status = excluded.status, total = excluded.total, \
+                     done = excluded.done, failed = excluded.failed, cursor = excluded.cursor, \
+                     pause_reason = excluded.pause_reason, error = excluded.error, \
+                     updated_at = excluded.updated_at, finished_at = excluded.finished_at",
+                    params![
+                        job.id.to_string(),
+                        job.model_id,
+                        job.status.as_str(),
+                        job.total,
+                        job.done,
+                        job.failed,
+                        i64::from(job.force),
+                        cursor,
+                        job.pause_reason,
+                        job.error,
+                        iso(&job.started_at),
+                        iso(&job.updated_at),
+                        iso_opt(job.finished_at.as_ref()),
+                    ],
+                )
+                .db()?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn latest_job(&self) -> LaiResult<Option<(EmbeddingReindexJob, i64)>> {
+        self.read(|tx| {
+            let row = tx
+                .conn
+                .query_row(
+                    "SELECT id, model_id, status, total, done, failed, force, cursor, pause_reason, error, \
+                     started_at, updated_at, finished_at FROM embedding_reindex_jobs \
+                     ORDER BY started_at DESC, rowid DESC LIMIT 1",
+                    [],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            [r.get::<_, i64>(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?],
+                            r.get::<_, Option<String>>(8)?,
+                            r.get::<_, Option<String>>(9)?,
+                            [r.get::<_, String>(10)?, r.get(11)?],
+                            r.get::<_, Option<String>>(12)?,
+                        ))
+                    },
+                )
+                .optional()
+                .db()?;
+            let Some((id, model_id, status, n, pause_reason, error, [started, updated], finished)) =
+                row
+            else {
+                return Ok(None);
+            };
+            let job = EmbeddingReindexJob {
+                id: parse_uuid(&id)?,
+                model_id,
+                status: job_status(&status)?,
+                total: n[0],
+                done: n[1],
+                failed: n[2],
+                force: n[3] != 0,
+                pause_reason,
+                error,
+                started_at: parse_ts(&started)?,
+                updated_at: parse_ts(&updated)?,
+                finished_at: parse_ts_opt(finished)?,
+            };
+            Ok(Some((job, n[4])))
         })
         .await
     }

@@ -53,6 +53,10 @@ pub const MIGRATION_FILES: &[(&str, &str)] = &[
         "0008_scheduler_agent_link.sql",
         include_str!("../migrations/0008_scheduler_agent_link.sql"),
     ),
+    (
+        "0009_embedding_reindex.sql",
+        include_str!("../migrations/0009_embedding_reindex.sql"),
+    ),
 ];
 
 static FILENAME_RE: LazyLock<Regex> =

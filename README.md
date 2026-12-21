@@ -12,9 +12,10 @@ What stays the same:
 
 Status: Phases 1 to 4 of the original project are ported. Phase 5 (Screen Engine, `LAINativeHelper`),
 Phase 6 (Account Hub: Google OAuth, Gmail and Calendar tools), Phase 7 (Computer Control and Task
-Scheduler) and Phase 8 (Resource Governor) exist in this repository only, see
-[docs/PHASE5_REPORT.md](docs/PHASE5_REPORT.md), [docs/PHASE6_REPORT.md](docs/PHASE6_REPORT.md),
-[docs/PHASE7_REPORT.md](docs/PHASE7_REPORT.md) and [docs/PHASE8_REPORT.md](docs/PHASE8_REPORT.md).
+Scheduler), Phase 8 (Resource Governor) and Phase 8.5 (Korean embeddings and hybrid retrieval) exist in
+this repository only, see [docs/PHASE5_REPORT.md](docs/PHASE5_REPORT.md),
+[docs/PHASE6_REPORT.md](docs/PHASE6_REPORT.md), [docs/PHASE7_REPORT.md](docs/PHASE7_REPORT.md),
+[docs/PHASE8_REPORT.md](docs/PHASE8_REPORT.md) and [docs/PHASE8_5_REPORT.md](docs/PHASE8_5_REPORT.md).
 Differences from the Python core are listed in [docs/PORTING.md](docs/PORTING.md).
 
 ## Layout
@@ -95,4 +96,5 @@ The Swift end-to-end suites are skipped (with a recorded reason) when `lai-core`
 * Phase 6 (this repository only): [Account Hub](docs/PHASE6_REPORT.md)
 * Phase 7 (this repository only): [Computer Control and Task Scheduler](docs/PHASE7_REPORT.md)
 * Phase 8 (this repository only): [Resource Governor](docs/PHASE8_REPORT.md)
+* Phase 8.5 (this repository only): [Korean embeddings and hybrid retrieval](docs/PHASE8_5_REPORT.md)
 * IPC JSON Schemas: [schemas/ipc/v1](schemas/ipc/v1)

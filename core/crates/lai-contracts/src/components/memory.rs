@@ -613,12 +613,30 @@ pub struct ErasureReport {
 
 // --------------------------------------------------------------------------- extension points
 
-/// A (Korean-capable) sentence-embedding model. None ships yet; FTS5 works without one.
+/// A (Korean-capable) sentence-embedding model (Phase 8.5: the local GGUF embedding worker).
+/// FTS5 works without one; with one, memory search fuses FTS5 and vector ranks (RRF).
 #[async_trait]
 pub trait EmbeddingProvider: Send + Sync {
+    /// The model's id: vectors are stored per model, so a different id means a re-embed.
     fn model_name(&self) -> String;
     fn dimensions(&self) -> usize;
+    /// Embed documents (memory contents).
     async fn embed(&self, texts: Vec<String>) -> LaiResult<Vec<Vec<f64>>>;
+    /// Embed a search query (instruction-tuned models such as Qwen3-Embedding prefix a task).
+    async fn embed_query(&self, text: String) -> LaiResult<Vec<f64>> {
+        let mut vectors = self.embed(vec![text]).await?;
+        if vectors.len() != 1 {
+            return Err(LaiError::internal(
+                "the embedder returned the wrong number of vectors",
+            ));
+        }
+        Ok(vectors.remove(0))
+    }
+    /// False while embeddings are switched off or no model is available: the manager then
+    /// neither embeds nor searches by vector (FTS5 only).
+    fn active(&self) -> bool {
+        true
+    }
 }
 
 #[async_trait]

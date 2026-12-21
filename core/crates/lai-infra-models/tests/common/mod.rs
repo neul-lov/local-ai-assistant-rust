@@ -119,6 +119,27 @@ fn pad(out: &mut Vec<u8>, alignment: usize) {
 
 /// GGUF v3 tiny Llama; `extra` metadata (e.g. `general.type`) is appended.
 pub fn build_gguf_with(target: &Path, dims: TinyDims, extra: &[(&str, &str)]) -> PathBuf {
+    build_gguf_inner(target, dims, extra, false)
+}
+
+/// Like [`build_gguf_llama`] but with seeded pseudo-random weights (norms at 1), so the model
+/// computes distinct, non-zero hidden states (embedding-mode tests).
+pub fn build_gguf_llama_random(target: &Path) -> PathBuf {
+    build_gguf_inner(target, TinyDims::default(), &[], true)
+}
+
+/// A tiny embedding model: random weights and `llama.pooling_type` = mean, so the embedding scan
+/// lists it (and the chat model scan skips it).
+pub fn build_gguf_embedding(target: &Path) -> PathBuf {
+    build_gguf_inner(target, TinyDims::default(), &[("llama.pooling_type", "u32:1")], true)
+}
+
+fn build_gguf_inner(
+    target: &Path,
+    dims: TinyDims,
+    extra: &[(&str, &str)],
+    random: bool,
+) -> PathBuf {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).unwrap();
     }
@@ -181,7 +202,12 @@ pub fn build_gguf_with(target: &Path, dims: TinyDims, extra: &[(&str, &str)]) ->
         ),
     ];
     for (key, value) in extra {
-        kvs.push(((*key).to_string(), Kv::Str((*value).to_string())));
+        // `u32:<n>` writes an integer (e.g. `llama.pooling_type`), anything else a string.
+        let kv = match value.strip_prefix("u32:").and_then(|n| n.parse().ok()) {
+            Some(n) => Kv::U32(n),
+            None => Kv::Str((*value).to_string()),
+        };
+        kvs.push(((*key).to_string(), kv));
     }
 
     // Tensors (ggml dimension order: innermost first).
@@ -226,8 +252,23 @@ pub fn build_gguf_with(target: &Path, dims: TinyDims, extra: &[(&str, &str)]) ->
         offset += size.div_ceil(32) * 32;
     }
     pad(&mut out, 32);
-    for size in sizes {
-        out.extend(std::iter::repeat_n(0u8, size as usize));
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    for ((name, _), size) in tensors.iter().zip(sizes) {
+        if !random {
+            out.extend(std::iter::repeat_n(0u8, size as usize));
+        } else {
+            for _ in 0..size / 4 {
+                let value: f32 = if name.ends_with("norm.weight") {
+                    1.0
+                } else {
+                    seed = seed
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    ((seed >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 0.2
+                };
+                out.extend(value.to_le_bytes());
+            }
+        }
         pad(&mut out, 32);
     }
     fs::write(target, out).unwrap();
