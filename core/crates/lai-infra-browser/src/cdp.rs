@@ -99,7 +99,7 @@ impl Cdp {
     pub fn on(&self, method: &str, handler: Handler) {
         self.handlers
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .entry(method.to_string())
             .or_default()
             .push(handler);
@@ -139,7 +139,10 @@ impl Cdp {
             message["sessionId"] = Value::String(session.to_string());
         }
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(msg_id, tx);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(msg_id, tx);
         let mut data = serde_json::to_vec(&message).map_err(|e| OpError::Other(e.to_string()))?;
         data.push(0);
         let written = {
@@ -153,11 +156,17 @@ impl Cdp {
             }
         };
         if written.is_err() {
-            self.pending.lock().unwrap().remove(&msg_id);
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&msg_id);
             return Err(not_running());
         }
         let reply = tokio::time::timeout(timeout, rx).await;
-        self.pending.lock().unwrap().remove(&msg_id);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&msg_id);
         let reply = match reply {
             Err(_) => return Err(OpError::Timeout),
             Ok(Err(_)) => {
@@ -195,14 +204,24 @@ impl Cdp {
             };
             if let Some(id) = message.get("id") {
                 let id = id.as_u64();
-                let sender = id.and_then(|id| self.pending.lock().unwrap().remove(&id));
+                let sender = id.and_then(|id| {
+                    self.pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&id)
+                });
                 if let Some(sender) = sender {
                     let _ = sender.send(Ok(message));
                 }
                 continue;
             }
             let method = crate::py::py_str_opt(message.get("method"));
-            let handlers = self.handlers.lock().unwrap().get(&method).cloned();
+            let handlers = self
+                .handlers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&method)
+                .cloned();
             if let Some(handlers) = handlers {
                 let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
                 let session = message
@@ -218,7 +237,7 @@ impl Cdp {
         let pending: Vec<Pending> = self
             .pending
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .drain()
             .map(|(_, v)| v)
             .collect();
@@ -250,7 +269,12 @@ mod tests {
         let seen2 = seen.clone();
         cdp.on(
             "Page.frameNavigated",
-            Arc::new(move |params, session| seen2.lock().unwrap().push((params, session))),
+            Arc::new(move |params, session| {
+                seen2
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((params, session))
+            }),
         );
         let loop_cdp = cdp.clone();
         let reader_task = tokio::spawn(async move { loop_cdp.read_loop(from_chrome).await });
@@ -286,7 +310,12 @@ mod tests {
         chrome_out.write_all(b).await.unwrap();
         let result = call.await.unwrap().unwrap();
         assert_eq!(result["product"], "X/1");
-        assert_eq!(seen.lock().unwrap()[0].1.as_deref(), Some("S1"));
+        assert_eq!(
+            seen.lock().unwrap_or_else(|e| e.into_inner())[0]
+                .1
+                .as_deref(),
+            Some("S1")
+        );
 
         // a protocol error becomes CDP_ERROR, cut to 500 characters
         let call = {

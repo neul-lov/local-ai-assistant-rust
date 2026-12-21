@@ -115,16 +115,19 @@ impl InFlight {
     }
 
     fn responding(&self) -> bool {
-        self.state.lock().unwrap().responding
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .responding
     }
 
     fn is_done(&self) -> bool {
-        self.state.lock().unwrap().done
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).done
     }
 
     /// Client cancel: only a running request that is not yet answering and not already cancelled.
     fn cancel_by_client(&self) -> bool {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.done || st.responding || st.cancel_reason.is_some() {
             return false;
         }
@@ -135,7 +138,7 @@ impl InFlight {
 
     /// Shutdown / disconnect: interrupt unless the response is already being sent.
     fn abort(&self, reason: ErrorCode, overwrite: bool) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.done || st.responding {
             return;
         }
@@ -148,7 +151,7 @@ impl InFlight {
     }
 
     fn finish(&self) {
-        self.state.lock().unwrap().done = true;
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).done = true;
         self.done_tx.send_replace(true);
     }
 
@@ -186,7 +189,11 @@ impl Connection {
     }
 
     fn session_id(&self) -> Option<Uuid> {
-        self.session.lock().unwrap().as_ref().map(|s| s.session_id)
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|s| s.session_id)
     }
 
     async fn write(&self, frame: &[u8]) -> std::io::Result<()> {
@@ -332,7 +339,11 @@ impl UnixSocketIpcServer {
     }
 
     pub fn connection_count(&self) -> usize {
-        self.inner.connections.lock().unwrap().len()
+        self.inner
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     pub fn is_serving(&self) -> bool {
@@ -354,7 +365,7 @@ impl UnixSocketIpcServer {
         self.inner
             .disconnect_listeners
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .push(listener);
     }
 
@@ -430,7 +441,7 @@ impl Inner {
     fn is_serving(&self) -> bool {
         self.state
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .accept_task
             .as_ref()
             .is_some_and(|t| !t.is_finished())
@@ -440,7 +451,13 @@ impl Inner {
 
     async fn start(this: &Arc<Self>) -> LaiResult<()> {
         let _guard = this.lifecycle.lock().await;
-        if this.state.lock().unwrap().accept_task.is_some() {
+        if this
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .accept_task
+            .is_some()
+        {
             return Ok(());
         }
         this.verify_run_dir()?;
@@ -460,7 +477,7 @@ impl Inner {
         let server = Arc::clone(this);
         let accept_task = tokio::spawn(async move { server.accept_loop(listener).await });
         {
-            let mut state = this.state.lock().unwrap();
+            let mut state = this.state.lock().unwrap_or_else(|e| e.into_inner());
             state.token = Some(token);
             state.accept_task = Some(accept_task);
         }
@@ -490,7 +507,13 @@ impl Inner {
 
     async fn stop(&self) {
         let _guard = self.lifecycle.lock().await;
-        let Some(accept_task) = self.state.lock().unwrap().accept_task.take() else {
+        let Some(accept_task) = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .accept_task
+            .take()
+        else {
             return;
         };
         self.accepting.store(false, Ordering::SeqCst);
@@ -499,13 +522,23 @@ impl Inner {
         let _ = accept_task.await;
         let _ = fs::remove_file(&self.socket_path);
         self.drain().await;
-        let connections: Vec<Arc<Connection>> =
-            self.connections.lock().unwrap().values().cloned().collect();
+        let connections: Vec<Arc<Connection>> = self
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
         for conn in &connections {
             conn.close();
         }
-        let handlers: Vec<JoinHandle<()>> =
-            std::mem::take(&mut self.state.lock().unwrap().handler_tasks);
+        let handlers: Vec<JoinHandle<()>> = std::mem::take(
+            &mut self
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .handler_tasks,
+        );
         let deadline = tokio::time::Instant::now() + HANDLER_STOP_TIMEOUT;
         for mut handle in handlers {
             if tokio::time::timeout_at(deadline, &mut handle)
@@ -516,7 +549,12 @@ impl Inner {
                 let _ = handle.await;
             }
         }
-        let token = self.state.lock().unwrap().token.take();
+        let token = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .token
+            .take();
         if let Some(token) = token {
             remove_token_file(&self.token_path, &token);
         }
@@ -527,12 +565,12 @@ impl Inner {
         let records: Vec<Arc<InFlight>> = self
             .connections
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .flat_map(|c| {
                 c.inflight
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .values()
                     .cloned()
                     .collect::<Vec<_>>()
@@ -645,7 +683,7 @@ impl Inner {
                 Ok((stream, _)) => {
                     let server = Arc::clone(&self);
                     let handle = tokio::spawn(async move { server.handle_client(stream).await });
-                    let mut state = self.state.lock().unwrap();
+                    let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     state.handler_tasks.retain(|h| !h.is_finished());
                     state.handler_tasks.push(handle);
                 }
@@ -718,7 +756,7 @@ impl Inner {
             closed_tx: watch::channel(false).0,
         });
         let admitted = {
-            let mut connections = self.connections.lock().unwrap();
+            let mut connections = self.connections.lock().unwrap_or_else(|e| e.into_inner());
             if connections.len() as i64 >= self.config.max_connections {
                 false
             } else {
@@ -764,8 +802,15 @@ impl Inner {
         }
 
         self.abort_inflight(&conn).await;
-        self.connections.lock().unwrap().remove(&conn_id);
-        let listeners: Vec<DisconnectListener> = self.disconnect_listeners.lock().unwrap().clone();
+        self.connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&conn_id);
+        let listeners: Vec<DisconnectListener> = self
+            .disconnect_listeners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         for listener in listeners {
             let _ = AssertUnwindSafe(listener(conn_id)).catch_unwind().await;
         }
@@ -849,7 +894,12 @@ impl Inner {
             .await;
             return Ok(false);
         };
-        let expected = self.state.lock().unwrap().token.clone();
+        let expected = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .token
+            .clone();
         let valid = expected.is_some_and(|token| {
             constant_time_eq(hello.token.as_bytes(), token.expose_secret().as_bytes())
         });
@@ -864,7 +914,7 @@ impl Inner {
             return Ok(false);
         }
         let session_id = Uuid::new_v4();
-        *conn.session.lock().unwrap() = Some(Session {
+        *conn.session.lock().unwrap_or_else(|e| e.into_inner()) = Some(Session {
             session_id,
             client_name: hello.client_name.clone(),
         });
@@ -978,7 +1028,12 @@ impl Inner {
             }
             ClientMessage::Cancel(payload) => {
                 let target = payload.target_request_id;
-                let record = conn.inflight.lock().unwrap().get(&target).cloned();
+                let record = conn
+                    .inflight
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&target)
+                    .cloned();
                 let cancelled = record.is_some_and(|r| r.cancel_by_client());
                 log(
                     Level::Info,
@@ -1013,7 +1068,7 @@ impl Inner {
         }
         let timeout_ms = msg.timeout_ms.unwrap_or(self.config.default_timeout_ms);
         let record = {
-            let mut inflight = conn.inflight.lock().unwrap();
+            let mut inflight = conn.inflight.lock().unwrap_or_else(|e| e.into_inner());
             if inflight.contains_key(&rid) {
                 Err(reject(
                     ErrorCode::DuplicateRequestId,
@@ -1046,7 +1101,7 @@ impl Inner {
             Err(response) => return self.send(conn, &response).await,
         };
         let (session_id, client_name) = {
-            let session = conn.session.lock().unwrap();
+            let session = conn.session.lock().unwrap_or_else(|e| e.into_inner());
             let session = session.as_ref().expect("admit runs after the handshake");
             (session.session_id, session.client_name.clone())
         };
@@ -1174,7 +1229,7 @@ impl Inner {
         {
             // A cancel acknowledged after the handler finished still wins (the client was told
             // `cancelled: true`).
-            let mut st = record.state.lock().unwrap();
+            let mut st = record.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(reason) = st.cancel_reason {
                 if !matches!(&response.message, ServerMessage::Error(p) if p.code == reason) {
                     response = cancelled_response(reason);
@@ -1183,12 +1238,21 @@ impl Inner {
             st.responding = true;
         }
         self.send_safe(&conn, &response).await;
-        conn.inflight.lock().unwrap().remove(&rid);
+        conn.inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&rid);
         record.finish();
     }
 
     async fn abort_inflight(&self, conn: &Connection) {
-        let records: Vec<Arc<InFlight>> = conn.inflight.lock().unwrap().values().cloned().collect();
+        let records: Vec<Arc<InFlight>> = conn
+            .inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
         for record in &records {
             record.abort(ErrorCode::Cancelled, false);
         }
@@ -1234,8 +1298,13 @@ impl Inner {
             log(Level::Error, "ipc.event_too_large", JsonMap::new());
             return;
         };
-        let connections: Vec<Arc<Connection>> =
-            self.connections.lock().unwrap().values().cloned().collect();
+        let connections: Vec<Arc<Connection>> = self
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
         for conn in connections {
             if !conn.authenticated.load(Ordering::SeqCst) || conn.is_closing() {
                 continue;
@@ -1264,7 +1333,7 @@ impl Inner {
         let conn = self
             .connections
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&connection_id)
             .cloned();
         let Some(conn) = conn else {
@@ -1313,9 +1382,20 @@ mod tests {
         assert!(record.cancel_by_client());
         assert!(!record.cancel_by_client());
         let record = InFlight::new(Uuid::new_v4());
-        record.state.lock().unwrap().responding = true;
+        record
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .responding = true;
         assert!(!record.cancel_by_client());
         record.abort(ErrorCode::ShuttingDown, true);
-        assert_eq!(record.state.lock().unwrap().cancel_reason, None);
+        assert_eq!(
+            record
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .cancel_reason,
+            None
+        );
     }
 }

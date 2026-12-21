@@ -584,9 +584,9 @@ struct ResourcesTab: View {
                     GovernorStatusRow(governor: governor)
                 }
             }
-            if let resources = state.dashboard?.resources {
+            if let dashboard = state.dashboard {
                 Section("Now") {
-                    MemoryCard(resources: resources, model: state.dashboard!.model)
+                    MemoryCard(resources: dashboard.resources, model: dashboard.model)
                 }
             }
         }

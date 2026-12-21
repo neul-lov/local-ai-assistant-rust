@@ -96,7 +96,7 @@ impl NotificationService {
     // ------------------------------------------------------------------ wiring
 
     pub fn attach(&self, connections: Arc<dyn UIConnections>) {
-        *self.connections.write().expect("notifications lock") = Some(connections.clone());
+        *self.connections.write().unwrap_or_else(|e| e.into_inner()) = Some(connections.clone());
         let me = self.me.clone();
         connections.add_disconnect_listener(Box::new(move |connection_id| {
             let me = me.clone();
@@ -124,7 +124,10 @@ impl NotificationService {
     }
 
     pub fn subscriber_count(&self) -> usize {
-        self.subscribers.lock().expect("notifications lock").len()
+        self.subscribers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     fn has_subscribers(&self) -> bool {
@@ -161,10 +164,15 @@ impl NotificationService {
     ) -> LaiResult<(i64, Vec<UIPushNotification>, i64)> {
         self.subscribers
             .lock()
-            .expect("notifications lock")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(ctx.connection_id, ctx.request_id);
         self.ui_absent.store(false, Ordering::SeqCst);
-        if let Some(timer) = self.deny_timer.lock().expect("notifications lock").take() {
+        if let Some(timer) = self
+            .deny_timer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
             timer.abort();
         }
         let now = utc_now();
@@ -191,7 +199,7 @@ impl NotificationService {
     }
 
     async fn on_disconnect(&self, connection_id: Uuid) {
-        let mut subscribers = self.subscribers.lock().expect("notifications lock");
+        let mut subscribers = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
         if subscribers.shift_remove(&connection_id).is_some() && subscribers.is_empty() {
             drop(subscribers);
             self.arm_deny_timer();
@@ -208,12 +216,16 @@ impl NotificationService {
         let mut pushed = stored.clone();
         pushed.show_system_notification = self.show();
         let mut delivered = false;
-        let connections = self.connections.read().expect("notifications lock").clone();
+        let connections = self
+            .connections
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if let Some(connections) = connections {
             let targets: Vec<(Uuid, Uuid)> = self
                 .subscribers
                 .lock()
-                .expect("notifications lock")
+                .unwrap_or_else(|e| e.into_inner())
                 .iter()
                 .map(|(c, r)| (*c, *r))
                 .collect();
@@ -229,7 +241,7 @@ impl NotificationService {
                 } else {
                     self.subscribers
                         .lock()
-                        .expect("notifications lock")
+                        .unwrap_or_else(|e| e.into_inner())
                         .shift_remove(&connection_id);
                 }
             }
@@ -313,7 +325,7 @@ impl NotificationService {
 
     pub async fn on_task(&self, record: &AgentTaskRecord) -> LaiResult<()> {
         {
-            let mut seen = self.seen_states.lock().expect("notifications lock");
+            let mut seen = self.seen_states.lock().unwrap_or_else(|e| e.into_inner());
             if seen.get(&record.id) == Some(&record.status) {
                 return Ok(());
             }
@@ -370,7 +382,7 @@ impl NotificationService {
     // ------------------------------------------------------------------ auto-deny without a UI
 
     fn arm_deny_timer(&self) {
-        let mut timer = self.deny_timer.lock().expect("notifications lock");
+        let mut timer = self.deny_timer.lock().unwrap_or_else(|e| e.into_inner());
         if timer.as_ref().is_some_and(|t| !t.is_finished()) {
             return;
         }
@@ -405,7 +417,7 @@ impl Component for NotificationService {
 
     async fn start(&self) -> LaiResult<()> {
         let _ = self.outbox.purge(utc_now()).await;
-        *self.purge_task.lock().expect("notifications lock") =
+        *self.purge_task.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(tokio::spawn(Self::purge_loop(self.me.clone())));
         // Nobody can be subscribed yet: approvals asked before the app connects get the grace period.
         self.arm_deny_timer();
@@ -414,14 +426,23 @@ impl Component for NotificationService {
 
     async fn stop(&self) -> LaiResult<()> {
         let tasks = [
-            self.deny_timer.lock().expect("notifications lock").take(),
-            self.purge_task.lock().expect("notifications lock").take(),
+            self.deny_timer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take(),
+            self.purge_task
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take(),
         ];
         for task in tasks.into_iter().flatten() {
             task.abort();
             let _ = task.await;
         }
-        self.subscribers.lock().expect("notifications lock").clear();
+        self.subscribers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         Ok(())
     }
 

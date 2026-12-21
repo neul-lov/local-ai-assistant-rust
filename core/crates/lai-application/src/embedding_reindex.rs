@@ -61,6 +61,10 @@ pub struct EmbeddingReindexer {
     generation_busy: FlagSource,
     pressure: PressureSource,
     config: ReindexConfig,
+    /// Serializes job transitions (`start`, `resume`, `catch_up`, `cancel`, `shutdown`): without
+    /// it two callers could both see `run` empty across the awaits before `spawn` and start two
+    /// jobs, the later one overwriting the earlier one's tracking slot.
+    transition: tokio::sync::Mutex<()>,
     run: Mutex<Option<Run>>,
     job: Mutex<Option<EmbeddingReindexJob>>,
     /// Bumped whenever a run ends (tests and status waiters).
@@ -84,6 +88,7 @@ impl EmbeddingReindexer {
             generation_busy,
             pressure,
             config,
+            transition: tokio::sync::Mutex::new(()),
             run: Mutex::new(None),
             job: Mutex::new(None),
             finished: watch::channel(0).0,
@@ -113,6 +118,12 @@ impl EmbeddingReindexer {
 
     /// Start a job (or return the one already running).
     pub async fn start(&self, force: bool) -> LaiResult<EmbeddingReindexJob> {
+        let _transition = self.transition.lock().await;
+        self.start_locked(force).await
+    }
+
+    /// [`Self::start`] with the transition lock already held.
+    async fn start_locked(&self, force: bool) -> LaiResult<EmbeddingReindexJob> {
         if let Some(job) = self.running_job() {
             return Ok(job);
         }
@@ -158,6 +169,12 @@ impl EmbeddingReindexer {
 
     /// Resume a job a previous core left running or paused. Returns it when resumed.
     pub async fn resume(&self) -> LaiResult<Option<EmbeddingReindexJob>> {
+        let _transition = self.transition.lock().await;
+        self.resume_locked().await
+    }
+
+    /// [`Self::resume`] with the transition lock already held.
+    async fn resume_locked(&self) -> LaiResult<Option<EmbeddingReindexJob>> {
         if self.running() {
             return Ok(self.running_job());
         }
@@ -183,6 +200,7 @@ impl EmbeddingReindexer {
 
     /// Cancel the running job (or a persisted unfinished one). Returns the job, cancelled.
     pub async fn cancel(&self) -> LaiResult<Option<EmbeddingReindexJob>> {
+        let _transition = self.transition.lock().await;
         let running = {
             let slot = self.run_slot();
             slot.as_ref().map(|r| (r.cancel.clone(), r.wake.clone()))
@@ -220,6 +238,7 @@ impl EmbeddingReindexer {
     /// Stop the running job without changing its persisted status (core shutdown): it resumes on
     /// the next start.
     pub async fn shutdown(&self) {
+        let _transition = self.transition.lock().await;
         let running = {
             let slot = self.run_slot();
             slot.as_ref().map(|r| r.wake.clone())
@@ -253,12 +272,24 @@ impl EmbeddingReindexer {
         });
         *self.job_slot() = Some(job.clone());
         let me = self.me.clone();
+        let job_id = job.id;
         tokio::spawn(async move {
             let Some(this) = me.upgrade() else { return };
             this.execute(job, cursor, cancel, wake).await;
-            *this.run_slot() = None;
-            this.finished.send_modify(|n| *n += 1);
+            this.finish_run(job_id);
         });
+    }
+
+    /// Frees the run slot for a finished job and wakes waiters. Only the job that still owns the
+    /// slot clears it, so a finishing job can never drop the tracking of a newer one.
+    fn finish_run(&self, job_id: Uuid) {
+        {
+            let mut slot = self.run_slot();
+            if slot.as_ref().is_some_and(|run| run.job_id == job_id) {
+                *slot = None;
+            }
+        }
+        self.finished.send_modify(|n| *n += 1);
     }
 
     async fn save(&self, job: &mut EmbeddingReindexJob, cursor: i64) {
@@ -502,6 +533,7 @@ impl EmbeddingReindexer {
     /// Resume an interrupted job, else start one when memories lack an up-to-date vector (at core
     /// start and after the embedding settings change). Returns the job that runs, if any.
     pub async fn catch_up(&self) -> LaiResult<Option<EmbeddingReindexJob>> {
+        let _transition = self.transition.lock().await;
         if let Some(job) = self.running_job() {
             return Ok(Some(job));
         }
@@ -511,13 +543,13 @@ impl EmbeddingReindexer {
         let Some(model) = self.service.resolved_model() else {
             return Ok(None);
         };
-        if let Some(job) = self.resume().await? {
+        if let Some(job) = self.resume_locked().await? {
             return Ok(Some(job));
         }
         let coverage = self.store.coverage(&model.id, model.dimensions).await?;
         if coverage.stale == 0 {
             return Ok(None);
         }
-        self.start(false).await.map(Some)
+        self.start_locked(false).await.map(Some)
     }
 }

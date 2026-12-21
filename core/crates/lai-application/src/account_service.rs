@@ -184,11 +184,17 @@ impl AccountService {
         let inner = match Arc::try_unwrap(self.inner) {
             Ok(inner) => inner,
             Err(shared) => {
-                *shared.link_sweep_interval.lock().expect("sweep interval") = interval;
+                *shared
+                    .link_sweep_interval
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = interval;
                 return Self { inner: shared };
             }
         };
-        *inner.link_sweep_interval.lock().expect("sweep interval") = interval;
+        *inner
+            .link_sweep_interval
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = interval;
         Self {
             inner: Arc::new(inner),
         }
@@ -198,7 +204,7 @@ impl AccountService {
         self.inner
             .account_locks
             .lock()
-            .expect("account locks")
+            .unwrap_or_else(|e| e.into_inner())
             .entry(id)
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone()
@@ -206,7 +212,7 @@ impl AccountService {
 
     fn prune_expired_links(&self) -> usize {
         let now = self.now();
-        let mut links = self.inner.links.lock().expect("links lock");
+        let mut links = self.inner.links.lock().unwrap_or_else(|e| e.into_inner());
         let before = links.len();
         links.retain(|_, s| match s {
             // A placeholder is a bind in progress: keep it until it finishes or fails.
@@ -232,7 +238,7 @@ impl AccountService {
         self.inner
             .tokens
             .lock()
-            .expect("token cache lock")
+            .unwrap_or_else(|e| e.into_inner())
             .get(&id)
             .map(|t| t.expires_at)
     }
@@ -244,13 +250,17 @@ impl AccountService {
     fn cache(&self, id: Uuid, tokens: &TokenSet) -> Timestamp {
         let expires_at =
             Timestamp::from_unix(self.now().timestamp_seconds() + tokens.expires_in.max(0) as f64);
-        self.inner.tokens.lock().expect("token cache lock").insert(
-            id,
-            CachedToken {
-                token: tokens.access_token.clone(),
-                expires_at,
-            },
-        );
+        self.inner
+            .tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                id,
+                CachedToken {
+                    token: tokens.access_token.clone(),
+                    expires_at,
+                },
+            );
         expires_at
     }
 
@@ -258,7 +268,7 @@ impl AccountService {
         self.inner
             .tokens
             .lock()
-            .expect("token cache lock")
+            .unwrap_or_else(|e| e.into_inner())
             .remove(&id);
     }
 
@@ -290,7 +300,7 @@ impl AccountService {
         let now = self.now();
         let link_id = Uuid::new_v4();
         {
-            let mut links = self.inner.links.lock().expect("links lock");
+            let mut links = self.inner.links.lock().unwrap_or_else(|e| e.into_inner());
             links.retain(|_, s| match s {
                 None => true,
                 Some(s) => s.expires_at > now,
@@ -334,7 +344,7 @@ impl AccountService {
         };
         let expires_at = Timestamp::from_unix(now.timestamp_seconds() + LINK_TIMEOUT_SECONDS);
         {
-            let mut links = self.inner.links.lock().expect("links lock");
+            let mut links = self.inner.links.lock().unwrap_or_else(|e| e.into_inner());
             if !links.contains_key(&link_id) {
                 // Stopped while the socket was binding.
                 return Err(LaiError::lifecycle(
@@ -381,7 +391,7 @@ impl AccountService {
             .inner
             .links
             .lock()
-            .expect("links lock")
+            .unwrap_or_else(|e| e.into_inner())
             .get(&link_id)
             .cloned()
             .flatten()
@@ -430,7 +440,7 @@ impl AccountService {
         self.inner
             .links
             .lock()
-            .expect("links lock")
+            .unwrap_or_else(|e| e.into_inner())
             .remove(&link_id);
     }
 
@@ -589,8 +599,15 @@ impl AccountService {
         .await;
         drop(account_guard);
         drop(lock);
-        let mut locks = self.inner.account_locks.lock().expect("account locks");
-        if locks.get(&account_id).is_some_and(|l| Arc::strong_count(l) == 1) {
+        let mut locks = self
+            .inner
+            .account_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if locks
+            .get(&account_id)
+            .is_some_and(|l| Arc::strong_count(l) == 1)
+        {
             locks.remove(&account_id);
         }
         drop(locks);
@@ -665,7 +682,7 @@ impl AccountService {
                 .inner
                 .tokens
                 .lock()
-                .expect("token cache lock")
+                .unwrap_or_else(|e| e.into_inner())
                 .get(&record.id)
                 .is_some_and(|t| t.expires_at.timestamp_seconds() - now > REFRESH_MARGIN_SECONDS);
             if fresh {
@@ -761,7 +778,7 @@ impl AccountService {
             .inner
             .tokens
             .lock()
-            .expect("token cache lock")
+            .unwrap_or_else(|e| e.into_inner())
             .get(&record.id)
             .filter(|t| t.expires_at.timestamp_seconds() - now > REFRESH_MARGIN_SECONDS)
         {
@@ -771,7 +788,7 @@ impl AccountService {
         self.inner
             .tokens
             .lock()
-            .expect("token cache lock")
+            .unwrap_or_else(|e| e.into_inner())
             .get(&record.id)
             .map(|t| t.token.clone())
             .ok_or_else(|| LaiError::internal("no access token after refresh"))
@@ -989,7 +1006,11 @@ impl Component for AccountService {
     }
 
     async fn start(&self) -> LaiResult<()> {
-        let interval = *self.inner.link_sweep_interval.lock().expect("sweep interval");
+        let interval = *self
+            .inner
+            .link_sweep_interval
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let service = self.clone();
         let task = tokio::spawn(async move {
             let mut tick = tokio::time::interval(interval.max(Duration::from_millis(5)));
@@ -1003,7 +1024,7 @@ impl Component for AccountService {
             .inner
             .sweep_task
             .lock()
-            .expect("sweep task")
+            .unwrap_or_else(|e| e.into_inner())
             .replace(task)
         {
             old.abort();
@@ -1012,13 +1033,26 @@ impl Component for AccountService {
     }
 
     async fn stop(&self) -> LaiResult<()> {
-        let task = self.inner.sweep_task.lock().expect("sweep task").take();
+        let task = self
+            .inner
+            .sweep_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         if let Some(task) = task {
             task.abort();
             let _ = task.await;
         }
-        self.inner.links.lock().expect("links lock").clear();
-        self.inner.tokens.lock().expect("token cache lock").clear();
+        self.inner
+            .links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.inner
+            .tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         Ok(())
     }
 

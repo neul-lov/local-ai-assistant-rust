@@ -135,7 +135,7 @@ impl SystemGovernor {
     }
 
     fn core(&self) -> std::sync::MutexGuard<'_, Core> {
-        self.inner.core.lock().expect("governor lock")
+        self.inner.core.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn enabled(&self) -> bool {
@@ -184,7 +184,7 @@ impl SystemGovernor {
     /// is not mistaken for other apps' use) and which processes are its own (left out of the
     /// helper's per-process GPU accounting).
     pub fn set_own_activity(&self, inference: OwnInferenceSource, pids: OwnPidsSource) {
-        *self.inner.own_inference.lock().expect("own inference lock") = Some(inference);
+        *self.inner.own_inference.lock().unwrap_or_else(|e| e.into_inner()) = Some(inference);
         if let Some(source) = &self.inner.source {
             source.set_own_pids(pids);
         }
@@ -205,7 +205,7 @@ impl SystemGovernor {
         self.inner
             .listeners
             .lock()
-            .expect("governor listeners lock")
+            .unwrap_or_else(|e| e.into_inner())
             .push(listener);
     }
 
@@ -214,7 +214,7 @@ impl SystemGovernor {
             .inner
             .listeners
             .lock()
-            .expect("governor listeners lock")
+            .unwrap_or_else(|e| e.into_inner())
             .clone();
         for listener in listeners {
             listener(from, to);
@@ -445,7 +445,7 @@ impl Component for SystemGovernor {
             .inner
             .loop_task
             .lock()
-            .expect("governor loop lock")
+            .unwrap_or_else(|e| e.into_inner())
             .replace(task)
         {
             old.abort();
@@ -454,7 +454,12 @@ impl Component for SystemGovernor {
     }
 
     async fn stop(&self) -> LaiResult<()> {
-        let task = self.inner.loop_task.lock().expect("governor loop lock").take();
+        let task = self
+            .inner
+            .loop_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         if let Some(task) = task {
             task.abort();
             let _ = task.await;

@@ -842,7 +842,7 @@ impl CoreApplication {
         let recovery = tokio::spawn(self.clone().recovery_loop());
         self.background
             .lock()
-            .expect("background lock")
+            .unwrap_or_else(|e| e.into_inner())
             .extend([catch_up, housekeeping, recovery]);
         log_event(
             LOGGER,
@@ -919,7 +919,7 @@ impl CoreApplication {
 
     pub async fn stop(&self) -> LaiResult<()> {
         let tasks: Vec<JoinHandle<()>> =
-            std::mem::take(&mut *self.background.lock().expect("background lock"));
+            std::mem::take(&mut *self.background.lock().unwrap_or_else(|e| e.into_inner()));
         for task in tasks {
             task.abort();
             let _ = task.await;

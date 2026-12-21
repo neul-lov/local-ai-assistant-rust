@@ -109,7 +109,7 @@ impl TaskRegistry {
             cancellable: options.cancel.is_some(),
             detail: None,
         };
-        self.tasks.lock().expect("task registry lock").insert(
+        self.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
             task_id,
             Entry {
                 info,
@@ -123,7 +123,7 @@ impl TaskRegistry {
     }
 
     pub fn update(&self, task_id: Uuid, state: Option<TaskState>, detail: Option<&str>) {
-        let mut tasks = self.tasks.lock().expect("task registry lock");
+        let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         let Some(entry) = tasks.get_mut(&task_id) else {
             return;
         };
@@ -139,7 +139,7 @@ impl TaskRegistry {
         let mut out: Vec<TaskInfo> = self
             .tasks
             .lock()
-            .expect("task registry lock")
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .map(|e| e.info.clone())
             .collect();
@@ -149,7 +149,7 @@ impl TaskRegistry {
 
     pub async fn cancel(&self, task_id: Uuid) -> bool {
         let callback = {
-            let mut tasks = self.tasks.lock().expect("task registry lock");
+            let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
             let Some(entry) = tasks.get_mut(&task_id) else {
                 return false;
             };

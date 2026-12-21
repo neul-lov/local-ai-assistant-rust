@@ -3,6 +3,7 @@ name = "lai-infra-browser"
 description = "Infrastructure: headless Chromium browser worker (CDP over pipes) and its host."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

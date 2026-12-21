@@ -163,7 +163,7 @@ fn failure(err: LaiError) -> ToolError {
     } else {
         ToolErrorCode::ToolFailed
     };
-    ToolError::Failure(ToolFailure::new(code, err.message))
+    ToolError::Failure(ToolFailure::new(code, err.into_message()))
 }
 
 fn origin_need(origin: &str, what: &str) -> ApprovalNeed {

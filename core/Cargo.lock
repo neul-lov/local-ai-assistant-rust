@@ -883,7 +883,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "thiserror",
  "unicode-general-category",
  "unicode-normalization",
  "uuid",

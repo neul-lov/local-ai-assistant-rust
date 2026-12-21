@@ -464,7 +464,14 @@ impl SchedulerStore for SqliteSchedulerStore {
                         if updated == 0 {
                             return Ok(None);
                         }
-                        run_by_id_raw(conn, &pending_id)?.expect("the run row was just retried")
+                        match run_by_id_raw(conn, &pending_id)? {
+                            Some(run) => run,
+                            None => {
+                                return Err(LaiError::storage(
+                                    "the scheduled run row disappeared while it was retried",
+                                ))
+                            }
+                        }
                     } else {
                         // One slot, one row: a second insert for (task_id, scheduled_for) does nothing.
                         let inserted = conn
@@ -477,8 +484,14 @@ impl SchedulerStore for SqliteSchedulerStore {
                             )
                             .db()?;
                         if inserted == 1 {
-                            run_by_slot_raw(conn, &task_id, &slot)?
-                                .expect("the run row was just inserted")
+                            match run_by_slot_raw(conn, &task_id, &slot)? {
+                                Some(run) => run,
+                                None => {
+                                    return Err(LaiError::storage(
+                                        "the scheduled run row disappeared after it was inserted",
+                                    ))
+                                }
+                            }
                         } else {
                             let Some(existing) = run_by_slot_raw(conn, &task_id, &slot)? else {
                                 return Ok(None);
@@ -495,15 +508,21 @@ impl SchedulerStore for SqliteSchedulerStore {
                                     "UPDATE scheduled_task_runs SET status = 'running', \
                                      attempt = attempt + 1, started_at = ?, finished_at = NULL, \
                                      error = NULL WHERE id = ? AND \
-                                     status IN ('failed', 'interrupted')",
-                                    params![now_s, existing.id.to_string()],
+                                     status IN ('failed', 'interrupted') AND attempt < ?",
+                                    params![now_s, existing.id.to_string(), max_attempts],
                                 )
                                 .db()?;
                             if updated == 0 {
                                 return Ok(None);
                             }
-                            run_by_id_raw(conn, &existing.id.to_string())?
-                                .expect("the run row was just updated")
+                            match run_by_id_raw(conn, &existing.id.to_string())? {
+                                Some(run) => run,
+                                None => {
+                                    return Err(LaiError::storage(
+                                        "the scheduled run row disappeared while it was retried",
+                                    ))
+                                }
+                            }
                         }
                     };
                     conn.execute(

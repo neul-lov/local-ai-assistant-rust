@@ -139,7 +139,7 @@ pub fn on_battery() -> bool {
         use std::time::{Duration, Instant};
         static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
         let cache = CACHE.get_or_init(|| Mutex::new(None));
-        let mut guard = cache.lock().expect("battery cache lock");
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, value)) = *guard {
             if at.elapsed() < Duration::from_secs(15) {
                 return value;

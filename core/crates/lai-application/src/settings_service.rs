@@ -96,14 +96,17 @@ impl SettingsService {
     }
 
     pub fn set_reserved_source(&self, reserved: ReservedSource) {
-        *self.reserved_bytes.write().expect("settings lock") = Some(reserved);
+        *self
+            .reserved_bytes
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(reserved);
     }
 
     /// Run `listener` after every successful `update` (the Screen Engine reacts to its switch).
     pub fn add_listener(&self, listener: SettingsListener) {
         self.listeners
             .write()
-            .expect("settings lock")
+            .unwrap_or_else(|e| e.into_inner())
             .push(listener);
     }
 
@@ -112,7 +115,7 @@ impl SettingsService {
     pub fn value(&self, key: &str) -> LaiResult<JsonValue> {
         self.values
             .read()
-            .expect("settings lock")
+            .unwrap_or_else(|e| e.into_inner())
             .get(key)
             .cloned()
             .ok_or_else(|| LaiError::not_found("unknown setting key").detail("key", key))
@@ -124,7 +127,7 @@ impl SettingsService {
     }
 
     pub fn snapshot(&self, keys: Option<&[String]>) -> LaiResult<JsonMap> {
-        let values = self.values.read().expect("settings lock");
+        let values = self.values.read().unwrap_or_else(|e| e.into_inner());
         let Some(keys) = keys else {
             return Ok(values.clone());
         };
@@ -159,7 +162,7 @@ impl SettingsService {
     }
 
     pub fn inference_params(&self) -> InferenceParams {
-        params_from(&self.values.read().expect("settings lock"))
+        params_from(&self.values.read().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub async fn inference_params_async(&self) -> InferenceParams {
@@ -208,7 +211,11 @@ impl SettingsService {
             )
             .detail("key", "accounts.require_send_approval"));
         }
-        let mut merged = self.values.read().expect("settings lock").clone();
+        let mut merged = self
+            .values
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         for (key, value) in &validated {
             merged.insert(key.clone(), value.clone());
         }
@@ -220,7 +227,11 @@ impl SettingsService {
             .get("resources.model_memory_budget_bytes")
             .and_then(JsonValue::as_i64)
             .unwrap_or(i64::MAX);
-        let reserved = self.reserved_bytes.read().expect("settings lock").clone();
+        let reserved = self
+            .reserved_bytes
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if let Some(reserved) = reserved {
             let reserved_now = reserved();
             if new_budget < reserved_now {
@@ -236,14 +247,22 @@ impl SettingsService {
             self.store.set(&key, value.clone(), actor).await?;
             self.values
                 .write()
-                .expect("settings lock")
+                .unwrap_or_else(|e| e.into_inner())
                 .insert(key, value);
         }
-        let listeners = self.listeners.read().expect("settings lock").clone();
+        let listeners = self
+            .listeners
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         for listener in listeners {
             listener(&keys);
         }
-        Ok(self.values.read().expect("settings lock").clone())
+        Ok(self
+            .values
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone())
     }
 }
 
@@ -262,7 +281,7 @@ impl Component for SettingsService {
                 JsonValue::Bool(true),
             );
         }
-        *self.values.write().expect("settings lock") = all;
+        *self.values.write().unwrap_or_else(|e| e.into_inner()) = all;
         Ok(())
     }
 
@@ -271,7 +290,7 @@ impl Component for SettingsService {
     }
 
     async fn check_health(&self) -> HealthCheck {
-        let n = self.values.read().expect("settings lock").len();
+        let n = self.values.read().unwrap_or_else(|e| e.into_inner()).len();
         HealthCheck::ok_with(format!("{n} settings"))
     }
 }

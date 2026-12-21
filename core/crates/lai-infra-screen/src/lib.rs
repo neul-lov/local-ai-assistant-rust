@@ -181,7 +181,7 @@ impl Shared {
         let pending: Vec<Reply> = self
             .pending
             .lock()
-            .expect("helper pending lock")
+            .unwrap_or_else(|e| e.into_inner())
             .drain()
             .map(|(_, r)| r)
             .collect();
@@ -345,7 +345,7 @@ impl SubprocessScreenHelper {
                 let reply = reader_shared
                     .pending
                     .lock()
-                    .expect("helper pending lock")
+                    .unwrap_or_else(|e| e.into_inner())
                     .remove(&id);
                 if let Some(reply) = reply {
                     let result = if message.get("ok").and_then(Value::as_bool) == Some(true) {
@@ -404,7 +404,7 @@ impl SubprocessScreenHelper {
         self.shared
             .pending
             .lock()
-            .expect("helper pending lock")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id, tx);
         let mut line =
             serde_json::to_vec(&json!({"id": id, "op": op, "args": args})).map_err(|e| {
@@ -422,7 +422,7 @@ impl SubprocessScreenHelper {
                 self.shared
                     .pending
                     .lock()
-                    .expect("helper pending lock")
+                    .unwrap_or_else(|e| e.into_inner())
                     .remove(&id);
                 return Err(LaiError::internal("the screen helper is not running"));
             }
@@ -434,7 +434,7 @@ impl SubprocessScreenHelper {
                 self.shared
                     .pending
                     .lock()
-                    .expect("helper pending lock")
+                    .unwrap_or_else(|e| e.into_inner())
                     .remove(&id);
                 Err(LaiError::timeout("the screen helper did not answer in time").detail("op", op))
             }
