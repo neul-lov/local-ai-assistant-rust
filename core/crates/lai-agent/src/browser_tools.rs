@@ -40,6 +40,21 @@ pub const BROWSER_SCROLL_SCHEMA: &str = r##"{"additionalProperties": false, "pro
 pub const BROWSER_NO_ARGS_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {}, "title": "BrowserNoArgs", "type": "object"}"##;
 pub const BROWSER_UPLOAD_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"ref": {"maximum": 1000000, "minimum": 1, "title": "Ref", "type": "integer"}, "file": {"maxLength": 255, "minLength": 1, "title": "File", "type": "string"}}, "required": ["ref", "file"], "title": "BrowserUploadArgs", "type": "object"}"##;
 
+pub const BROWSER_DOWNLOADS_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"cancel": {"anyOf": [{"maxLength": 128, "minLength": 1, "type": "string"}, {"type": "null"}], "default": null, "title": "Cancel"}}, "title": "BrowserDownloadsArgs", "type": "object"}"##;
+
+#[derive(Debug, Deserialize)]
+pub struct BrowserDownloadsArgs {
+    #[serde(default)]
+    pub cancel: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BrowserDownloadsResult {
+    pub enabled: bool,
+    pub downloads: Vec<JsonMap>,
+    pub note: &'static str,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct BrowserOpenArgs {
     pub url: String,
@@ -594,6 +609,52 @@ pub fn build_browser_tools(registry: &ToolRegistry, browser: BrowserManager) -> 
         &[],
         browser_back,
         30,
+    ))?;
+    // ---- browser_downloads (read; cancel stops one of this task's downloads)
+    let b = browser.clone();
+    let browser_downloads = move |args: BrowserDownloadsArgs, ctx: ToolContext| {
+        let browser = b.clone();
+        async move {
+            let session_id = session_of(&browser, &ctx)?;
+            if let Some(id) = args.cancel.as_deref() {
+                browser
+                    .cancel_download(session_id, id)
+                    .await
+                    .map_err(failure)?;
+            }
+            let (enabled, downloads) = browser.downloads(session_id).await.map_err(failure)?;
+            let downloads = downloads
+                .into_iter()
+                .map(|mut d| {
+                    // Names and addresses come from web pages: untrusted, kept short.
+                    for key in ["name", "suggested_name", "url", "error"] {
+                        if let Some(JsonValue::String(text)) = d.get(key).cloned() {
+                            d.insert(
+                                key.into(),
+                                JsonValue::from(neutralize(&truncate_chars(&text, 300))),
+                            );
+                        }
+                    }
+                    d
+                })
+                .collect();
+            Ok((
+                BrowserDownloadsResult {
+                    enabled,
+                    downloads,
+                    note: "Finished files are in the assistant's downloads folder. They are never opened or run.",
+                },
+                true,
+            ))
+        }
+    };
+    registry.register(spec(
+        "browser_downloads",
+        "List the files this task's browser downloaded (a link to a file starts a download): name, state, size. Downloads go only to the isolated downloads folder and are never opened or run. Pass cancel with a download id to stop one that is still running.",
+        BROWSER_DOWNLOADS_SCHEMA,
+        &[],
+        browser_downloads,
+        20,
     ))?;
     registry.register(
         spec(

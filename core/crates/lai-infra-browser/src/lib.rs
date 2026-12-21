@@ -8,6 +8,7 @@
 //! * [`page_scripts`]: the JavaScript run in the worker's isolated world.
 
 pub mod cdp;
+pub mod downloads;
 pub mod host;
 pub mod page_scripts;
 mod py;

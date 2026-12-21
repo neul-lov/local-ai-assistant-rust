@@ -16,5 +16,6 @@ pub mod phase6_handlers;
 pub mod phase7_handlers;
 pub mod runtime_handlers;
 pub mod scheduler_runner;
+pub mod screen_tools;
 pub mod tools;
 mod util;

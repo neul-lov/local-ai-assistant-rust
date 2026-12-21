@@ -87,6 +87,10 @@ impl AppSettings {
     pub fn uploads_dir(&self) -> PathBuf {
         self.data_dir().join("uploads")
     }
+    /// Browser downloads (isolated: nothing in it is ever opened or run by the assistant).
+    pub fn downloads_dir(&self) -> PathBuf {
+        self.data_dir().join("downloads")
+    }
     pub fn browser_log_path(&self) -> PathBuf {
         self.log_dir().join("browser.log")
     }

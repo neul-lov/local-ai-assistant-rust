@@ -608,3 +608,59 @@ async fn a_source_that_keeps_failing_does_not_keep_the_old_level() {
     r.source.rewind();
     assert_eq!(r.step(E).await.last(), Some(&Critical));
 }
+
+// ------------------------------------------------------------------ GPU (Phase 8 extension)
+
+#[tokio::test]
+async fn the_gpu_total_counts_as_other_apps_only_while_no_inference_runs() {
+    let busy_gpu = PressureSample {
+        gpu_utilization: Some(0.95),
+        ..calm()
+    };
+    let trace = Trace::new(&repeat(busy_gpu, 20));
+    let r = rig(&trace.path, Duration::from_millis(10));
+    // Unknown own activity: the total is never taken for other apps' use.
+    assert_eq!(r.step(E).await, vec![PressureLevel::Nominal; E]);
+    let generating = Arc::new(AtomicBool::new(true));
+    let g = generating.clone();
+    r.governor.set_own_activity(
+        Arc::new(move || g.load(Ordering::SeqCst)),
+        Arc::new(|| vec![4242]),
+    );
+    // While the assistant generates, its own GPU use is in the total: no signal.
+    assert_eq!(r.step(E).await, vec![PressureLevel::Nominal; E]);
+    assert_eq!(
+        r.governor
+            .state()
+            .await
+            .signals
+            .unwrap()
+            .gpu_other_utilization,
+        None
+    );
+    // Idle: the busy GPU is other apps' -> the assistant yields.
+    generating.store(false, Ordering::SeqCst);
+    let levels = r.step(E).await;
+    assert_eq!(levels.last(), Some(&PressureLevel::Constrained));
+    let state = r.governor.state().await;
+    assert_eq!(state.reasons, vec!["gpu_other=95%".to_string()]);
+    assert_eq!(state.policy.token_pause_ms, 60);
+}
+
+#[tokio::test]
+async fn a_helper_measured_share_of_other_apps_wins_over_the_total() {
+    let sample = PressureSample {
+        gpu_utilization: Some(0.95),
+        gpu_other_utilization: Some(0.55),
+        ..calm()
+    };
+    let trace = Trace::new(&repeat(sample, 10));
+    let r = rig(&trace.path, Duration::from_millis(10));
+    r.governor
+        .set_own_activity(Arc::new(|| true), Arc::new(Vec::new));
+    assert_eq!(r.step(E).await.last(), Some(&PressureLevel::Reduced));
+    assert_eq!(
+        r.governor.state().await.reasons,
+        vec!["gpu_other=55%".to_string()]
+    );
+}

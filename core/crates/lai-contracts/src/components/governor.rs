@@ -77,6 +77,18 @@ pub struct PressureSample {
     /// 0..=100 when there is a battery.
     pub battery_percent: Option<i64>,
     pub low_power_mode: bool,
+    /// GPU busy fraction of the whole device (0..=1), when the helper could read it (IOKit
+    /// `IOAccelerator` performance statistics). `None` = not available, never a guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_utilization: Option<f64>,
+    /// GPU busy fraction used by *other* processes (0..=1): the device's GPU time minus the
+    /// assistant's own processes. `None` when it cannot be told apart (see
+    /// [`other_gpu_utilization`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_other_utilization: Option<f64>,
+    /// Memory the GPU driver has in use (bytes), when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_memory_in_use_bytes: Option<i64>,
 }
 
 impl PressureSample {
@@ -91,6 +103,9 @@ impl PressureSample {
             power_source: PowerSource::Ac,
             battery_percent: None,
             low_power_mode: false,
+            gpu_utilization: None,
+            gpu_other_utilization: None,
+            gpu_memory_in_use_bytes: None,
         }
     }
 
@@ -112,6 +127,10 @@ pub const AVAILABLE_CRITICAL: f64 = 0.05;
 /// CPU load (per core) at or above this → REDUCED / CONSTRAINED.
 pub const CPU_REDUCED: f64 = 0.85;
 pub const CPU_CONSTRAINED: f64 = 1.50;
+/// GPU use by other apps at or above this → REDUCED / CONSTRAINED (the assistant's own inference
+/// yields the GPU to them).
+pub const GPU_OTHER_REDUCED: f64 = 0.50;
+pub const GPU_OTHER_CONSTRAINED: f64 = 0.85;
 /// On battery at or below this charge → CONSTRAINED / CRITICAL.
 pub const BATTERY_CONSTRAINED_PERCENT: i64 = 20;
 pub const BATTERY_CRITICAL_PERCENT: i64 = 5;
@@ -125,6 +144,10 @@ pub const BATTERY_CRITICAL_PERCENT: i64 = 5;
 /// | CPU load per core | ≥ 0.85 | ≥ 1.5 | |
 /// | thermal state | fair | serious | critical |
 /// | power | on battery, Low Power Mode | battery ≤ 20 % | battery ≤ 5 % |
+/// | GPU use by other apps | ≥ 50 % | ≥ 85 % | |
+///
+/// The GPU signal is [`PressureSample::gpu_other_utilization`]; without it there is no GPU signal
+/// (the device total also counts the assistant's own inference, so it is not used on its own).
 pub fn classify(sample: &PressureSample) -> (PressureLevel, Vec<String>) {
     use PressureLevel::*;
     let mut found: Vec<(PressureLevel, String)> = Vec::new();
@@ -168,6 +191,14 @@ pub fn classify(sample: &PressureSample) -> (PressureLevel, Vec<String>) {
     if sample.low_power_mode {
         found.push((Reduced, "low_power_mode".into()));
     }
+    if let Some(other) = sample.gpu_other_utilization.filter(|v| v.is_finite()) {
+        let percent = (other.clamp(0.0, 1.0) * 100.0).round() as i64;
+        if other >= GPU_OTHER_CONSTRAINED {
+            found.push((Constrained, format!("gpu_other={percent}%")));
+        } else if other >= GPU_OTHER_REDUCED {
+            found.push((Reduced, format!("gpu_other={percent}%")));
+        }
+    }
     let level = found.iter().map(|(l, _)| *l).max().unwrap_or(Nominal);
     let reasons = found
         .into_iter()
@@ -175,6 +206,18 @@ pub fn classify(sample: &PressureSample) -> (PressureLevel, Vec<String>) {
         .map(|(_, r)| r)
         .collect();
     (level, reasons)
+}
+
+/// The GPU use of other processes when only the device total is known: the total counts as
+/// "other" only while the assistant itself runs no inference (its own work would otherwise be
+/// mistaken for another app's). A helper that measured the other processes directly wins.
+pub fn other_gpu_utilization(sample: &PressureSample, own_inference_active: bool) -> Option<f64> {
+    let valid = |v: f64| v.is_finite().then(|| v.clamp(0.0, 1.0));
+    match sample.gpu_other_utilization.and_then(valid) {
+        Some(other) => Some(other),
+        None if !own_inference_active => sample.gpu_utilization.and_then(valid),
+        None => None,
+    }
 }
 
 // --------------------------------------------------------------------------- hysteresis
@@ -272,6 +315,9 @@ pub struct GovernorPolicy {
     pub level: PressureLevel,
     /// Inference pacing: wait this long before each generation starts.
     pub inference_delay_ms: i64,
+    /// Inference pacing: the engine pauses this long between generation steps. The engine is
+    /// suspended during the pause (no compute), and its KV cache and state are kept.
+    pub token_pause_ms: i64,
     /// Inference pacing: a reply may use this fraction of its token limit.
     pub max_response_fraction: f64,
     /// Context budget scaling: fraction of `memory.context_token_budget` (never below 4 000).
@@ -294,6 +340,7 @@ pub struct GovernorPolicy {
 pub const POLICY_TABLE: [GovernorPolicy; 4] = [
     GovernorPolicy {
         level: PressureLevel::Nominal,
+        token_pause_ms: 0,
         inference_delay_ms: 0,
         max_response_fraction: 1.0,
         context_budget_fraction: 1.0,
@@ -305,6 +352,7 @@ pub const POLICY_TABLE: [GovernorPolicy; 4] = [
     },
     GovernorPolicy {
         level: PressureLevel::Reduced,
+        token_pause_ms: 15,
         inference_delay_ms: 250,
         max_response_fraction: 1.0,
         context_budget_fraction: 0.75,
@@ -316,6 +364,7 @@ pub const POLICY_TABLE: [GovernorPolicy; 4] = [
     },
     GovernorPolicy {
         level: PressureLevel::Constrained,
+        token_pause_ms: 60,
         inference_delay_ms: 1000,
         max_response_fraction: 0.5,
         context_budget_fraction: 0.5,
@@ -327,6 +376,7 @@ pub const POLICY_TABLE: [GovernorPolicy; 4] = [
     },
     GovernorPolicy {
         level: PressureLevel::Critical,
+        token_pause_ms: 200,
         inference_delay_ms: 3000,
         max_response_fraction: 0.25,
         context_budget_fraction: 0.25,
@@ -405,18 +455,25 @@ pub fn governed_setting(policy: &GovernorPolicy, key: &str, raw: &JsonValue) -> 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InferencePacing {
     pub delay_ms: i64,
+    /// Pause between generation steps (at most [`MAX_TOKEN_PAUSE_MS`]).
+    pub token_pause_ms: i64,
     pub max_response_fraction: f64,
 }
+
+/// The longest pause between two generation steps (the engine worker enforces it too).
+pub const MAX_TOKEN_PAUSE_MS: i64 = 1_000;
 
 impl InferencePacing {
     pub const NONE: InferencePacing = InferencePacing {
         delay_ms: 0,
+        token_pause_ms: 0,
         max_response_fraction: 1.0,
     };
 
     pub fn of(policy: &GovernorPolicy) -> Self {
         Self {
             delay_ms: policy.inference_delay_ms,
+            token_pause_ms: policy.token_pause_ms.clamp(0, MAX_TOKEN_PAUSE_MS),
             max_response_fraction: policy.max_response_fraction,
         }
     }
@@ -478,6 +535,9 @@ pub struct GovernorState {
 }
 
 /// Where samples come from.
+/// The assistant's own process ids (core, engine workers), left out of the other apps' GPU use.
+pub type OwnPidsSource = std::sync::Arc<dyn Fn() -> Vec<i64> + Send + Sync>;
+
 #[async_trait]
 pub trait PressureSource: Send + Sync {
     /// `native`, `recorded`, ...
@@ -489,6 +549,10 @@ pub trait PressureSource: Send + Sync {
     }
     /// Release whatever sampling holds (a helper process).
     async fn stop(&self) {}
+    /// Where to read the assistant's own process ids (sources without GPU data ignore it).
+    fn set_own_pids(&self, source: OwnPidsSource) {
+        let _ = source;
+    }
 }
 
 #[cfg(test)]
@@ -627,6 +691,8 @@ mod tests {
         for pair in POLICY_TABLE.windows(2) {
             let (a, b) = (&pair[0], &pair[1]);
             assert!(b.inference_delay_ms >= a.inference_delay_ms);
+            assert!(b.token_pause_ms >= a.token_pause_ms);
+            assert!(b.token_pause_ms <= MAX_TOKEN_PAUSE_MS);
             assert!(b.max_response_fraction <= a.max_response_fraction);
             assert!(b.context_budget_fraction <= a.context_budget_fraction);
             assert!(b.scheduler_max_concurrent <= a.scheduler_max_concurrent);
@@ -634,5 +700,71 @@ mod tests {
             assert!(b.browser_memory_fraction <= a.browser_memory_fraction);
             assert!(a.background_consolidation || !b.background_consolidation);
         }
+    }
+
+    #[test]
+    fn gpu_use_by_other_apps_raises_the_level() {
+        let with = |other: Option<f64>, total: Option<f64>| PressureSample {
+            gpu_other_utilization: other,
+            gpu_utilization: total,
+            ..PressureSample::calm()
+        };
+        assert_eq!(classify(&with(None, None)), (Nominal, vec![]));
+        // The device total alone is no signal: it also counts the assistant's own inference.
+        assert_eq!(classify(&with(None, Some(0.99))).0, Nominal);
+        assert_eq!(classify(&with(Some(0.30), Some(0.9))).0, Nominal);
+        assert_eq!(
+            classify(&with(Some(0.50), None)),
+            (Reduced, vec!["gpu_other=50%".to_string()])
+        );
+        assert_eq!(
+            classify(&with(Some(0.97), None)),
+            (Constrained, vec!["gpu_other=97%".to_string()])
+        );
+        assert_eq!(classify(&with(Some(f64::NAN), None)).0, Nominal);
+        // A worse signal still wins.
+        let hot = PressureSample {
+            thermal_state: ThermalState::Critical,
+            ..with(Some(0.9), None)
+        };
+        assert_eq!(classify(&hot).0, Critical);
+    }
+
+    #[test]
+    fn other_gpu_use_comes_from_the_helper_or_an_idle_total() {
+        let sample = |other: Option<f64>, total: Option<f64>| PressureSample {
+            gpu_other_utilization: other,
+            gpu_utilization: total,
+            ..PressureSample::calm()
+        };
+        assert_eq!(
+            other_gpu_utilization(&sample(Some(0.4), Some(0.9)), true),
+            Some(0.4)
+        );
+        assert_eq!(
+            other_gpu_utilization(&sample(None, Some(0.7)), false),
+            Some(0.7)
+        );
+        assert_eq!(other_gpu_utilization(&sample(None, Some(0.7)), true), None);
+        assert_eq!(
+            other_gpu_utilization(&sample(None, Some(1.7)), false),
+            Some(1.0)
+        );
+        assert_eq!(other_gpu_utilization(&sample(None, None), false), None);
+        assert_eq!(
+            other_gpu_utilization(&sample(Some(f64::NAN), None), false),
+            None
+        );
+    }
+
+    #[test]
+    fn token_pauses_grow_with_the_level_and_are_capped() {
+        assert_eq!(InferencePacing::of(policy_for(Nominal)).token_pause_ms, 0);
+        let pauses: Vec<i64> = POLICY_TABLE
+            .iter()
+            .map(|p| InferencePacing::of(p).token_pause_ms)
+            .collect();
+        assert!(pauses.windows(2).all(|w| w[0] < w[1]), "{pauses:?}");
+        assert!(pauses.iter().all(|p| *p <= MAX_TOKEN_PAUSE_MS));
     }
 }

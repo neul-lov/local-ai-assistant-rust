@@ -907,6 +907,7 @@ dependencies = [
  "lai-infrastructure",
  "lai-platform",
  "log",
+ "rusqlite",
  "serde_json",
  "sha2",
  "tempfile",

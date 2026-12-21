@@ -3806,11 +3806,17 @@
         "screen_interval_multiplier": {
           "title": "Screen Interval Multiplier",
           "type": "integer"
+        },
+        "token_pause_ms": {
+          "description": "Pause between generation steps; the engine is suspended meanwhile.",
+          "title": "Token Pause Ms",
+          "type": "integer"
         }
       },
       "required": [
         "level",
         "inference_delay_ms",
+        "token_pause_ms",
         "max_response_fraction",
         "context_budget_fraction",
         "background_consolidation",
@@ -6204,7 +6210,7 @@
     },
     "PressureSample": {
       "additionalProperties": false,
-      "description": "One reading of the system's state (memory, CPU, thermal, power).",
+      "description": "One reading of the system's state (memory, CPU, thermal, power, GPU when available).",
       "properties": {
         "battery_percent": {
           "anyOf": [
@@ -6220,6 +6226,49 @@
         "cpu_load": {
           "title": "Cpu Load",
           "type": "number"
+        },
+        "gpu_memory_in_use_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gpu Memory In Use Bytes"
+        },
+        "gpu_other_utilization": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "GPU busy fraction of other processes, when it could be told apart.",
+          "title": "Gpu Other Utilization"
+        },
+        "gpu_utilization": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Device-wide GPU busy fraction, when it could be read.",
+          "title": "Gpu Utilization"
         },
         "low_power_mode": {
           "title": "Low Power Mode",

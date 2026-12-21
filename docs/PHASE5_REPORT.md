@@ -137,3 +137,7 @@ cd apps/macos && swift build && swift test
   `swift run`); after granting it, the app has to be restarted.
 * The capture is one display: the one that holds the frontmost app's windows.
 * Captures live in the core's memory: a core restart discards them.
+
+## Later update
+
+See [IMPROVEMENTS_REPORT.md](IMPROVEMENTS_REPORT.md) for the follow-up work on this phase (pacing, agent screen context, downloads, GPU, seed).

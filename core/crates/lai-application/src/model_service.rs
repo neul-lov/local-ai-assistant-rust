@@ -41,12 +41,12 @@ use uuid::Uuid;
 
 use lai_contracts::audit::{AuditEvent, AuditOutcome, AuditSink};
 use lai_contracts::base::{utc_now, Timestamp};
+use lai_contracts::components::governor::InferencePacing;
 use lai_contracts::components::model_runtime::{
     ChatMessage, ChunkStream, EngineExit, EngineHost, EngineHostFactory, EngineLoadSpec,
     EngineOptions, FinishReason, GenerationChunk, GenerationRequest, InferenceParams, MemoryEstimate,
     ModelCatalog, ModelDescriptor, ModelState, ModelStatus, SamplingOverrides,
 };
-use lai_contracts::components::governor::InferencePacing;
 use lai_contracts::config::ModelsConfig;
 use lai_contracts::errors::{ErrorKind, LaiError, LaiResult};
 use lai_contracts::lifecycle::{Component, HealthCheck};
@@ -203,6 +203,19 @@ impl ModelService {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map_or(InferencePacing::NONE, |p| p())
+    }
+
+    /// Apply the current pacing to the generations already running (called when the Resource
+    /// Governor's level changes): their pause between steps follows the new level at once.
+    pub async fn apply_pacing(&self) {
+        let pace = self.current_pacing().token_pause_ms;
+        let Some(resident) = self.resident() else {
+            return;
+        };
+        let running: Vec<Uuid> = resident.st().generations.iter().copied().collect();
+        for id in running {
+            resident.host.set_pace(id, pace).await;
+        }
     }
 
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -1022,6 +1035,7 @@ impl ModelService {
                     .min(params.context_length - 1),
             ),
             json_schema,
+            pace_ms: pacing.token_pause_ms,
         };
         resident.st().generations.insert(gen_id);
         self.set_state(ModelState::Generating);

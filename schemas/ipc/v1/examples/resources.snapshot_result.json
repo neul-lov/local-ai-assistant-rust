@@ -26,7 +26,8 @@
           "level": "reduced",
           "max_response_fraction": 1.0,
           "scheduler_max_concurrent": 2,
-          "screen_interval_multiplier": 2
+          "screen_interval_multiplier": 2,
+          "token_pause_ms": 15
         },
         "reasons": [
           "thermal=fair"

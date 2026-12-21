@@ -42,7 +42,7 @@ use common::browser_host::{Hosts, BASE, INJECTION};
 use common::memstore::MemStore;
 use common::{MemAgentStore, MemAudit, MemGrants, Reply, ScriptedLm};
 
-const ALL_BROWSER: [&str; 9] = [
+const ALL_BROWSER: [&str; 10] = [
     "browser_open",
     "browser_snapshot",
     "browser_click",
@@ -52,6 +52,7 @@ const ALL_BROWSER: [&str; 9] = [
     "browser_scroll",
     "browser_back",
     "browser_upload",
+    "browser_downloads",
 ];
 
 struct Fx {
@@ -135,6 +136,7 @@ impl Fx {
             audit: audit.clone(),
             uploads_dir: uploads.clone(),
             max_upload_bytes: 1024 * 1024,
+            downloads_dir: Some(dir.path().join("downloads")),
             footprint: Arc::new(|_pid| (Some(50_000_000), 3)),
             backend: "cdp-pipe".into(),
             config_enabled: true,
@@ -1182,6 +1184,7 @@ async fn availability_settings_and_health() {
         audit: fx.audit.clone(),
         uploads_dir: fx.uploads.clone(),
         max_upload_bytes: 1,
+        downloads_dir: None,
         footprint: Arc::new(|_| (None, 0)),
         backend: "cdp-pipe".into(),
         config_enabled: true,
@@ -1341,4 +1344,86 @@ async fn repeated_task_sessions_leave_no_browser_context_behind() {
     assert_eq!(fx.closed.lock().unwrap().len(), opened);
     fx.manager.stop().await.unwrap();
     assert_eq!(fx.manager.status().worker_pid, None);
+}
+
+// =============================================================================== downloads
+
+#[tokio::test]
+async fn downloads_are_configured_listed_cancelled_and_audited() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fx::new().await;
+    let mut c = ctx();
+    assert!(
+        fx.call("browser_open", json!({"url": format!("{BASE}/")}), &mut c)
+            .await
+            .ok
+    );
+    // The worker was told where downloads go and the limits; the folder exists, private.
+    let host = fx.hosts.last();
+    let config = host.configured.lock().unwrap().last().cloned().unwrap();
+    let dir = fx._dir.path().join("downloads");
+    assert_eq!(
+        config["downloads"],
+        json!({"dir": dir.display().to_string(), "timeout_seconds": 300, "max_bytes": 200 * 1024 * 1024})
+    );
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+
+    host.download_list.lock().unwrap().extend([
+        json_map! {"id" => "g1", "state" => "completed", "name" => "report.pdf",
+        "url" => format!("{BASE}/file"), "received_bytes" => 13, "total_bytes" => 13,
+        "suggested_name" => "report.pdf", "error" => JsonValue::Null},
+        json_map! {"id" => "g2", "state" => "in_progress", "name" => JsonValue::Null,
+        "url" => format!("{BASE}/big"), "received_bytes" => 1, "total_bytes" => 9,
+        "suggested_name" => "big.iso", "error" => JsonValue::Null},
+    ]);
+    let out = fx.call("browser_downloads", json!({}), &mut c).await;
+    assert!(out.ok && out.untrusted, "{out:?}");
+    assert_eq!(out.result["enabled"], true);
+    assert_eq!(out.result["downloads"][0]["name"], "report.pdf");
+    assert_eq!(out.result["downloads"][1]["state"], "in_progress");
+    let out = fx
+        .call("browser_downloads", json!({"cancel": "g2"}), &mut c)
+        .await;
+    assert!(out.ok);
+    assert_eq!(
+        *host.cancelled_downloads.lock().unwrap(),
+        vec!["g2".to_string()]
+    );
+    // A finished download is audited once, with its name and origin (never its content).
+    let audited: Vec<_> = fx
+        .audit
+        .events
+        .lock()
+        .unwrap()
+        .clone()
+        .into_iter()
+        .filter(|e| e.event_type == "browser.download")
+        .collect();
+    assert_eq!(audited.len(), 1, "{audited:?}");
+    assert_eq!(audited[0].details["name"], "report.pdf");
+    assert_eq!(audited[0].details["origin"], BASE);
+
+    // Turned off: the worker is told at the next call, and new downloads are denied there.
+    fx.set("browser.downloads_enabled", json!(false));
+    let out = fx.call("browser_downloads", json!({}), &mut c).await;
+    assert_eq!(out.result["enabled"], false);
+    assert_eq!(
+        host.configured.lock().unwrap().last().unwrap()["downloads"],
+        JsonValue::Null
+    );
+}
+
+#[test]
+fn a_downloads_folder_that_is_a_symlink_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = tmp.path().join("downloads");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(lai_agent::browser::prepare_downloads_dir(&link).is_err());
+    let file = tmp.path().join("file");
+    std::fs::write(&file, b"x").unwrap();
+    assert!(lai_agent::browser::prepare_downloads_dir(&file).is_err());
+    lai_agent::browser::prepare_downloads_dir(&tmp.path().join("a/b")).unwrap();
 }

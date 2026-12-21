@@ -91,6 +91,8 @@ pub fn navigation_retry_delay(retry: u32) -> Duration {
 }
 pub const HOUSEKEEPING_SECONDS: f64 = 15.0;
 pub const MIB: i64 = 1024 * 1024;
+/// How many finished download ids are remembered so each one is audited only once.
+const AUDITED_DOWNLOAD_IDS: usize = 4096;
 
 pub type HostFactory = Arc<dyn Fn() -> Arc<dyn BrowserWorkerHost> + Send + Sync>;
 /// A setting read when needed (`browser.enabled`, `browser.max_sessions`, ...).
@@ -100,6 +102,29 @@ pub type GroupFootprint = Arc<dyn Fn(i64) -> (Option<i64>, i64) + Send + Sync>;
 /// Called with the session id and the reason when a session closes (task finished, idle,
 /// memory, user).
 pub type ClosedCallback = Arc<dyn Fn(Uuid, String) -> BoxFuture<'static, ()> + Send + Sync>;
+
+/// Create the downloads folder (0700) if needed; refuse a symlink or anything but a directory,
+/// so downloads can only land in the folder itself.
+pub fn prepare_downloads_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_dir() => {
+            if meta.permissions().mode() & 0o077 != 0 {
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+            }
+            Ok(())
+        }
+        Ok(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} is not a directory", dir.display()),
+        )),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir),
+        Err(err) => Err(err),
+    }
+}
 
 /// Python truthiness of a setting value.
 fn truthy(value: &JsonValue) -> bool {
@@ -259,6 +284,9 @@ pub struct BrowserConfig {
     pub audit: Arc<dyn AuditSink>,
     pub uploads_dir: PathBuf,
     pub max_upload_bytes: i64,
+    /// The isolated folder finished downloads go to (`<data>/downloads`); `None`: downloads are
+    /// always denied.
+    pub downloads_dir: Option<PathBuf>,
     pub footprint: GroupFootprint,
     /// Python default: `"cdp-pipe"`.
     pub backend: String,
@@ -273,6 +301,7 @@ struct Inner {
     audit: Arc<dyn AuditSink>,
     uploads_dir: PathBuf,
     max_upload_bytes: i64,
+    downloads_dir: Option<PathBuf>,
     footprint: GroupFootprint,
     backend: String,
     config_enabled: bool,
@@ -284,7 +313,10 @@ struct Inner {
     /// could stop the worker while another session is being opened in it.
     session_gate: tokio::sync::Mutex<()>,
     sessions: Mutex<HashMap<Uuid, SessionRef>>,
-    policy_key: Mutex<Option<(Vec<String>, Vec<String>)>>,
+    /// The last `configure` sent to the worker (origin lists and downloads).
+    policy_key: Mutex<Option<JsonMap>>,
+    /// Downloads already audited as finished.
+    audited_downloads: Mutex<HashSet<String>>,
     housekeeping: Mutex<Option<JoinHandle<()>>>,
     last_measured: Mutex<(Option<i64>, i64)>,
     stopping: std::sync::atomic::AtomicBool,
@@ -308,6 +340,7 @@ impl BrowserManager {
                 audit: config.audit,
                 uploads_dir: config.uploads_dir,
                 max_upload_bytes: config.max_upload_bytes,
+                downloads_dir: config.downloads_dir,
                 footprint: config.footprint,
                 backend: config.backend,
                 config_enabled: config.config_enabled,
@@ -316,6 +349,7 @@ impl BrowserManager {
                 session_gate: tokio::sync::Mutex::new(()),
                 sessions: Mutex::new(HashMap::new()),
                 policy_key: Mutex::new(None),
+                audited_downloads: Mutex::new(HashSet::new()),
                 housekeeping: Mutex::new(None),
                 last_measured: Mutex::new((None, 0)),
                 stopping: std::sync::atomic::AtomicBool::new(false),
@@ -490,8 +524,36 @@ impl BrowserManager {
         Ok(host)
     }
 
+    /// `browser.downloads_enabled` with a usable downloads folder: what the worker is told.
+    fn download_config(&self) -> JsonValue {
+        let Some(dir) = self.inner.downloads_dir.as_ref() else {
+            return JsonValue::Null;
+        };
+        if !truthy(&self.setting("browser.downloads_enabled")) {
+            return JsonValue::Null;
+        }
+        if let Err(err) = prepare_downloads_dir(dir) {
+            log::warn!(
+                target: "lai_core.application.browser",
+                "downloads stay off: {err}"
+            );
+            return JsonValue::Null;
+        }
+        let timeout = as_int(&self.setting("browser.download_timeout_seconds")).max(1);
+        let max_mb = as_int(&self.setting("browser.download_max_mb")).max(1);
+        serde_json::json!({
+            "dir": dir.display().to_string(),
+            "timeout_seconds": timeout,
+            "max_bytes": max_mb.saturating_mul(MIB),
+        })
+    }
+
     async fn sync_policy(&self, host: &Arc<dyn BrowserWorkerHost>) -> LaiResult<()> {
-        let key = (self.allowed_list(), self.blocked_list());
+        let key = json_map! {
+            "allowed" => self.allowed_list(),
+            "blocked" => self.blocked_list(),
+            "downloads" => self.download_config(),
+        };
         let current = self
             .inner
             .policy_key
@@ -499,12 +561,7 @@ impl BrowserManager {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if current.as_ref() != Some(&key) {
-            host.call(
-                "configure",
-                OP_TIMEOUT,
-                json_map! {"allowed" => key.0.clone(), "blocked" => key.1.clone()},
-            )
-            .await?;
+            host.call("configure", OP_TIMEOUT, key.clone()).await?;
             *self
                 .inner
                 .policy_key
@@ -512,6 +569,77 @@ impl BrowserManager {
                 .unwrap_or_else(|e| e.into_inner()) = Some(key);
         }
         Ok(())
+    }
+
+    /// The session's downloads (newest last) and whether downloads are on. Finished ones are
+    /// audited once (name, size, origin; never content).
+    pub async fn downloads(&self, session_id: Uuid) -> LaiResult<(bool, Vec<JsonMap>)> {
+        let session = self.get(session_id)?;
+        if let Some(host) = self.host() {
+            self.sync_policy(&host).await?;
+        }
+        let result = self.call(&session, "downloads", JsonMap::new()).await?;
+        let enabled = truthy(result.get("enabled").unwrap_or(&JsonValue::Null));
+        let list: Vec<JsonMap> = match result.get("downloads") {
+            Some(JsonValue::Array(items)) => items
+                .iter()
+                .filter_map(|v| v.as_object().cloned())
+                .collect(),
+            _ => Vec::new(),
+        };
+        for item in &list {
+            let id = get_str(item, "id");
+            let state = get_str(item, "state");
+            if state == "in_progress" || id.is_empty() {
+                continue;
+            }
+            let fresh = {
+                let mut audited = self
+                    .inner
+                    .audited_downloads
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if audited.len() >= AUDITED_DOWNLOAD_IDS {
+                    audited.clear();
+                }
+                audited.insert(id.clone())
+            };
+            if fresh {
+                let origin = parse_origin(&get_str(item, "url"))
+                    .map(|o| o.to_string())
+                    .unwrap_or_default();
+                self.audit_event(
+                    "browser.download",
+                    if state == "completed" {
+                        AuditOutcome::Success
+                    } else {
+                        AuditOutcome::Failure
+                    },
+                    json_map! {
+                        "session_id" => session_id.to_string(),
+                        "state" => state,
+                        "name" => item.get("name").cloned().unwrap_or(JsonValue::Null),
+                        "bytes" => item.get("received_bytes").cloned().unwrap_or(JsonValue::Null),
+                        "origin" => origin,
+                    },
+                )
+                .await;
+            }
+        }
+        Ok((enabled, list))
+    }
+
+    /// Stop one of the session's downloads; its partial file is removed.
+    pub async fn cancel_download(&self, session_id: Uuid, download_id: &str) -> LaiResult<String> {
+        let session = self.get(session_id)?;
+        let result = self
+            .call(
+                &session,
+                "cancel_download",
+                json_map! {"download" => download_id},
+            )
+            .await?;
+        Ok(get_str(&result, "state"))
     }
 
     async fn forget_worker(&self, reason: &str) {

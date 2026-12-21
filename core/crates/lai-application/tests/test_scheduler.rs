@@ -849,7 +849,9 @@ async fn battery_skips_recurring_slots_and_holds_one_shot_tasks() {
     // the recurring task moved to its next slot, the one-shot task is waiting (not claimed)
     let rep_now = fx.store.get_task(rep.id).await.unwrap().unwrap();
     assert_eq!(rep_now.status, TaskStatus::Scheduled);
-    assert!(rep_now.next_run_at.unwrap() > Timestamp::now());
+    // Compared with the skipped slot, not the clock: on a slow machine the next one-second slot
+    // may already be due again by the time this reads the task.
+    assert!(rep_now.next_run_at.unwrap() > skipped.scheduled_for);
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(fx
         .store

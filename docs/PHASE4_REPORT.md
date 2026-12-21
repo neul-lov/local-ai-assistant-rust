@@ -234,3 +234,7 @@ Every browser tool result is marked `untrusted`, so the agent task becomes **tai
 * **Main frame only.** Cross-origin iframes (embedded sign-in, payment widgets) cannot be read or used.
 * **No real-model run.** The agent was not run with the real model against live websites. The tests use a
   local test server only, so nothing left this machine.
+
+## Later update
+
+See [IMPROVEMENTS_REPORT.md](IMPROVEMENTS_REPORT.md) for the follow-up work on this phase (pacing, agent screen context, downloads, GPU, seed).

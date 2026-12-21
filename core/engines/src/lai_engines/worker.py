@@ -22,6 +22,7 @@ import json
 import os
 import sys
 import threading
+import time
 import traceback
 from typing import Any
 
@@ -37,6 +38,17 @@ from lai_engines.engines import (
 )
 
 
+#: The longest pause between two generation steps (the core's ``MAX_TOKEN_PAUSE_MS``).
+MAX_PACE_MS = 1000
+
+
+def clamp_pace(value: object) -> int:
+    """A pause in ms from the core: an integer, clamped to 0..MAX_PACE_MS; anything else is 0."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return max(0, min(MAX_PACE_MS, value))
+
+
 class Worker:
     def __init__(self, event_fd: int) -> None:
         self._out = os.fdopen(event_fd, "w", encoding="utf-8", buffering=1)
@@ -45,6 +57,9 @@ class Worker:
         self._embedder: Embedder | None = None
         self._gen_thread: threading.Thread | None = None
         self._cancel: dict[str, threading.Event] = {}
+        #: Pause between generation steps, per running generation (ms; changed by ``pace``).
+        self._pace: dict[str, int] = {}
+        self._pace_lock = threading.Lock()
         self._engine_lock = threading.Lock()
 
     def emit(self, event: dict[str, Any]) -> None:
@@ -137,23 +152,37 @@ class Worker:
         messages = [{"role": str(m["role"]), "content": str(m["content"])} for m in cmd["messages"]]
         schema = cmd.get("json_schema")
         json_schema = str(schema) if schema else None
+        with self._pace_lock:
+            self._pace[gen_id] = clamp_pace(cmd.get("pace_ms"))
 
         def run() -> None:
+            paused = 0.0
             try:
                 with self._engine_lock:
+                    # The engines generate lazily: the next step is computed only when the loop
+                    # asks for it, so waiting here suspends the engine itself (llama.cpp: no work
+                    # at all; MLX: the one step it already queued finishes, then the GPU idles).
+                    # The KV cache and the sampler state stay as they are.
                     for event in engine.generate(messages, params, cancel.is_set, json_schema):
                         if isinstance(event, Finished):
-                            self.emit(
-                                {
-                                    "ev": "done",
-                                    "id": gen_id,
-                                    "finish_reason": event.reason,
-                                    "prompt_tokens": event.prompt_tokens,
-                                    "completion_tokens": event.completion_tokens,
-                                }
-                            )
+                            done: dict[str, Any] = {
+                                "ev": "done",
+                                "id": gen_id,
+                                "finish_reason": event.reason,
+                                "prompt_tokens": event.prompt_tokens,
+                                "completion_tokens": event.completion_tokens,
+                            }
+                            if paused > 0:
+                                done["paused_ms"] = round(paused * 1000)
+                            self.emit(done)
                         else:
                             self.emit({"ev": "chunk", "id": gen_id, "text": event.text})
+                            with self._pace_lock:
+                                pause = self._pace.get(gen_id, 0) / 1000
+                            if pause > 0 and not cancel.is_set():
+                                started = time.monotonic()
+                                cancel.wait(pause)  # a cancel ends the pause at once
+                                paused += time.monotonic() - started
             except ContextOverflow as exc:
                 self.emit({"ev": "gen_failed", "id": gen_id, "code": "CONTEXT_OVERFLOW", "error": str(exc)})
             except Exception as exc:  # noqa: BLE001
@@ -163,6 +192,8 @@ class Worker:
                 )
             finally:
                 self._cancel.pop(gen_id, None)
+                with self._pace_lock:
+                    self._pace.pop(gen_id, None)
 
         self._gen_thread = threading.Thread(target=run, name=f"gen-{gen_id[:8]}", daemon=True)
         self._gen_thread.start()
@@ -195,6 +226,13 @@ class Worker:
 
         self._gen_thread = threading.Thread(target=run, name=f"embed-{embed_id[:8]}", daemon=True)
         self._gen_thread.start()
+
+    def pace(self, cmd: dict[str, Any]) -> None:
+        """Change the pause between steps of a running generation (unknown ids are ignored)."""
+        gen_id = str(cmd.get("id"))
+        with self._pace_lock:
+            if gen_id in self._pace:
+                self._pace[gen_id] = clamp_pace(cmd.get("pace_ms"))
 
     def cancel(self, cmd: dict[str, Any]) -> None:
         event = self._cancel.get(str(cmd["id"]))
@@ -240,6 +278,8 @@ class Worker:
                 self.embed(cmd)
             elif op == "cancel":
                 self.cancel(cmd)
+            elif op == "pace":
+                self.pace(cmd)
             elif op == "shutdown":
                 self.shutdown()
                 return 0

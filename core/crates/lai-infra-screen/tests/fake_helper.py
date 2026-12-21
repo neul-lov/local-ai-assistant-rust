@@ -221,6 +221,7 @@ for line in sys.stdin:
                                                      "timeout_seconds": args.get("timeout_seconds")})
         reply(rid, result)
     elif op == "system.pressure":
+        log_call(op, args)
         reply(rid, next_pressure())
     elif op == "shutdown":
         if script.get("ignore_shutdown"):
