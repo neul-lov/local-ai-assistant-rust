@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use lai_application::governor::{RecordedPressureSource, SystemGovernor, ENABLED_KEY};
+use lai_application::governor::{
+    RecordedPressureSource, SystemGovernor, ENABLED_KEY, FAILED_SAMPLES_TO_RELAX,
+};
 use lai_contracts::components::governor::{
     policy_for, MemoryPressure, PowerSource, PressureLevel, PressureSample, PressureSource,
     ThermalState, DEESCALATE_AFTER, ESCALATE_AFTER, GOVERNED_KEYS,
@@ -576,4 +578,33 @@ async fn without_a_source_the_level_stays_nominal() {
     assert_eq!(state.source, "none");
     assert_eq!(state.level, Nominal);
     assert_eq!(state.samples, 0);
+}
+
+#[tokio::test]
+async fn a_source_that_keeps_failing_does_not_keep_the_old_level() {
+    let t = Trace::new(&repeat(level_of(Critical), E));
+    let r = rig(&t.path, Duration::from_secs(1));
+    assert_eq!(r.step(E).await.last(), Some(&Critical));
+
+    // The helper dies while CRITICAL: a few failures change nothing...
+    std::fs::remove_file(&t.path).unwrap();
+    for _ in 0..FAILED_SAMPLES_TO_RELAX - 1 {
+        assert!(r.governor.sample_once().await.is_err());
+    }
+    assert_eq!(r.governor.level(), Critical);
+    // ...but once the level has been unknown for that long, throttling stops.
+    assert!(r.governor.sample_once().await.is_err());
+    let state = r.governor.state().await;
+    assert_eq!(state.level, Nominal);
+    let last = state.last_transition.unwrap();
+    assert_eq!((last.from, last.to), (Critical, Nominal));
+    assert!(last.reasons[0].contains("failed in a row"), "{:?}", last.reasons);
+    assert_eq!(r.changes().last(), Some(&(Critical, Nominal)));
+    let audited = r.audit.of_type("resources.governor_level");
+    assert_eq!(audited.last().unwrap().details["to"], "nominal");
+
+    // Good samples again: the usual hysteresis from NOMINAL.
+    t.write(&repeat(level_of(Critical), E));
+    r.source.rewind();
+    assert_eq!(r.step(E).await.last(), Some(&Critical));
 }

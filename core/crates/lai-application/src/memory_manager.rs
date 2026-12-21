@@ -42,6 +42,8 @@ const LIVE_STATUSES: [MemoryStatus; 3] = [
     MemoryStatus::Disputed,
 ];
 const RRF_K: f64 = 60.0;
+/// At most this many pool-sized chunks of the vector ranking are read per search.
+const VECTOR_CHUNKS_MAX: usize = 8;
 
 fn trust_of_verification(v: Verification) -> Trust {
     match v {
@@ -1083,14 +1085,50 @@ impl MemoryManager {
             // dict comprehension: a repeated key keeps its last rank.
             fts_rank.insert(hit.uid, rank);
         }
+        let now = utc_now();
+        // The same filters the FTS query applies in SQL. Vector candidates come from every stored
+        // vector, so each one is checked here.
+        let allowed = |r: &MemoryRecord| {
+            q.statuses.contains(&r.status)
+                && (q.include_sensitive || r.sensitivity != Sensitivity::Sensitive)
+                && q.kinds
+                    .as_ref()
+                    .map_or(true, |kinds| kinds.is_empty() || kinds.contains(&r.kind))
+                && r.confidence >= q.min_confidence
+                && q.tags.as_ref().map_or(true, |tags| {
+                    tags.is_empty() || r.tags.iter().any(|t| tags.contains(t))
+                })
+                && r.valid_until.map_or(true, |until| until > now)
+                // Working memory is only visible inside its own session / task.
+                && (r.kind != MemoryKind::Working
+                    || (r.session_id.is_some() && r.session_id == q.session_id)
+                    || (r.task_id.is_some() && r.task_id == q.task_id))
+        };
+        let mut by_uid: HashMap<Uuid, MemoryRecord> = HashMap::new();
         let mut vector_rank: HashMap<Uuid, usize> = HashMap::new();
         let mut vector_order: Vec<Uuid> = Vec::new();
         if self.active_embedder().is_some() {
-            match self.vector_ranks(&q.text, pool).await {
+            match self.vector_ranks(&q.text).await {
                 Ok(ranked) => {
-                    for (rank, uid) in ranked.into_iter().enumerate() {
-                        vector_order.push(uid);
-                        vector_rank.insert(uid, rank);
+                    // Walk the ranking in pool-sized chunks and keep the first `pool` candidates
+                    // the query may see, so filtered-out vectors never crowd out allowed ones.
+                    let want = pool.max(0) as usize;
+                    for chunk in ranked.chunks(want.max(1)).take(VECTOR_CHUNKS_MAX) {
+                        if vector_order.len() >= want {
+                            break;
+                        }
+                        for record in self.store.records(chunk.to_vec()).await? {
+                            by_uid.insert(record.uid, record);
+                        }
+                        for uid in chunk {
+                            if vector_order.len() >= want {
+                                break;
+                            }
+                            if by_uid.get(uid).is_some_and(|r| allowed(r)) {
+                                vector_rank.insert(*uid, vector_order.len());
+                                vector_order.push(*uid);
+                            }
+                        }
                     }
                 }
                 Err(err) => log::error!("memory.vector_search_failed: {err}"),
@@ -1102,22 +1140,16 @@ impl MemoryManager {
             .chain(vector_order)
             .filter(|uid| seen.insert(*uid))
             .collect();
-        let by_uid: HashMap<Uuid, MemoryRecord> = self
-            .store
-            .records(uids.clone())
-            .await?
-            .into_iter()
-            .map(|r| (r.uid, r))
+        let missing: Vec<Uuid> = uids
+            .iter()
+            .filter(|uid| !by_uid.contains_key(uid))
+            .copied()
             .collect();
-        let allowed = |r: &MemoryRecord| {
-            q.statuses.contains(&r.status)
-                && (q.include_sensitive || r.sensitivity != Sensitivity::Sensitive)
-                && q.kinds
-                    .as_ref()
-                    .map_or(true, |kinds| kinds.is_empty() || kinds.contains(&r.kind))
-                && r.confidence >= q.min_confidence
-        };
-        let now = utc_now();
+        if !missing.is_empty() {
+            for record in self.store.records(missing).await? {
+                by_uid.insert(record.uid, record);
+            }
+        }
         let best = fts
             .iter()
             .map(|h| -h.bm25)
@@ -1297,7 +1329,8 @@ impl MemoryManager {
     }
 
     /// The memories nearest to `text`, best first (at most `limit`).
-    async fn vector_ranks(&self, text: &str, limit: i64) -> LaiResult<Vec<Uuid>> {
+    /// Every stored vector of the active model, most similar first.
+    async fn vector_ranks(&self, text: &str) -> LaiResult<Vec<Uuid>> {
         let Some(embedder) = self.active_embedder() else {
             return Ok(Vec::new());
         };
@@ -1321,11 +1354,7 @@ impl MemoryManager {
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then(b.1.cmp(&a.1))
         });
-        Ok(scored
-            .into_iter()
-            .take(limit.max(0) as usize)
-            .map(|(_, uid)| uid)
-            .collect())
+        Ok(scored.into_iter().map(|(_, uid)| uid).collect())
     }
 }
 

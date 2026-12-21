@@ -21,6 +21,7 @@ use lai_application::memory_manager::MemoryManager;
 use lai_contracts::components::embeddings::{
     EmbeddingIndexStore, EmbeddingModelInfo, EmbeddingWorkerState, ReindexJobStatus,
 };
+use lai_contracts::base::Timestamp;
 use lai_contracts::components::governor::PressureLevel;
 use lai_contracts::components::memory::*;
 use lai_contracts::components::model_runtime::{
@@ -82,6 +83,9 @@ struct Engine {
     next_pid: AtomicI64,
     live: Mutex<HashMap<i64, Arc<AtomicBool>>>,
     load_specs: Mutex<Vec<EngineLoadSpec>>,
+    /// Runs once inside `EngineHostFactory::create` (between the worker's reservation and its
+    /// start), to stage a chat model reservation at that moment.
+    on_create: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Engine {
@@ -199,6 +203,9 @@ struct Factory(Arc<Engine>);
 
 impl EngineHostFactory for Factory {
     fn create(&self) -> Arc<dyn EngineHost> {
+        if let Some(hook) = self.0.on_create.lock().unwrap().take() {
+            hook();
+        }
         Arc::new(Host {
             engine: self.0.clone(),
             pid: 50_000 + self.0.next_pid.fetch_add(1, Ordering::SeqCst),
@@ -928,4 +935,136 @@ async fn the_budget_and_cap_hold_through_a_load_evict_reload_cycle() {
     assert_eq!(fx.coverage().await, (12, 12, 0));
     assert!(fx.service.evictions() >= 1);
     assert!(budget <= 15 * GB);
+}
+
+// --------------------------------------------------------------------------- vector-path filters
+
+async fn remember_with(fx: &Fx, content: &str, edit: impl FnOnce(&mut MemoryProposal)) -> MemoryRecord {
+    let mut proposal = MemoryProposal::new(MemoryKind::Semantic, "user", content);
+    edit(&mut proposal);
+    fx.manager
+        .remember(proposal, fx.user.clone(), "remember")
+        .await
+        .unwrap()
+        .memory
+        .unwrap()
+}
+
+fn agent_in(session: Uuid) -> Principal {
+    Principal {
+        kind: PrincipalKind::Agent,
+        name: "agent".into(),
+        session_id: Some(session),
+        task_id: None,
+    }
+}
+
+async fn vector_search(fx: &Fx, text: &str, principal: &Principal, tags: Option<Vec<String>>) -> Vec<MemoryHit> {
+    fx.manager
+        .search(
+            MemoryQuery {
+                text: text.into(),
+                limit: 5,
+                tags,
+                ..MemoryQuery::default()
+            },
+            principal,
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_vector_path_keeps_working_memory_inside_its_session() {
+    let fx = Fx::new().await;
+    let (mine, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let working = remember_with(&fx, KOREAN_SET[2], |p| {
+        p.kind = MemoryKind::Working;
+        p.session_id = Some(mine);
+    })
+    .await;
+    // "멍멍이는 뭐라고 불러?" shares no word with the memory: only the vector path finds it.
+    let seen = vector_search(&fx, "멍멍이는 뭐라고 불러?", &agent_in(mine), None).await;
+    assert!(seen.iter().any(|h| h.memory.uid == working.uid), "own session sees it");
+    let leaked = vector_search(&fx, "멍멍이는 뭐라고 불러?", &agent_in(other), None).await;
+    assert!(
+        leaked.iter().all(|h| h.memory.uid != working.uid),
+        "another session must not see working memory: {leaked:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_vector_path_drops_expired_memories_and_honours_tags() {
+    let fx = Fx::new().await;
+    let expired = remember_with(&fx, KOREAN_SET[2], |p| {
+        p.valid_until = Some(Timestamp::now().plus_seconds(-3600.0));
+    })
+    .await;
+    let tagged = remember_with(&fx, KOREAN_SET[1], |p| p.tags = vec!["food".into()]).await;
+    let hits = fx.search("멍멍이는 뭐라고 불러?", 5).await;
+    assert!(hits.iter().all(|h| h.memory.uid != expired.uid), "expired memory returned: {hits:?}");
+
+    let user = fx.user.clone();
+    let other_tag = vector_search(&fx, "얼큰한 요리 괜찮아?", &user, Some(vec!["pets".into()])).await;
+    assert!(other_tag.iter().all(|h| h.memory.uid != tagged.uid), "tag filter ignored: {other_tag:?}");
+    let same_tag = vector_search(&fx, "얼큰한 요리 괜찮아?", &user, Some(vec!["food".into()])).await;
+    assert_eq!(same_tag.first().map(|h| h.memory.uid), Some(tagged.uid));
+}
+
+#[tokio::test]
+async fn filtered_out_vectors_do_not_crowd_out_allowed_ones() {
+    let fx = Fx::new().await;
+    let other = Uuid::new_v4();
+    // Many near-identical working memories of another session rank above the allowed one.
+    for i in 0..30 {
+        remember_with(&fx, &format!("{} {i}번", KOREAN_SET[2]), |p| {
+            p.kind = MemoryKind::Working;
+            p.session_id = Some(other);
+        })
+        .await;
+    }
+    let allowed = remember_with(&fx, "사용자의 반려견은 갈색이다", |_| {}).await;
+    let hits = vector_search(&fx, "멍멍이는 뭐라고 불러?", &agent_in(Uuid::new_v4()), None).await;
+    assert!(hits.iter().all(|h| h.memory.kind != MemoryKind::Working));
+    assert!(hits.iter().any(|h| h.memory.uid == allowed.uid), "{hits:?}");
+}
+
+#[tokio::test]
+async fn a_chat_reservation_racing_the_worker_start_keeps_the_budget() {
+    use futures::FutureExt;
+    let fx = Fx::new().await;
+    let budget = fx.governor.budget_bytes();
+    let governor = fx.governor.clone();
+    let chat: Arc<Mutex<Vec<uuid::Uuid>>> = Arc::default();
+    let held = chat.clone();
+    // The chat model reserves right after the worker's reservation, before the worker exists.
+    *fx.engine.on_create.lock().unwrap() = Some(Box::new(move || {
+        let leases = governor
+            .reserve(vec![ResourceReservationRequest {
+                owner: "model:qwen3.5-9b".into(),
+                kind: ResourceKind::ModelWeights,
+                memory_bytes: budget - 100 * MB,
+            }])
+            .now_or_never()
+            .expect("reserve never waits")
+            .unwrap();
+        *held.lock().unwrap() = leases.iter().map(|l| l.id).collect();
+    }));
+    fx.remember(KOREAN_SET[0]).await; // the memory is saved; its vector waits
+    assert_eq!(chat.lock().unwrap().len(), 1, "the chat model got its memory");
+    assert_eq!(fx.engine.live_workers(), 0, "no worker runs without a lease");
+    assert_eq!(fx.engine.loads.load(Ordering::SeqCst), 0, "the load never started");
+    assert_eq!(fx.governor.evictable_bytes(), 0);
+    assert_eq!(fx.governor.reserved_bytes(), budget - 100 * MB);
+    fx.assert_within_budget();
+    let status = fx.service.status();
+    assert_eq!(status.state, EmbeddingWorkerState::Evicted);
+    assert_eq!(status.evictions, 1);
+
+    // Once the chat model is gone the worker loads normally again.
+    let ids = chat.lock().unwrap().clone();
+    fx.governor.release(&ids).await;
+    fx.remember(KOREAN_SET[1]).await;
+    assert_eq!(fx.service.status().state, EmbeddingWorkerState::Ready);
+    fx.assert_within_budget();
 }

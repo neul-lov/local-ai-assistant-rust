@@ -13,7 +13,7 @@
 //!   exceeds the budget the worker is the one killed;
 //! * it unloads itself after `idle_unload` without requests, and when the system is CRITICAL.
 
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -298,7 +298,13 @@ impl EmbeddingService {
         let generation = self.generations.fetch_add(1, Ordering::SeqCst) + 1;
         let owner = format!("{EMBEDDING_LEASE_OWNER}:{}", model.id);
         let me = self.me.clone();
+        // Set when the governor takes the lease back. The chat model may reserve right after our
+        // reservation and before the worker is in the slot, where `evicted` finds nothing to kill;
+        // this flag makes the load stop then instead of running without a lease.
+        let lease_lost = Arc::new(AtomicBool::new(false));
+        let lost = lease_lost.clone();
         let evict = Arc::new(move |_owner: &str| {
+            lost.store(true, Ordering::SeqCst);
             if let Some(svc) = me.upgrade() {
                 svc.evicted(generation, "evicted: the chat model needs the memory");
             }
@@ -354,6 +360,9 @@ impl EmbeddingService {
             slot.resident = None;
             slot.peak = None;
         }
+        if lease_lost.load(Ordering::SeqCst) {
+            return Err(self.lost_before_load(generation));
+        }
         let spec = EngineLoadSpec {
             engine: ModelEngine::LlamaCpp,
             format: ModelFormat::Gguf,
@@ -376,7 +385,8 @@ impl EmbeddingService {
             Ok(info) => {
                 let still_mine = {
                     let mut slot = self.slot();
-                    let mine = slot.worker.as_ref().is_some_and(|w| w.generation == generation);
+                    let mine = !lease_lost.load(Ordering::SeqCst)
+                        && slot.worker.as_ref().is_some_and(|w| w.generation == generation);
                     if mine {
                         slot.state = EmbeddingWorkerState::Ready;
                         slot.last_error = None;
@@ -385,7 +395,14 @@ impl EmbeddingService {
                     mine
                 };
                 if !still_mine {
-                    // Evicted while loading.
+                    // Evicted while loading (the governor has already dropped the lease).
+                    {
+                        let mut slot = self.slot();
+                        if slot.worker.as_ref().is_some_and(|w| w.generation == generation) {
+                            slot.worker = None;
+                            slot.state = EmbeddingWorkerState::Evicted;
+                        }
+                    }
                     host.kill("evicted while loading");
                     return Err(LaiError::resource_exhausted(
                         "the embedding worker was evicted for the chat model",
@@ -413,6 +430,19 @@ impl EmbeddingService {
                 Err(err)
             }
         }
+    }
+
+    /// The lease went back to the governor before the worker was started: forget the worker.
+    fn lost_before_load(&self, generation: u64) -> LaiError {
+        let mut slot = self.slot();
+        // Still in the slot: `evicted` ran before it was there and counted nothing.
+        if slot.worker.as_ref().is_some_and(|w| w.generation == generation) {
+            slot.worker = None;
+            slot.state = EmbeddingWorkerState::Evicted;
+            slot.last_error = Some("evicted: the chat model needs the memory".into());
+            self.evictions.fetch_add(1, Ordering::SeqCst);
+        }
+        LaiError::resource_exhausted("the embedding worker was evicted for the chat model")
     }
 
     /// Called by the governor (under its lock) when the chat model needs the memory: kill the

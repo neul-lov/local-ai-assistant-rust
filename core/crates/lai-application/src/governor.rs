@@ -38,6 +38,9 @@ use lai_contracts::lifecycle::{Component, HealthCheck};
 pub const ENABLED_KEY: &str = "resources.adaptive_throttling";
 const LOG_TARGET: &str = "lai_core.application.governor";
 const ACTOR: &str = "resource_governor";
+/// After this many failed reads in a row the level is no longer known: the governor goes back to
+/// NOMINAL rather than keep throttling on a stale reading (e.g. the helper died while CRITICAL).
+pub const FAILED_SAMPLES_TO_RELAX: i64 = 5;
 
 /// Told `(from, to)` after every change of the level in force.
 pub type LevelListener = Arc<dyn Fn(PressureLevel, PressureLevel) + Send + Sync>;
@@ -55,6 +58,8 @@ struct Core {
     sampled_at: Option<Timestamp>,
     samples: i64,
     failed: i64,
+    /// Failed reads since the last good one.
+    failed_in_a_row: i64,
     last_error: Option<String>,
     /// Whether the last look at the setting found it on.
     enabled: bool,
@@ -114,6 +119,7 @@ impl SystemGovernor {
                     sampled_at: None,
                     samples: 0,
                     failed: 0,
+                    failed_in_a_row: 0,
                     last_error: None,
                     enabled: on,
                 }),
@@ -225,6 +231,7 @@ impl SystemGovernor {
             core.signals = Some(sample);
             core.sampled_at = Some(now);
             core.last_error = None;
+            core.failed_in_a_row = 0;
             let changed = core.hysteresis.observe(level);
             changed.map(|(from, to)| {
                 let t = GovernorTransition {
@@ -255,9 +262,42 @@ impl SystemGovernor {
         match source.sample().await {
             Ok(sample) => Ok(self.observe(sample).await),
             Err(err) => {
-                let mut core = self.core();
-                core.failed += 1;
-                core.last_error = Some(err.message.clone());
+                let relaxed = {
+                    let mut core = self.core();
+                    core.failed += 1;
+                    core.failed_in_a_row += 1;
+                    core.last_error = Some(err.message.clone());
+                    let from = core.hysteresis.level();
+                    if core.failed_in_a_row >= FAILED_SAMPLES_TO_RELAX
+                        && from != PressureLevel::Nominal
+                    {
+                        let now = (self.inner.clock)();
+                        let t = GovernorTransition {
+                            from,
+                            to: PressureLevel::Nominal,
+                            at: now,
+                            reasons: vec![format!(
+                                "{} pressure samples failed in a row",
+                                core.failed_in_a_row
+                            )],
+                        };
+                        core.hysteresis = Hysteresis::default();
+                        core.sampled_level = None;
+                        core.reasons.clear();
+                        core.since = now;
+                        core.last_transition = Some(t.clone());
+                        Some(t)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(t) = relaxed {
+                    warn!(target: LOG_TARGET, "pressure unknown, back to NOMINAL: {}", err.message);
+                    if self.enabled() {
+                        self.notify(t.from, t.to);
+                    }
+                    self.audit_transition(&t).await;
+                }
                 Err(err)
             }
         }

@@ -847,8 +847,10 @@ impl BrowserManager {
 
     // ------------------------------------------------------------------ housekeeping
 
-    /// Close idle sessions (least recently used first) until at most `keep` are open; busy
-    /// sessions are left to finish. Returns how many stay open.
+    /// Close idle sessions (least recently used first) until at most `keep` are open. Busy
+    /// sessions are left to finish, and so are the sessions of agent tasks: a task's page (and its
+    /// sign-ins) must not vanish between two of its steps; it closes when the task ends
+    /// ([`Self::close_for_task`]) or after `browser.idle_close_seconds`. Returns how many stay open.
     pub async fn shed_sessions(&self, keep: i64) -> i64 {
         loop {
             let sessions = self.all_sessions();
@@ -859,9 +861,9 @@ impl BrowserManager {
                 .iter()
                 .map(|s| {
                     let s = lock(s);
-                    (s.busy, s.last_used_at, s.id)
+                    (s.busy == 0 && s.task_id.is_none(), s.last_used_at, s.id)
                 })
-                .filter(|(busy, _, _)| *busy == 0)
+                .filter(|(sheddable, _, _)| *sheddable)
                 .min_by_key(|(_, last_used, _)| *last_used);
             let Some((_, _, oldest)) = oldest else {
                 return sessions.len() as i64;

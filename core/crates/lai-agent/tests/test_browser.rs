@@ -1015,3 +1015,53 @@ async fn the_governor_sheds_idle_sessions_under_pressure() {
     }
     assert_eq!(fx.manager.sessions().len(), 4);
 }
+
+#[tokio::test]
+async fn shedding_never_closes_a_running_tasks_session() {
+    let fx = Fx::new().await;
+    fx.set("browser.max_sessions", json!(4));
+    let (task_a, task_b) = (Uuid::new_v4(), Uuid::new_v4());
+    let a = fx
+        .manager
+        .open_session("agent", Some(task_a), None)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let b = fx
+        .manager
+        .open_session("agent", Some(task_b), None)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let free = fx.manager.open_session("user", None, None).await.unwrap();
+    fx.manager.navigate(a, &format!("{BASE}/")).await.unwrap();
+
+    // The limit drops to 1 (what the governor does under pressure): only the session no task
+    // owns is shed; both tasks keep their pages between steps.
+    fx.set("browser.max_sessions", json!(1));
+    fx.manager.housekeeping().await;
+    let left: HashSet<Uuid> = fx.manager.sessions().iter().map(|s| s.id).collect();
+    assert_eq!(left, HashSet::from([a, b]));
+    assert!(!left.contains(&free));
+    assert_eq!(
+        fx.manager.snapshot(a, 300, 20_000).await.unwrap().title,
+        "Home"
+    );
+
+    // A third task gets a clear refusal instead of taking another task's page.
+    let err = fx
+        .manager
+        .open_session("agent", Some(Uuid::new_v4()), None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Conflict);
+
+    // When the tasks end their sessions close and the limit holds again.
+    fx.manager.close_for_task(task_a).await;
+    fx.manager.close_for_task(task_b).await;
+    assert!(fx.manager.sessions().is_empty());
+    fx.manager
+        .open_session("agent", Some(Uuid::new_v4()), None)
+        .await
+        .unwrap();
+}
