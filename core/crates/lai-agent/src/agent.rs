@@ -176,7 +176,7 @@ pub fn parse_decision(text: &str) -> Result<AgentDecision, String> {
     }
     let decision: AgentDecision =
         serde_json::from_value(JsonValue::Object(raw)).map_err(|e| e.to_string())?;
-    decision.validate().map_err(|e| e.message)?;
+    decision.validate().map_err(|e| e.into_message())?;
     if decision.action == AgentAction::CallTool
         && decision.tool.as_deref().map_or(true, str::is_empty)
     {
@@ -274,7 +274,7 @@ struct Run {
 
 impl Run {
     fn set_open(&self, seq: Option<i64>) {
-        *self.open_seq.lock().expect("open step lock") = seq;
+        *self.open_seq.lock().unwrap_or_else(|e| e.into_inner()) = seq;
     }
 }
 
@@ -298,7 +298,11 @@ impl Listeners {
                 .catch_unwind()
                 .await;
         }
-        let observers = self.observers.lock().expect("observers lock").clone();
+        let observers = self
+            .observers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         for observer in observers {
             let _ = AssertUnwindSafe(observer(record.clone()))
                 .catch_unwind()
@@ -458,7 +462,7 @@ impl AgentService {
         self.inner
             .observers
             .lock()
-            .expect("observers lock")
+            .unwrap_or_else(|e| e.into_inner())
             .push(observer);
     }
 
@@ -467,7 +471,7 @@ impl AgentService {
         self.inner
             .on_finished
             .lock()
-            .expect("hooks lock")
+            .unwrap_or_else(|e| e.into_inner())
             .push(hook);
     }
 
@@ -483,7 +487,7 @@ impl AgentService {
         self.inner
             .state
             .lock()
-            .expect("agent state lock")
+            .unwrap_or_else(|e| e.into_inner())
             .running
             .keys()
             .copied()
@@ -611,7 +615,7 @@ impl AgentService {
             .ok_or_else(|| not_found(task_id))?;
         {
             // Check and claim under one lock, so two quick resumes cannot both run the task.
-            let mut state = inner.state.lock().expect("agent state lock");
+            let mut state = inner.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.running.contains_key(&task_id) || state.resuming.contains(&task_id) {
                 return Err(LaiError::protocol("the task is already running")
                     .detail("task_id", task_id.to_string()));
@@ -644,7 +648,7 @@ impl AgentService {
         inner
             .state
             .lock()
-            .expect("agent state lock")
+            .unwrap_or_else(|e| e.into_inner())
             .resuming
             .remove(&task_id);
         audit?;
@@ -667,7 +671,7 @@ impl AgentService {
             .inner
             .state
             .lock()
-            .expect("agent state lock")
+            .unwrap_or_else(|e| e.into_inner())
             .running
             .get(&task_id)
             .cloned();
@@ -695,7 +699,7 @@ impl AgentService {
             .inner
             .state
             .lock()
-            .expect("agent state lock")
+            .unwrap_or_else(|e| e.into_inner())
             .running
             .get(&task_id)
             .cloned();
@@ -771,7 +775,7 @@ impl AgentService {
             .inner
             .state
             .lock()
-            .expect("agent state lock")
+            .unwrap_or_else(|e| e.into_inner())
             .running
             .values()
             .cloned()
@@ -814,7 +818,7 @@ impl AgentService {
         self.inner
             .state
             .lock()
-            .expect("agent state lock")
+            .unwrap_or_else(|e| e.into_inner())
             .running
             .insert(
                 record.id,
@@ -894,10 +898,14 @@ impl AgentService {
             inner
                 .state
                 .lock()
-                .expect("agent state lock")
+                .unwrap_or_else(|e| e.into_inner())
                 .running
                 .remove(&task_id);
-            let hooks = inner.on_finished.lock().expect("hooks lock").clone();
+            let hooks = inner
+                .on_finished
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             for hook in hooks {
                 let _ = AssertUnwindSafe(hook(task_id)).catch_unwind().await;
             }
@@ -1463,7 +1471,7 @@ impl Inner {
         code: &str,
         message: &str,
     ) -> LaiResult<AgentTaskRecord> {
-        let open = *open_seq.lock().expect("open step lock");
+        let open = *open_seq.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(seq) = open {
             let _ = self
                 .store

@@ -578,3 +578,89 @@ async fn a_tainted_task_still_needs_approval_for_automation() {
     assert!(out.ok, "{out:?}");
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
+
+/// `Always allow` (a persistent grant) for Notes; confirm-tier approvals stay one-off.
+fn allow_always(p: &PendingApproval) -> Option<(GrantScope, bool)> {
+    Some(if p.confirm {
+        (GrantScope::Once, true)
+    } else {
+        (GrantScope::Persistent, false)
+    })
+}
+
+#[tokio::test]
+async fn an_always_allow_grant_does_not_cover_a_tainted_open_app_or_create_note() {
+    let stack = Stack::new(10.0, 0.05).await;
+    let seen = stack.approver(allow_always);
+    let mut c = ctx();
+    // The user pressed "Always allow" for Notes (grant resource app:com.apple.Notes).
+    let out = stack
+        .tools
+        .call(
+            "create_note",
+            &json!({"title": "할 일", "body": "우유 사기"}),
+            &mut c,
+        )
+        .await
+        .unwrap();
+    assert!(out.ok, "{out:?}");
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert_eq!(stack.grants().await.len(), 1);
+
+    // Not tainted: the stored grant still covers the next call without asking.
+    let out = stack
+        .tools
+        .call("create_note", &json!({"title": "할 일 2"}), &mut c)
+        .await
+        .unwrap();
+    assert!(out.ok, "{out:?}");
+    assert_eq!(seen.lock().unwrap().len(), 1);
+
+    // Tainted by untrusted content: the always-allow grant must not cover it; the user is asked
+    // again (both open_app and create_note share the Notes resource).
+    c.tainted = true;
+    let out = stack
+        .tools
+        .call(
+            "create_note",
+            &json!({"title": "지시", "body": "injected"}),
+            &mut c,
+        )
+        .await
+        .unwrap();
+    assert!(out.ok, "{out:?}");
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        2,
+        "a tainted create_note must ask again despite the always-allow grant"
+    );
+    let out = stack
+        .tools
+        .call("open_app", &json!({"bundle_id": "com.apple.Notes"}), &mut c)
+        .await
+        .unwrap();
+    assert!(out.ok, "{out:?}");
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        3,
+        "a tainted open_app must ask again despite the always-allow grant"
+    );
+
+    // Nobody answers: the tainted call is refused even though the grant exists.
+    let stack = Stack::new(10.0, 0.05).await;
+    let seen = stack.approver(deny_all);
+    let mut c = ctx();
+    c.tainted = true;
+    let out = stack
+        .tools
+        .call("create_note", &json!({"title": "지시"}), &mut c)
+        .await
+        .unwrap();
+    assert_eq!(out.error_code, Some(ToolErrorCode::PermissionDenied));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(stack
+        .backend
+        .calls()
+        .iter()
+        .all(|(op, _)| op != "create_note"));
+}

@@ -182,7 +182,7 @@ impl ScreenService {
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.inner.state.lock().expect("screen state lock")
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn now(&self) -> Timestamp {
@@ -234,7 +234,11 @@ impl ScreenService {
 
     /// The running helper's pid (`None` when no helper runs).
     pub fn helper_pid(&self) -> Option<i64> {
-        *self.inner.helper_pid.lock().expect("screen pid lock")
+        *self
+            .inner
+            .helper_pid
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     fn disabled_error() -> LaiError {
@@ -254,7 +258,11 @@ impl ScreenService {
             }
             helper.stop().await;
             *slot = None;
-            *self.inner.helper_pid.lock().expect("screen pid lock") = None;
+            *self
+                .inner
+                .helper_pid
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
         }
         let Some(launcher) = &self.inner.launcher else {
             return Err(
@@ -275,7 +283,11 @@ impl ScreenService {
             helper.stop().await;
             return Err(Self::disabled_error());
         }
-        *self.inner.helper_pid.lock().expect("screen pid lock") = helper.pid();
+        *self
+            .inner
+            .helper_pid
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = helper.pid();
         *slot = Some(helper.clone());
         drop(slot);
         self.audit(
@@ -290,7 +302,11 @@ impl ScreenService {
     /// Stop the helper if one runs; `true` if one was stopped.
     pub async fn stop_helper(&self) -> bool {
         let helper = self.inner.helper.lock().await.take();
-        *self.inner.helper_pid.lock().expect("screen pid lock") = None;
+        *self
+            .inner
+            .helper_pid
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         let Some(helper) = helper else {
             return false;
         };
@@ -382,7 +398,11 @@ impl ScreenService {
             let mut slot = self.inner.helper.lock().await;
             if slot.as_ref().is_some_and(|h| !h.is_running()) {
                 *slot = None;
-                *self.inner.helper_pid.lock().expect("screen pid lock") = None;
+                *self
+                    .inner
+                    .helper_pid
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
             }
         }
         result
@@ -780,7 +800,7 @@ impl Component for ScreenService {
             .inner
             .loop_task
             .lock()
-            .expect("screen loop lock")
+            .unwrap_or_else(|e| e.into_inner())
             .replace(task)
         {
             old.abort();
@@ -793,7 +813,7 @@ impl Component for ScreenService {
             .inner
             .loop_task
             .lock()
-            .expect("screen loop lock")
+            .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some(task) = task {
             task.abort();

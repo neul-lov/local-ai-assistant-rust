@@ -198,7 +198,7 @@ impl ModelMemoryGovernor {
     }
 
     pub fn set_system_governor(&self, governor: SystemGovernor) {
-        *self.system.write().expect("governor lock") = Some(governor);
+        *self.system.write().unwrap_or_else(|e| e.into_inner()) = Some(governor);
     }
 
     pub fn with_measured(self, measured: MeasuredSource) -> Self {
@@ -211,13 +211,13 @@ impl ModelMemoryGovernor {
     }
 
     pub fn set_measured_source(&self, measured: MeasuredSource) {
-        *self.measured.write().expect("governor lock") = measured;
+        *self.measured.write().unwrap_or_else(|e| e.into_inner()) = measured;
     }
 
     pub fn reserved_bytes(&self) -> i64 {
         self.leases
             .lock()
-            .expect("governor lock")
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .map(|l| l.memory_bytes)
             .sum()
@@ -248,8 +248,8 @@ impl ModelMemoryGovernor {
         requests: Vec<ResourceReservationRequest>,
         evict: Option<EvictFn>,
     ) -> LaiResult<Vec<ResourceLease>> {
-        let mut leases = self.leases.lock().expect("governor lock");
-        let mut evictable = self.evictable.lock().expect("governor lock");
+        let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        let mut evictable = self.evictable.lock().unwrap_or_else(|e| e.into_inner());
         let budget = self.budget_bytes();
         let reserved: i64 = leases.values().map(|l| l.memory_bytes).sum();
         let wanted: i64 = requests.iter().map(|r| r.memory_bytes).sum();
@@ -312,8 +312,8 @@ impl ModelMemoryGovernor {
 
     /// Bytes held by evictable leases.
     pub fn evictable_bytes(&self) -> i64 {
-        let leases = self.leases.lock().expect("governor lock");
-        let evictable = self.evictable.lock().expect("governor lock");
+        let leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        let evictable = self.evictable.lock().unwrap_or_else(|e| e.into_inner());
         evictable
             .iter()
             .flat_map(|h| h.lease_ids.iter())
@@ -326,14 +326,22 @@ impl ModelMemoryGovernor {
     pub fn add_measured_source(&self, measured: MeasuredSource) {
         self.extra_measured
             .write()
-            .expect("governor lock")
+            .unwrap_or_else(|e| e.into_inner())
             .push(measured);
     }
 
     /// Measured footprint of every budgeted process (`None` when nothing is measured).
     pub fn measured_total(&self) -> Option<i64> {
-        let main = self.measured.read().expect("governor lock").clone();
-        let extra = self.extra_measured.read().expect("governor lock").clone();
+        let main = self
+            .measured
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let extra = self
+            .extra_measured
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let values: Vec<i64> = std::iter::once(main())
             .chain(extra.iter().map(|m| m()))
             .flatten()
@@ -351,16 +359,20 @@ impl ModelMemoryGovernor {
 
     /// `release` without awaiting (nothing in it waits); used by drop guards.
     pub fn release_now(&self, lease_ids: &[Uuid]) {
-        let mut leases = self.leases.lock().expect("governor lock");
+        let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         for id in lease_ids {
             leases.shift_remove(id);
         }
-        let mut evictable = self.evictable.lock().expect("governor lock");
+        let mut evictable = self.evictable.lock().unwrap_or_else(|e| e.into_inner());
         evictable.retain(|h| h.lease_ids.iter().any(|id| leases.contains_key(id)));
     }
 
     pub async fn snapshot(&self) -> ResourceSnapshot {
-        let system = self.system.read().expect("governor lock").clone();
+        let system = self
+            .system
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let governor = match system {
             Some(g) => g.state().await,
             // No system governor wired (unit tests of this type): off, NOMINAL.
@@ -381,7 +393,7 @@ impl ModelMemoryGovernor {
             leases: self
                 .leases
                 .lock()
-                .expect("governor lock")
+                .unwrap_or_else(|e| e.into_inner())
                 .values()
                 .cloned()
                 .collect(),

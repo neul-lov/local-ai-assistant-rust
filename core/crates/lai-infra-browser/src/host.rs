@@ -239,7 +239,11 @@ impl SubprocessBrowserHost {
 
     /// Called (once per worker) after the worker process has gone.
     pub fn on_exit(&self, callback: impl Fn() + Send + Sync + 'static) {
-        self.inner.on_exit.lock().unwrap().push(Arc::new(callback));
+        self.inner
+            .on_exit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Arc::new(callback));
     }
 
     /// Kills a browser left behind by a core that did not shut down cleanly.
@@ -250,7 +254,11 @@ impl SubprocessBrowserHost {
 
 impl Inner {
     fn process(&self) -> Option<Process> {
-        self.state.lock().unwrap().process.clone()
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .process
+            .clone()
     }
 
     fn alive(&self) -> bool {
@@ -293,7 +301,12 @@ impl Inner {
     }
 
     fn cleanup_files(&self) {
-        let profile = self.state.lock().unwrap().profile_dir.clone();
+        let profile = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .profile_dir
+            .clone();
         if let Some(profile) = profile {
             let _ = std::fs::remove_dir_all(profile);
         }
@@ -304,7 +317,7 @@ impl Inner {
         let pending: Vec<Reply> = self
             .pending
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .drain()
             .map(|(_, v)| v)
             .collect();
@@ -314,7 +327,11 @@ impl Inner {
     }
 
     fn take_hello(&self) -> Option<Reply> {
-        self.state.lock().unwrap().hello.take()
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .hello
+            .take()
     }
 
     async fn read_events(
@@ -345,7 +362,11 @@ impl Inner {
         }
         self.kill_group(process.pid);
         self.cleanup_files();
-        let callbacks = self.on_exit.lock().unwrap().clone();
+        let callbacks = self
+            .on_exit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         for callback in callbacks {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback()));
         }
@@ -368,9 +389,12 @@ impl Inner {
             }
             Some("result") | Some("error") => {
                 let id = event.get("id").and_then(py_int).unwrap_or(-1);
-                let reply = u64::try_from(id)
-                    .ok()
-                    .and_then(|id| self.pending.lock().unwrap().remove(&id));
+                let reply = u64::try_from(id).ok().and_then(|id| {
+                    self.pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&id)
+                });
                 if let Some(reply) = reply {
                     let _ = reply.send(Ok(event));
                 }
@@ -401,7 +425,10 @@ impl Inner {
             .mode(0o700)
             .create(&profile)
             .map_err(|e| unavailable(e, &profile))?;
-        self.state.lock().unwrap().profile_dir = Some(profile.clone());
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .profile_dir = Some(profile.clone());
         let spawned = self.spawn_worker(&profile);
         let (mut child, events) = match spawned {
             Ok(spawned) => spawned,
@@ -434,15 +461,18 @@ impl Inner {
         }
         let (hello_tx, hello_rx) = oneshot::channel();
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.process = Some(process.clone());
             state.hello = Some(hello_tx);
         }
         let reader = tokio::spawn(self.clone().read_events(events, process));
-        self.state.lock().unwrap().reader_task = Some(reader);
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reader_task = Some(reader);
         let failure = match tokio::time::timeout(STARTUP_TIMEOUT, hello_rx).await {
             Ok(Ok(Ok(hello))) => return Ok(hello),
-            Ok(Ok(Err(err))) => err.message,
+            Ok(Ok(Err(err))) => err.into_message(),
             Ok(Err(_)) => "the browser worker exited during startup".to_string(),
             Err(_) => "the browser did not start in time".to_string(),
         };
@@ -515,7 +545,10 @@ impl Inner {
             serde_json::to_vec(&message).map_err(|e| LaiError::internal(e.to_string()))?;
         line.push(b'\n');
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(cmd_id, tx);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(cmd_id, tx);
         let written = {
             let mut stdin = self.stdin.lock().await;
             match stdin.as_mut() {
@@ -539,7 +572,10 @@ impl Inner {
                 }
             }
         };
-        self.pending.lock().unwrap().remove(&cmd_id);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&cmd_id);
         let reply = reply?;
         if reply.get("ev").and_then(Value::as_str) == Some("error") {
             let details = match reply.get("details") {
@@ -579,14 +615,22 @@ impl Inner {
         }
         self.kill_group(process.pid);
         process.wait(Duration::from_secs(5)).await;
-        let reader = self.state.lock().unwrap().reader_task.take();
+        let reader = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reader_task
+            .take();
         if let Some(mut reader) = reader {
             if tokio::time::timeout(Duration::from_secs(5), &mut reader)
                 .await
                 .is_err()
             {
                 // still running: leave it to finish on its own
-                self.state.lock().unwrap().reader_task = Some(reader);
+                self.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .reader_task = Some(reader);
             }
         }
         self.fail_pending("the browser was stopped");

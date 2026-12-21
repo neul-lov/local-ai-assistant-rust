@@ -52,24 +52,27 @@ impl LifecycleManager {
     }
 
     pub fn states(&self) -> IndexMap<String, ComponentState> {
-        self.states.lock().expect("lifecycle lock").clone()
+        self.states
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn state(&self, name: &str) -> ComponentState {
-        self.states.lock().expect("lifecycle lock")[name]
+        self.states.lock().unwrap_or_else(|e| e.into_inner())[name]
     }
 
     fn set_state(&self, name: &str, state: ComponentState) {
         self.states
             .lock()
-            .expect("lifecycle lock")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(name.to_string(), state);
     }
 
     pub fn uptime_seconds(&self) -> f64 {
         self.started_at
             .lock()
-            .expect("lifecycle lock")
+            .unwrap_or_else(|e| e.into_inner())
             .map_or(0.0, |t| t.elapsed().as_secs_f64())
     }
 
@@ -106,7 +109,7 @@ impl LifecycleManager {
             self.set_state(&name, ComponentState::Running);
             started.push(component.clone());
         }
-        *self.started_at.lock().expect("lifecycle lock") = Some(Instant::now());
+        *self.started_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         let names: Vec<&str> = started.iter().map(|c| c.name()).collect();
         log::info!("lifecycle.started components={names:?}");
         Ok(())
@@ -127,7 +130,7 @@ impl LifecycleManager {
             .cloned()
             .collect();
         let errors = self.stop_components(&to_stop).await;
-        *self.started_at.lock().expect("lifecycle lock") = None;
+        *self.started_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if !errors.is_empty() {
             return Err(LaiError::lifecycle("one or more components failed to stop")
                 .detail("errors", json_list(errors)));
@@ -249,13 +252,13 @@ impl Component for AuditLifecycleMarker {
                 )
                 .await?;
         }
-        *self.running.lock().expect("marker lock") = true;
+        *self.running.lock().unwrap_or_else(|e| e.into_inner()) = true;
         Ok(())
     }
 
     async fn stop(&self) -> LaiResult<()> {
         {
-            let mut running = self.running.lock().expect("marker lock");
+            let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
             if !*running {
                 return Ok(());
             }
@@ -272,7 +275,7 @@ impl Component for AuditLifecycleMarker {
 
     async fn check_health(&self) -> HealthCheck {
         HealthCheck {
-            healthy: *self.running.lock().expect("marker lock"),
+            healthy: *self.running.lock().unwrap_or_else(|e| e.into_inner()),
             detail: None,
         }
     }

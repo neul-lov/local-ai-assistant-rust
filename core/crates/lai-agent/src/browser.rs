@@ -230,7 +230,7 @@ impl Session {
 type SessionRef = Arc<Mutex<Session>>;
 
 fn lock(session: &SessionRef) -> std::sync::MutexGuard<'_, Session> {
-    session.lock().expect("browser session lock")
+    session.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Keeps a session marked busy while a worker call runs (also when the call is cancelled).
@@ -329,7 +329,7 @@ impl BrowserManager {
         self.inner
             .on_closed
             .lock()
-            .expect("browser callbacks lock")
+            .unwrap_or_else(|e| e.into_inner())
             .push(callback);
     }
 
@@ -342,7 +342,11 @@ impl BrowserManager {
     }
 
     fn host(&self) -> Option<Arc<dyn BrowserWorkerHost>> {
-        self.inner.host.lock().expect("browser host lock").clone()
+        self.inner
+            .host
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn set_host(
@@ -350,13 +354,16 @@ impl BrowserManager {
         host: Option<Arc<dyn BrowserWorkerHost>>,
     ) -> Option<Arc<dyn BrowserWorkerHost>> {
         std::mem::replace(
-            &mut *self.inner.host.lock().expect("browser host lock"),
+            &mut *self.inner.host.lock().unwrap_or_else(|e| e.into_inner()),
             host,
         )
     }
 
     fn session_map(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, SessionRef>> {
-        self.inner.sessions.lock().expect("browser sessions lock")
+        self.inner
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     fn all_sessions(&self) -> Vec<SessionRef> {
@@ -397,7 +404,11 @@ impl BrowserManager {
             if host.alive() {
                 if let Some(pid) = host.pid() {
                     measured = (self.inner.footprint)(pid);
-                    *self.inner.last_measured.lock().expect("measure lock") = measured;
+                    *self
+                        .inner
+                        .last_measured
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = measured;
                 }
             }
         }
@@ -464,7 +475,11 @@ impl BrowserManager {
         let host = factory();
         host.start().await?;
         self.set_host(Some(host.clone()));
-        *self.inner.policy_key.lock().expect("policy lock") = None;
+        *self
+            .inner
+            .policy_key
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         self.sync_policy(&host).await?;
         self.audit_event(
             "browser.worker_start",
@@ -477,7 +492,12 @@ impl BrowserManager {
 
     async fn sync_policy(&self, host: &Arc<dyn BrowserWorkerHost>) -> LaiResult<()> {
         let key = (self.allowed_list(), self.blocked_list());
-        let current = self.inner.policy_key.lock().expect("policy lock").clone();
+        let current = self
+            .inner
+            .policy_key
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if current.as_ref() != Some(&key) {
             host.call(
                 "configure",
@@ -485,7 +505,11 @@ impl BrowserManager {
                 json_map! {"allowed" => key.0.clone(), "blocked" => key.1.clone()},
             )
             .await?;
-            *self.inner.policy_key.lock().expect("policy lock") = Some(key);
+            *self
+                .inner
+                .policy_key
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(key);
         }
         Ok(())
     }
@@ -627,7 +651,7 @@ impl BrowserManager {
             .inner
             .on_closed
             .lock()
-            .expect("browser callbacks lock")
+            .unwrap_or_else(|e| e.into_inner())
             .clone();
         for callback in callbacks {
             let _ = AssertUnwindSafe(callback(session_id, reason.to_string()))
@@ -1077,7 +1101,11 @@ impl Component for BrowserManager {
         self.inner
             .stopping
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        let mut housekeeping = self.inner.housekeeping.lock().expect("housekeeping lock");
+        let mut housekeeping = self
+            .inner
+            .housekeeping
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if housekeeping.is_none() {
             *housekeeping = Some(tokio::spawn(housekeeping_loop(Arc::downgrade(&self.inner))));
         }
@@ -1092,7 +1120,7 @@ impl Component for BrowserManager {
             .inner
             .housekeeping
             .lock()
-            .expect("housekeeping lock")
+            .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some(task) = task {
             task.abort();

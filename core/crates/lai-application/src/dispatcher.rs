@@ -84,7 +84,7 @@ impl RequestRouter {
                 "{message_type} is handled by the transport, not dispatched"
             )));
         }
-        let mut handlers = self.handlers.write().expect("router lock");
+        let mut handlers = self.handlers.write().unwrap_or_else(|e| e.into_inner());
         if handlers.contains_key(known) {
             return Err(LaiError::internal(format!(
                 "handler already registered for {message_type}"
@@ -97,7 +97,7 @@ impl RequestRouter {
     pub fn registered_types(&self) -> BTreeSet<&'static str> {
         self.handlers
             .read()
-            .expect("router lock")
+            .unwrap_or_else(|e| e.into_inner())
             .keys()
             .copied()
             .collect()
@@ -112,7 +112,7 @@ impl RequestRouter {
         let handler = self
             .handlers
             .read()
-            .expect("router lock")
+            .unwrap_or_else(|e| e.into_inner())
             .get(request.message_type())
             .cloned();
         let Some(handler) = handler else {
