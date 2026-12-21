@@ -37,6 +37,7 @@ struct FakeBackend {
     permissions: Mutex<AutomationPermissionState>,
     fail: Mutex<Option<(String, ErrorCode)>>,
     running: AtomicBool,
+    shortcut_timeouts: Mutex<Vec<f64>>,
 }
 
 impl FakeBackend {
@@ -115,7 +116,13 @@ impl AutomationBackend for FakeBackend {
         self.record("create_note", json!({"title": title, "body": body}))?;
         Ok(json!({"note_id": "x-coredata://fake/1", "title": title}))
     }
-    async fn run_shortcut(&self, name: &str, input: Option<&str>) -> LaiResult<JsonValue> {
+    async fn run_shortcut(
+        &self,
+        name: &str,
+        input: Option<&str>,
+        timeout_seconds: f64,
+    ) -> LaiResult<JsonValue> {
+        self.shortcut_timeouts.lock().unwrap().push(timeout_seconds);
         self.record("run_shortcut", json!({"name": name, "input": input}))?;
         Ok(json!({"ran": true, "name": name}))
     }
@@ -229,12 +236,7 @@ fn ctx() -> ToolContext {
         session_id: None,
         task_id: Some(task),
     };
-    ToolContext::new(
-        task,
-        principal,
-        ALL.iter().map(|s| s.to_string()),
-        "test",
-    )
+    ToolContext::new(task, principal, ALL.iter().map(|s| s.to_string()), "test")
 }
 
 fn allow_all(p: &PendingApproval) -> Option<(GrantScope, bool)> {
@@ -260,7 +262,11 @@ async fn list_tools_are_read_only_and_untrusted_without_approval() {
     let stack = Stack::new(10.0, 0.05).await;
     let seen = stack.approver(allow_all);
     let mut c = ctx();
-    let apps = stack.tools.call("list_apps", &json!({}), &mut c).await.unwrap();
+    let apps = stack
+        .tools
+        .call("list_apps", &json!({}), &mut c)
+        .await
+        .unwrap();
     assert!(apps.ok && apps.untrusted, "{apps:?}");
     assert_eq!(apps.result["apps"][0]["bundle_id"], "com.apple.Notes");
     let shortcuts = stack
@@ -270,9 +276,17 @@ async fn list_tools_are_read_only_and_untrusted_without_approval() {
         .unwrap();
     assert!(shortcuts.ok && shortcuts.untrusted, "{shortcuts:?}");
     assert_eq!(shortcuts.result["shortcuts"][0]["name"], "집중 모드");
-    assert!(seen.lock().unwrap().is_empty(), "read-only tools ask nothing");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "read-only tools ask nothing"
+    );
     assert!(stack.grants().await.is_empty());
-    let ops: Vec<String> = stack.backend.calls().iter().map(|(o, _)| o.clone()).collect();
+    let ops: Vec<String> = stack
+        .backend
+        .calls()
+        .iter()
+        .map(|(o, _)| o.clone())
+        .collect();
     assert_eq!(ops, ["list_apps", "list_shortcuts"]);
 }
 
@@ -319,21 +333,31 @@ async fn open_app_requires_a_grant_for_that_app_and_remembers_it() {
         .await
         .unwrap();
     assert!(again.ok);
-    assert_eq!(seen.lock().unwrap().len(), 1, "the grant covers the second call");
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "the grant covers the second call"
+    );
     // another app is a different resource and asks again
     let other = stack
         .tools
-        .call("open_app", &json!({"bundle_id": "com.apple.Calculator"}), &mut c)
+        .call(
+            "open_app",
+            &json!({"bundle_id": "com.apple.Calculator"}),
+            &mut c,
+        )
         .await
         .unwrap();
     assert!(other.ok);
     assert_eq!(seen.lock().unwrap().len(), 2);
-    assert_eq!(seen.lock().unwrap()[1].resource.as_deref(), Some("app:com.apple.Calculator"));
+    assert_eq!(
+        seen.lock().unwrap()[1].resource.as_deref(),
+        Some("app:com.apple.Calculator")
+    );
     let grants = stack.grants().await;
     assert_eq!(grants.len(), 2);
-    assert!(grants
-        .iter()
-        .all(|g| g.capability == Capability::AppControl && g.resource.as_deref().unwrap_or("").starts_with("app:")));
+    assert!(grants.iter().all(|g| g.capability == Capability::AppControl
+        && g.resource.as_deref().unwrap_or("").starts_with("app:")));
     let calls = stack.backend.calls();
     assert_eq!(calls.len(), 3);
     assert_eq!(calls[0].0, "open_app");
@@ -371,8 +395,20 @@ async fn create_note_shows_title_and_body_before_approval() {
     assert!(again.ok);
     assert_eq!(seen.lock().unwrap().len(), 1);
     let calls = stack.backend.calls();
-    assert_eq!(calls[0], ("create_note".to_string(), json!({"title": "회의 메모", "body": "결론: 금요일에 배포"})));
-    assert_eq!(calls[1], ("create_note".to_string(), json!({"title": "두 번째", "body": ""})));
+    assert_eq!(
+        calls[0],
+        (
+            "create_note".to_string(),
+            json!({"title": "회의 메모", "body": "결론: 금요일에 배포"})
+        )
+    );
+    assert_eq!(
+        calls[1],
+        (
+            "create_note".to_string(),
+            json!({"title": "두 번째", "body": ""})
+        )
+    );
 }
 
 #[tokio::test]
@@ -382,7 +418,11 @@ async fn run_shortcut_needs_a_fresh_confirmed_approval_every_time_and_no_grant_c
     let mut c = ctx();
     let args = json!({"name": "집중 모드", "input": "스탠드업 시작"});
     for _ in 0..2 {
-        let out = stack.tools.call("run_shortcut", &args, &mut c).await.unwrap();
+        let out = stack
+            .tools
+            .call("run_shortcut", &args, &mut c)
+            .await
+            .unwrap();
         assert!(out.ok && out.untrusted, "{out:?}");
         assert_eq!(out.result["output"]["ran"], true);
     }
@@ -401,12 +441,21 @@ async fn run_shortcut_needs_a_fresh_confirmed_approval_every_time_and_no_grant_c
         "a confirmed shortcut run leaves no grant behind"
     );
     assert_eq!(stack.backend.calls().len(), 2);
+    // Each run is bounded by what is left of its tool call (30 s here) minus the stop margin,
+    // so the helper stops a long Shortcut before the call is reported as timed out.
+    for t in stack.backend.shortcut_timeouts.lock().unwrap().iter() {
+        assert!(*t > 20.0 && *t <= 26.0, "{t}");
+    }
 
     // Denied: the shortcut does not run.
     let stack = Stack::new(10.0, 0.05).await;
     let seen = stack.approver(deny_all);
     let mut c = ctx();
-    let out = stack.tools.call("run_shortcut", &args, &mut c).await.unwrap();
+    let out = stack
+        .tools
+        .call("run_shortcut", &args, &mut c)
+        .await
+        .unwrap();
     assert!(!out.ok);
     assert_eq!(out.error_code, Some(ToolErrorCode::PermissionDenied));
     assert!(stack.backend.calls().is_empty());
@@ -424,8 +473,15 @@ async fn user_active_fails_the_call_without_touching_the_backend() {
     assert_eq!(out.error_code, Some(ToolErrorCode::UserActive));
     let message = out.error.clone().unwrap();
     assert!(message.contains("USER_ACTIVE"), "{message}");
-    assert!(stack.backend.calls().is_empty(), "nothing ran while the user was active");
-    assert_eq!(seen.lock().unwrap().len(), 1, "the approval was asked before the gate");
+    assert!(
+        stack.backend.calls().is_empty(),
+        "nothing ran while the user was active"
+    );
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "the approval was asked before the gate"
+    );
 
     // The user stops: the already granted app runs on the next call.
     stack.backend.set_idle(10.0);
@@ -462,14 +518,22 @@ async fn strict_arguments_unknown_tools_and_backend_errors() {
     assert_eq!(out.error_code, Some(ToolErrorCode::InvalidArguments));
     let out = stack
         .tools
-        .call("run_shortcut", &json!({"name": "집중 모드", "input": "가".repeat(4001)}), &mut c)
+        .call(
+            "run_shortcut",
+            &json!({"name": "집중 모드", "input": "가".repeat(4001)}),
+            &mut c,
+        )
         .await
         .unwrap();
     assert_eq!(out.error_code, Some(ToolErrorCode::InvalidArguments));
     // There is no arbitrary-script tool at all.
     let out = stack
         .tools
-        .call("run_applescript", &json!({"script": "do shell script \"id\""}), &mut c)
+        .call(
+            "run_applescript",
+            &json!({"script": "do shell script \"id\""}),
+            &mut c,
+        )
         .await
         .unwrap();
     assert!(!out.ok);
@@ -479,7 +543,9 @@ async fn strict_arguments_unknown_tools_and_backend_errors() {
 
     // A permission refused by macOS is reported as PERMISSION_DENIED; a missing app as
     // AUTOMATION_UNAVAILABLE.
-    stack.backend.fail_with("open_app", ErrorCode::PermissionDenied);
+    stack
+        .backend
+        .fail_with("open_app", ErrorCode::PermissionDenied);
     let out = stack
         .tools
         .call("open_app", &json!({"bundle_id": "com.apple.Notes"}), &mut c)

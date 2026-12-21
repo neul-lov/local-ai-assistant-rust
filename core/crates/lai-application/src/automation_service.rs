@@ -25,14 +25,14 @@ use uuid::Uuid;
 use lai_contracts::audit::{AuditEvent, AuditOutcome, AuditSink};
 use lai_contracts::base::{utc_now, Timestamp};
 use lai_contracts::components::automation::{
-    adapter_catalog, is_valid_permission_target, parse_action_arguments, AutomationActionId,
-    AutomationAdapter, AutomationArgs, AutomationBackend, AutomationGateState,
-    AutomationPermissionState, AutomationRequest, AutomationResult, AutomationStatus, AppInfo,
-    ShortcutInfo,
+    adapter_catalog, is_valid_permission_target, parse_action_arguments, AppInfo,
+    AutomationActionId, AutomationAdapter, AutomationArgs, AutomationBackend, AutomationGateState,
+    AutomationPermissionState, AutomationRequest, AutomationResult, AutomationStatus, ShortcutInfo,
+    SHORTCUT_MAX_RUN_SECONDS, SHORTCUT_MIN_RUN_SECONDS, SHORTCUT_STOP_MARGIN_SECONDS,
 };
 use lai_contracts::errors::{ErrorCode, LaiError, LaiResult};
-use lai_contracts::lifecycle::{Component, HealthCheck};
 use lai_contracts::json_map;
+use lai_contracts::lifecycle::{Component, HealthCheck};
 
 /// Default `automation.user_pause_seconds`.
 pub const DEFAULT_USER_PAUSE_SECONDS: f64 = 2.0;
@@ -118,6 +118,24 @@ fn remap_backend_error(mut err: LaiError) -> LaiError {
         _ => {}
     }
     err
+}
+
+/// How long a Shortcut may run: what is left of `budget` after `elapsed` (the wait for the user
+/// to pause), minus a margin for the helper to stop it and answer, at most
+/// [`SHORTCUT_MAX_RUN_SECONDS`]. Too little left is a `TIMEOUT` before anything runs.
+pub fn shortcut_timeout(budget: Option<Duration>, elapsed: Duration) -> LaiResult<f64> {
+    let Some(budget) = budget else {
+        return Ok(SHORTCUT_MAX_RUN_SECONDS);
+    };
+    let left = budget.saturating_sub(elapsed).as_secs_f64() - SHORTCUT_STOP_MARGIN_SECONDS;
+    if left < SHORTCUT_MIN_RUN_SECONDS {
+        return Err(LaiError::timeout(
+            "not enough time is left in this tool call to run the shortcut; nothing was run",
+        )
+        .detail("reason", "shortcut_not_started")
+        .detail("seconds_left", left.max(0.0)));
+    }
+    Ok(left.min(SHORTCUT_MAX_RUN_SECONDS))
 }
 
 impl AutomationService {
@@ -266,6 +284,18 @@ impl AutomationService {
     /// an `app.control` grant, run_shortcut a fresh confirmed approval); this method is the
     /// allowlist, argument validation, activity gate and native call.
     pub async fn execute(&self, request: AutomationRequest) -> LaiResult<AutomationResult> {
+        self.execute_within(request, None).await
+    }
+
+    /// `execute` within `budget` (the caller's own time limit, e.g. a tool call's). A Shortcut is
+    /// started only with enough time left, and the helper terminates it before the budget ends,
+    /// so it never keeps running after the caller has given up on it.
+    pub async fn execute_within(
+        &self,
+        request: AutomationRequest,
+        budget: Option<Duration>,
+    ) -> LaiResult<AutomationResult> {
+        let started = Instant::now();
         let action = request.action;
         // Validate the allowlist and the strict argument model before touching anything.
         let args = parse_action_arguments(action, &request.arguments)?;
@@ -287,7 +317,22 @@ impl AutomationService {
                 AutomationArgs::OpenApp(a) => backend.open_app(&a.bundle_id).await,
                 AutomationArgs::CreateNote(a) => backend.create_note(&a.title, &a.body).await,
                 AutomationArgs::RunShortcut(a) => {
-                    backend.run_shortcut(&a.name, a.input.as_deref()).await
+                    let timeout = match shortcut_timeout(budget, started.elapsed()) {
+                        Ok(timeout) => timeout,
+                        Err(err) => {
+                            self.audit_action(
+                                action,
+                                request.task_id,
+                                AuditOutcome::Failure,
+                                Some(err.code.as_str()),
+                            )
+                            .await;
+                            return Err(err);
+                        }
+                    };
+                    backend
+                        .run_shortcut(&a.name, a.input.as_deref(), timeout)
+                        .await
                 }
             };
             match result {
@@ -449,10 +494,10 @@ impl AutomationService {
         actor: &str,
     ) -> LaiResult<AutomationPermissionState> {
         if !is_valid_permission_target(target) {
-            return Err(
-                LaiError::validation("target must be `accessibility` or a bundle identifier")
-                    .detail("target", target.to_string()),
-            );
+            return Err(LaiError::validation(
+                "target must be `accessibility` or a bundle identifier",
+            )
+            .detail("target", target.to_string()));
         }
         let backend = self.backend()?.clone();
         if backend.executable().is_none() {
@@ -465,12 +510,16 @@ impl AutomationService {
         self.inner
             .audit
             .record(
-                AuditEvent::new("automation.permission_requested", actor, AuditOutcome::Success)
-                    .with_details(json_map! {
-                        "target" => target.to_string(),
-                        "accessibility" => state.accessibility,
-                        "automation_targets" => state.automation_targets.clone(),
-                    }),
+                AuditEvent::new(
+                    "automation.permission_requested",
+                    actor,
+                    AuditOutcome::Success,
+                )
+                .with_details(json_map! {
+                    "target" => target.to_string(),
+                    "accessibility" => state.accessibility,
+                    "automation_targets" => state.automation_targets.clone(),
+                }),
             )
             .await?;
         Ok(state)
@@ -495,15 +544,23 @@ impl AutomationService {
         let _ = self
             .inner
             .audit
-            .record(
-                AuditEvent::new("automation.execute", ACTOR, outcome).with_details(details),
-            )
+            .record(AuditEvent::new("automation.execute", ACTOR, outcome).with_details(details))
             .await;
     }
 
-    async fn audit_denied(&self, action: AutomationActionId, task_id: Option<Uuid>, err: &LaiError) {
-        self.audit_action(action, task_id, AuditOutcome::Denied, Some(err.code.as_str()))
-            .await;
+    async fn audit_denied(
+        &self,
+        action: AutomationActionId,
+        task_id: Option<Uuid>,
+        err: &LaiError,
+    ) {
+        self.audit_action(
+            action,
+            task_id,
+            AuditOutcome::Denied,
+            Some(err.code.as_str()),
+        )
+        .await;
     }
 }
 

@@ -97,13 +97,13 @@ pub trait AgentGoalRunner: Send + Sync {
         request: AgentGoalRequest,
         on_started: AgentStartedHook,
     ) -> LaiResult<AgentGoalOutcome>;
-    async fn resume_goal(
-        &self,
-        agent_task_id: Uuid,
-        actor: &str,
-    ) -> LaiResult<AgentGoalOutcome>;
+    async fn resume_goal(&self, agent_task_id: Uuid, actor: &str) -> LaiResult<AgentGoalOutcome>;
     /// The agent task already created for this scheduled run (`scheduler_run_id`), if any.
     async fn agent_task_for_run(&self, scheduler_run_id: Uuid) -> LaiResult<Option<Uuid>>;
+    /// Cancel the agent task of this scheduled run (the user cancelled the scheduled run, or it
+    /// went over `max_runtime_seconds`). Waiting on a goal never cancels it by itself: when the
+    /// core stops, the agent task is left to be interrupted and resumed on the next start.
+    async fn cancel_goal(&self, scheduler_run_id: Uuid, actor: &str) -> LaiResult<()>;
 }
 
 // --------------------------------------------------------------------------- dependencies
@@ -254,10 +254,8 @@ impl SchedulerService {
         let now = self.now();
         if let Some(run_at) = spec.trigger.run_at {
             if run_at <= now {
-                return Err(
-                    LaiError::validation("run_at must be in the future")
-                        .detail("run_at", run_at.to_wire()),
-                );
+                return Err(LaiError::validation("run_at must be in the future")
+                    .detail("run_at", run_at.to_wire()));
             }
         }
         let next = next_occurrence(&spec.trigger, now).ok_or_else(|| {
@@ -375,10 +373,8 @@ impl SchedulerService {
         if trigger_changed && !task.paused && !running {
             if let Some(run_at) = task.spec.trigger.run_at {
                 if run_at <= now {
-                    return Err(
-                        LaiError::validation("run_at must be in the future")
-                            .detail("run_at", run_at.to_wire()),
-                    );
+                    return Err(LaiError::validation("run_at must be in the future")
+                        .detail("run_at", run_at.to_wire()));
                 }
             }
             task.next_run_at = next_occurrence(&task.spec.trigger, now);
@@ -472,7 +468,10 @@ impl SchedulerService {
     }
 
     pub async fn runs(&self, task_id: Option<Uuid>, limit: i64) -> LaiResult<Vec<TaskRun>> {
-        self.inner.store.list_runs(task_id, limit.clamp(1, 200)).await
+        self.inner
+            .store
+            .list_runs(task_id, limit.clamp(1, 200))
+            .await
     }
 
     // ------------------------------------------------------------------ recovery
@@ -794,7 +793,8 @@ impl SchedulerService {
         let me = self.clone();
         let task_for_run = task.clone();
         let handle = tokio::spawn(async move {
-            me.execute_run(task_for_run, run, rx, dashboard_cancel).await;
+            me.execute_run(task_for_run, run, rx, dashboard_cancel)
+                .await;
         });
         // Insert while still holding the lock: the spawned run removes itself under the same
         // lock when it finishes, so a run that finishes immediately cannot leave a stale entry.
@@ -865,6 +865,10 @@ impl SchedulerService {
             TrackOptions::new(None, Some(ACTOR)).cancel(cancel),
         );
         let max_runtime = Duration::from_secs(task.spec.max_runtime_seconds.max(1) as u64);
+        // Set when the run ends early on purpose (cancelled, or over its runtime limit): then an
+        // `agent_goal` run's agent task is cancelled too. A core stop aborts this future instead
+        // and leaves the agent task to be interrupted and resumed.
+        let mut stopped_early = false;
         let outcome = {
             let run_future = self.run_kind(&task, &run);
             tokio::pin!(run_future);
@@ -873,12 +877,18 @@ impl SchedulerService {
             };
             tokio::select! {
                 biased;
-                _ = wait_cancel => RunOutcome::Cancelled,
+                _ = wait_cancel => {
+                    stopped_early = true;
+                    RunOutcome::Cancelled
+                }
                 result = tokio::time::timeout(max_runtime, &mut run_future) => match result {
-                    Err(_) => RunOutcome::Failed(format!(
-                        "the task exceeded its max_runtime_seconds ({})",
-                        task.spec.max_runtime_seconds
-                    )),
+                    Err(_) => {
+                        stopped_early = true;
+                        RunOutcome::Failed(format!(
+                            "the task exceeded its max_runtime_seconds ({})",
+                            task.spec.max_runtime_seconds
+                        ))
+                    }
                     Ok(Ok(outcome)) => outcome,
                     Ok(Err(err)) => {
                         if err.code == ErrorCode::Cancelled {
@@ -890,6 +900,16 @@ impl SchedulerService {
                 },
             }
         };
+        if stopped_early && task.spec.kind == "agent_goal" {
+            if let Some(runner) = &self.inner.agent_runner {
+                if let Err(err) = runner.cancel_goal(run.id, ACTOR).await {
+                    warn!(
+                        target: "lai_core.application.scheduler",
+                        "could not cancel the agent task of run {}: {}", run.id, err.message
+                    );
+                }
+            }
+        }
         drop(guard);
         let finished = self.now();
         let task_id = task.id;
@@ -1052,7 +1072,13 @@ impl SchedulerService {
             RunOutcome::Succeeded(value) => {
                 self.inner
                     .store
-                    .finish_run(run.id, TaskRunStatus::Succeeded, finished, None, value.clone())
+                    .finish_run(
+                        run.id,
+                        TaskRunStatus::Succeeded,
+                        finished,
+                        None,
+                        value.clone(),
+                    )
                     .await?;
                 let mut updated = latest.clone();
                 updated.run_count += 1;
@@ -1216,7 +1242,8 @@ impl SchedulerService {
                     )
                     .await;
                 } else {
-                    self.finalize_failure(&latest, &run, error, finished).await?;
+                    self.finalize_failure(&latest, &run, error, finished)
+                        .await?;
                 }
             }
         }
@@ -1238,8 +1265,7 @@ impl SchedulerService {
         updated.last_error = Some(truncate_chars(&error, 2000));
         updated.updated_at = finished;
         if task.spec.trigger.is_recurring() {
-            updated.next_run_at =
-                next_after_slot(&task.spec.trigger, run.scheduled_for, finished);
+            updated.next_run_at = next_after_slot(&task.spec.trigger, run.scheduled_for, finished);
             updated.status = if updated.next_run_at.is_none() {
                 TaskStatus::Cancelled
             } else if updated.paused || !updated.spec.enabled {
@@ -1347,8 +1373,10 @@ impl Component for SchedulerService {
             task.abort();
             let _ = task.await;
         }
-        // Running executions are aborted; their run rows stay `running` so the next start
-        // recovers them as `interrupted` and retries/resumes (never duplicates).
+        // Running executions are aborted *without* their cancel signal: their run rows stay
+        // `running` and an `agent_goal` run's agent task is not cancelled (waiting on it never
+        // cancels it), so the next start recovers the run as `interrupted` and resumes the
+        // agent task (never duplicates, never loses it).
         let running: Vec<RunningRun> = self
             .inner
             .running
@@ -1358,7 +1386,6 @@ impl Component for SchedulerService {
             .map(|(_, r)| r)
             .collect();
         for run in running {
-            run.cancel.send_replace(true);
             run.handle.abort();
         }
         Ok(())

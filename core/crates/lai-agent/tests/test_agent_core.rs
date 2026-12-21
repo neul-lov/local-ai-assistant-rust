@@ -1153,12 +1153,18 @@ async fn scheduled_goal_persists_scheduler_run_id_even_when_the_link_hook_fails(
         .unwrap();
     assert_eq!(outcome.status, "succeeded");
     assert_eq!(outcome.answer.as_deref(), Some("정리 완료"));
-    let id = seen.lock().unwrap().expect("the hook received the started task id");
+    let id = seen
+        .lock()
+        .unwrap()
+        .expect("the hook received the started task id");
     assert_eq!(outcome.agent_task_id, id);
     let record = stack.store.get(id).await.unwrap().unwrap();
     assert_eq!(record.scheduler_run_id, Some(run_id));
     assert_eq!(runner.agent_task_for_run(run_id).await.unwrap(), Some(id));
-    assert_eq!(runner.agent_task_for_run(Uuid::new_v4()).await.unwrap(), None);
+    assert_eq!(
+        runner.agent_task_for_run(Uuid::new_v4()).await.unwrap(),
+        None
+    );
 }
 
 #[tokio::test]
@@ -1187,7 +1193,10 @@ async fn scheduled_agent_task_is_found_by_run_id_and_resumed_after_a_restart() {
     let restarted = stack.fresh_agent(lm);
     restarted.recover().await.unwrap();
     let runner = AgentSchedulerRunner::new(restarted.clone());
-    assert_eq!(runner.agent_task_for_run(run_id).await.unwrap(), Some(record.id));
+    assert_eq!(
+        runner.agent_task_for_run(run_id).await.unwrap(),
+        Some(record.id)
+    );
     let outcome = runner.resume_goal(record.id, "scheduler").await.unwrap();
     assert_eq!(outcome.agent_task_id, record.id);
     assert_eq!(outcome.status, "succeeded");
@@ -1195,4 +1204,70 @@ async fn scheduled_agent_task_is_found_by_run_id_and_resumed_after_a_restart() {
     let detail = restarted.get(record.id).await.unwrap();
     assert_eq!(detail.task.resume_count, 1);
     assert_eq!(restarted.list_tasks(None, 50).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn waiting_on_a_scheduled_goal_never_cancels_it_and_cancel_goal_does() {
+    // The scheduler aborts its wait when the core stops: the agent task must keep running (and
+    // then be interrupted by the agent shutdown, so it can be resumed), not be cancelled.
+    let stack = Stack::new();
+    *stack.lm.gate.lock().unwrap() = Some(Arc::new(Event::default()));
+    stack.lm.set_default(Reply::text(final_answer("never")));
+    let runner = Arc::new(AgentSchedulerRunner::new(stack.agent.clone()));
+    let run_id = Uuid::new_v4();
+    let request = move || AgentGoalRequest {
+        scheduler_run_id: run_id,
+        goal: "예약된 정리".into(),
+        session_id: None,
+        allowed_tools: Some(vec![]),
+        max_steps: Some(4),
+        actor: "scheduler".into(),
+    };
+    let hook: AgentStartedHook = Arc::new(|_| Box::pin(async { Ok(()) }));
+    let r = runner.clone();
+    let h = hook.clone();
+    let waiting = tokio::spawn(async move { r.run_goal(request(), h).await });
+    tokio::time::timeout(Duration::from_secs(5), stack.lm.entered.wait())
+        .await
+        .unwrap();
+    waiting.abort();
+    let _ = waiting.await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let id = runner
+        .agent_task_for_run(run_id)
+        .await
+        .unwrap()
+        .expect("task exists");
+    let record = stack.store.get(id).await.unwrap().unwrap();
+    assert!(
+        !record.status.is_terminal(),
+        "dropping the wait left the task running: {:?}",
+        record.status
+    );
+    stack.agent.shutdown().await.unwrap();
+    let record = stack.store.get(id).await.unwrap().unwrap();
+    assert_eq!(record.status, AgentTaskStatus::Interrupted);
+
+    // A deliberate cancel (scheduled run cancelled or over its limit) cancels the agent task.
+    let stack = Stack::new();
+    *stack.lm.gate.lock().unwrap() = Some(Arc::new(Event::default()));
+    stack.lm.set_default(Reply::text(final_answer("never")));
+    let runner = Arc::new(AgentSchedulerRunner::new(stack.agent.clone()));
+    let r = runner.clone();
+    let waiting = tokio::spawn(async move { r.run_goal(request(), hook).await });
+    tokio::time::timeout(Duration::from_secs(5), stack.lm.entered.wait())
+        .await
+        .unwrap();
+    runner.cancel_goal(run_id, "scheduler").await.unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome.status, "cancelled");
+    // No agent task for an unknown run: nothing to cancel, no error.
+    runner
+        .cancel_goal(Uuid::new_v4(), "scheduler")
+        .await
+        .unwrap();
 }

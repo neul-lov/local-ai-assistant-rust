@@ -34,6 +34,7 @@ struct FakeBackend {
     permissions: Mutex<AutomationPermissionState>,
     fail: Mutex<Option<(String, ErrorCode)>>,
     running: AtomicBool,
+    shortcut_timeouts: Mutex<Vec<f64>>,
 }
 
 impl FakeBackend {
@@ -67,7 +68,10 @@ impl FakeBackend {
     }
 
     fn record(&self, op: &str, args: JsonValue) -> LaiResult<()> {
-        self.calls.lock().unwrap().push((op.to_string(), args.clone()));
+        self.calls
+            .lock()
+            .unwrap()
+            .push((op.to_string(), args.clone()));
         if let Some((fail_op, code)) = self.fail.lock().unwrap().clone() {
             if fail_op == op {
                 return Err(LaiError::with_code(code, format!("{op} failed")));
@@ -127,7 +131,13 @@ impl AutomationBackend for FakeBackend {
         self.record("create_note", json!({"title": title, "body": body}))?;
         Ok(json!({"note_id": "x-coredata://fake/1", "title": title}))
     }
-    async fn run_shortcut(&self, name: &str, input: Option<&str>) -> LaiResult<JsonValue> {
+    async fn run_shortcut(
+        &self,
+        name: &str,
+        input: Option<&str>,
+        timeout_seconds: f64,
+    ) -> LaiResult<JsonValue> {
+        self.shortcut_timeouts.lock().unwrap().push(timeout_seconds);
         self.record("run_shortcut", json!({"name": name, "input": input}))?;
         Ok(json!({"ran": true, "name": name}))
     }
@@ -216,7 +226,9 @@ async fn the_allowlist_and_strict_arguments_are_enforced_before_any_call() {
     assert_eq!(backend.idle.load(Ordering::SeqCst), 3);
     let audits = audit.of_type("automation.execute");
     assert_eq!(audits.len(), 3, "one audit record per executed action");
-    assert!(audits.iter().all(|a| a.outcome == lai_contracts::audit::AuditOutcome::Success));
+    assert!(audits
+        .iter()
+        .all(|a| a.outcome == lai_contracts::audit::AuditOutcome::Success));
 }
 
 #[tokio::test]
@@ -236,7 +248,10 @@ async fn user_activity_pauses_automation_and_times_out_with_user_active() {
     assert!(started.elapsed() >= Duration::from_millis(100));
     // the action never ran, and the gate reports paused_for_user
     assert!(backend.calls().is_empty());
-    assert!(backend.idle.load(Ordering::SeqCst) >= 2, "kept polling for the user to stop");
+    assert!(
+        backend.idle.load(Ordering::SeqCst) >= 2,
+        "kept polling for the user to stop"
+    );
     let gate = svc.gate_state();
     assert!(gate.paused_for_user && gate.user_active);
     assert!(gate.paused_until.is_some());
@@ -295,7 +310,10 @@ async fn sleep_cancels_a_waiting_action_and_wake_restores_automation() {
     svc.on_sleep();
     let err = waiting.await.unwrap().unwrap_err();
     assert_eq!(err.code, ErrorCode::Suspended);
-    assert!(started.elapsed() < Duration::from_millis(500), "sleep interrupts the wait");
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "sleep interrupts the wait"
+    );
     // while asleep new actions are refused at once, nothing ran
     let err = svc
         .execute(request(
@@ -387,7 +405,9 @@ async fn status_and_permissions_report_helper_state() {
         .request_permission("com.apple.Calculator", "LocalAIAssistant")
         .await
         .unwrap();
-    assert!(state.automation_targets.contains(&"com.apple.Calculator".to_string()));
+    assert!(state
+        .automation_targets
+        .contains(&"com.apple.Calculator".to_string()));
     let err = svc
         .request_permission("bad target", "LocalAIAssistant")
         .await
@@ -397,4 +417,60 @@ async fn status_and_permissions_report_helper_state() {
     backend.set_default_idle(0.4);
     let status = svc.status().await;
     assert!(status.user_active);
+}
+
+#[tokio::test]
+async fn a_shortcut_runs_only_within_the_callers_time_budget() {
+    let backend = FakeBackend::new(10.0);
+    let (svc, _audit) = service(Some(backend.clone()), 1.0);
+    let run = || {
+        request(
+            AutomationActionId::RunShortcut,
+            json!({"name": "텍스트를 알림으로"}),
+        )
+    };
+
+    // No budget (an IPC caller): the helper's own maximum.
+    svc.execute(run()).await.unwrap();
+    // A budget: what is left, minus the margin the helper needs to stop it and answer.
+    svc.execute_within(run(), Some(Duration::from_secs(20)))
+        .await
+        .unwrap();
+    {
+        let timeouts = backend.shortcut_timeouts.lock().unwrap().clone();
+        assert_eq!(timeouts[0], 55.0);
+        assert!(timeouts[1] > 15.0 && timeouts[1] <= 16.0, "{timeouts:?}");
+    }
+    // Too little left: refused before anything runs.
+    let err = svc
+        .execute_within(run(), Some(Duration::from_secs(8)))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Timeout);
+    assert_eq!(err.details["reason"], "shortcut_not_started");
+    assert_eq!(
+        backend.shortcut_timeouts.lock().unwrap().len(),
+        2,
+        "not started"
+    );
+}
+
+#[test]
+fn shortcut_timeout_arithmetic() {
+    use lai_application::automation_service::shortcut_timeout;
+    assert_eq!(shortcut_timeout(None, Duration::ZERO).unwrap(), 55.0);
+    assert_eq!(
+        shortcut_timeout(Some(Duration::from_secs(30)), Duration::ZERO).unwrap(),
+        26.0
+    );
+    assert_eq!(
+        shortcut_timeout(Some(Duration::from_secs(30)), Duration::from_secs(22))
+            .unwrap_err()
+            .code,
+        ErrorCode::Timeout
+    );
+    assert_eq!(
+        shortcut_timeout(Some(Duration::from_secs(120)), Duration::ZERO).unwrap(),
+        55.0
+    );
 }

@@ -22,7 +22,7 @@ use lai_application::scheduler_service::{
     SchedulerService,
 };
 use lai_application::tasks::TaskRegistry;
-use lai_contracts::base::{Timestamp, utc_now};
+use lai_contracts::base::{utc_now, Timestamp};
 use lai_contracts::components::native_ui::{
     NewUINotification, NotificationLevel, NotificationOutbox, UINotificationKind,
     UIPushNotification,
@@ -145,6 +145,8 @@ struct FakeRunner {
     resumed: Mutex<Vec<Uuid>>,
     /// Stands in for `agent_tasks.scheduler_run_id`: scheduled run id → agent task id.
     agent_tasks: Mutex<HashMap<Uuid, Uuid>>,
+    /// Scheduled runs whose agent task the scheduler cancelled on purpose.
+    cancelled_runs: Mutex<Vec<Uuid>>,
 }
 
 impl FakeRunner {
@@ -157,6 +159,7 @@ impl FakeRunner {
             started: Mutex::new(Vec::new()),
             resumed: Mutex::new(Vec::new()),
             agent_tasks: Mutex::new(HashMap::new()),
+            cancelled_runs: Mutex::new(Vec::new()),
         })
     }
 
@@ -164,7 +167,10 @@ impl FakeRunner {
     /// `agent_task_id` never written back.
     fn seed_agent_task(&self, scheduler_run_id: Uuid) -> Uuid {
         let id = Uuid::new_v4();
-        self.agent_tasks.lock().unwrap().insert(scheduler_run_id, id);
+        self.agent_tasks
+            .lock()
+            .unwrap()
+            .insert(scheduler_run_id, id);
         id
     }
 
@@ -205,7 +211,10 @@ impl AgentGoalRunner for FakeRunner {
         let scheduler_run_id = request.scheduler_run_id;
         self.started.lock().unwrap().push(request);
         let id = Uuid::new_v4();
-        self.agent_tasks.lock().unwrap().insert(scheduler_run_id, id);
+        self.agent_tasks
+            .lock()
+            .unwrap()
+            .insert(scheduler_run_id, id);
         on_started(id).await?;
         Ok(self.answer(id, false).await)
     }
@@ -216,7 +225,17 @@ impl AgentGoalRunner for FakeRunner {
     }
 
     async fn agent_task_for_run(&self, scheduler_run_id: Uuid) -> LaiResult<Option<Uuid>> {
-        Ok(self.agent_tasks.lock().unwrap().get(&scheduler_run_id).copied())
+        Ok(self
+            .agent_tasks
+            .lock()
+            .unwrap()
+            .get(&scheduler_run_id)
+            .copied())
+    }
+
+    async fn cancel_goal(&self, scheduler_run_id: Uuid, _actor: &str) -> LaiResult<()> {
+        self.cancelled_runs.lock().unwrap().push(scheduler_run_id);
+        Ok(())
     }
 }
 
@@ -294,9 +313,7 @@ impl Fx {
             store: store.clone(),
             settings: setting,
             on_battery: Arc::new(move || b.load(Ordering::SeqCst)),
-            backup: backup
-                .as_ref()
-                .map(|b| b.clone() as Arc<dyn BackupService>),
+            backup: backup.as_ref().map(|b| b.clone() as Arc<dyn BackupService>),
             notifications: Some(notifications),
             agent_runner: runner
                 .as_ref()
@@ -334,7 +351,11 @@ impl Fx {
         );
     }
 
-    async fn wait_run(&self, task_id: Uuid, status: TaskRunStatus) -> lai_contracts::components::scheduler::TaskRun {
+    async fn wait_run(
+        &self,
+        task_id: Uuid,
+        status: TaskRunStatus,
+    ) -> lai_contracts::components::scheduler::TaskRun {
         for _ in 0..300 {
             let runs = self.store.list_runs(Some(task_id), 10).await.unwrap();
             if let Some(run) = runs.iter().find(|r| r.status == status) {
@@ -347,11 +368,18 @@ impl Fx {
 }
 
 fn reminder_spec(title: &str, run_at: Timestamp) -> TaskSpec {
-    let mut spec = TaskSpec::new(title, "reminder", TaskTrigger {
-        run_at: Some(run_at),
-        ..TaskTrigger::default()
-    });
-    spec.arguments = json!({"title": title, "body": "본문"}).as_object().unwrap().clone();
+    let mut spec = TaskSpec::new(
+        title,
+        "reminder",
+        TaskTrigger {
+            run_at: Some(run_at),
+            ..TaskTrigger::default()
+        },
+    );
+    spec.arguments = json!({"title": title, "body": "본문"})
+        .as_object()
+        .unwrap()
+        .clone();
     spec
 }
 
@@ -374,14 +402,31 @@ async fn create_validates_allowlist_and_arguments() {
     assert_eq!(listed.len(), 1);
 
     // unknown kind
-    let mut bad = TaskSpec::new("x", "shell", TaskTrigger { interval_seconds: Some(60), ..TaskTrigger::default() });
+    let mut bad = TaskSpec::new(
+        "x",
+        "shell",
+        TaskTrigger {
+            interval_seconds: Some(60),
+            ..TaskTrigger::default()
+        },
+    );
     bad.arguments = json!({"command": "id"}).as_object().unwrap().clone();
     let err = fx.service.schedule(bad, "ui").await.unwrap_err();
     assert_eq!(err.code, ErrorCode::ValidationFailed);
 
     // invalid arguments for an allowlisted kind
-    let mut bad = TaskSpec::new("x", "reminder", TaskTrigger { interval_seconds: Some(60), ..TaskTrigger::default() });
-    bad.arguments = json!({"title": "", "body": "x"}).as_object().unwrap().clone();
+    let mut bad = TaskSpec::new(
+        "x",
+        "reminder",
+        TaskTrigger {
+            interval_seconds: Some(60),
+            ..TaskTrigger::default()
+        },
+    );
+    bad.arguments = json!({"title": "", "body": "x"})
+        .as_object()
+        .unwrap()
+        .clone();
     let err = fx.service.schedule(bad, "ui").await.unwrap_err();
     assert_eq!(err.code, ErrorCode::ValidationFailed);
 
@@ -394,24 +439,41 @@ async fn create_validates_allowlist_and_arguments() {
     assert_eq!(err.code, ErrorCode::ValidationFailed);
 
     // trigger with two kinds set, or none
-    let mut two = TaskSpec::new("x", "backup", TaskTrigger {
-        interval_seconds: Some(60),
-        cron: Some("0 9 * * *".into()),
-        ..TaskTrigger::default()
-    });
+    let mut two = TaskSpec::new(
+        "x",
+        "backup",
+        TaskTrigger {
+            interval_seconds: Some(60),
+            cron: Some("0 9 * * *".into()),
+            ..TaskTrigger::default()
+        },
+    );
     two.arguments = JsonMap::new();
-    assert_eq!(fx.service.schedule(two, "ui").await.unwrap_err().code, ErrorCode::ValidationFailed);
+    assert_eq!(
+        fx.service.schedule(two, "ui").await.unwrap_err().code,
+        ErrorCode::ValidationFailed
+    );
     let mut none = TaskSpec::new("x", "backup", TaskTrigger::default());
     none.arguments = JsonMap::new();
-    assert_eq!(fx.service.schedule(none, "ui").await.unwrap_err().code, ErrorCode::ValidationFailed);
+    assert_eq!(
+        fx.service.schedule(none, "ui").await.unwrap_err().code,
+        ErrorCode::ValidationFailed
+    );
 
     // bad cron expression is refused
-    let mut bad_cron = TaskSpec::new("x", "backup", TaskTrigger {
-        cron: Some("61 * * * *".into()),
-        ..TaskTrigger::default()
-    });
+    let mut bad_cron = TaskSpec::new(
+        "x",
+        "backup",
+        TaskTrigger {
+            cron: Some("61 * * * *".into()),
+            ..TaskTrigger::default()
+        },
+    );
     bad_cron.arguments = JsonMap::new();
-    assert_eq!(fx.service.schedule(bad_cron, "ui").await.unwrap_err().code, ErrorCode::ValidationFailed);
+    assert_eq!(
+        fx.service.schedule(bad_cron, "ui").await.unwrap_err().code,
+        ErrorCode::ValidationFailed
+    );
 
     // idempotency key: second create is CONFLICT and points at the first
     let mut spec = reminder_spec("한 번만", now.plus_seconds(3600.0));
@@ -422,11 +484,15 @@ async fn create_validates_allowlist_and_arguments() {
     assert_eq!(err.details["task_id"], first.id.to_string());
 
     // cron schedule in a timezone computes the next matching instant
-    let mut cron = TaskSpec::new("연말", "backup", TaskTrigger {
-        cron: Some("0 0 1 1 *".into()),
-        timezone: "UTC".into(),
-        ..TaskTrigger::default()
-    });
+    let mut cron = TaskSpec::new(
+        "연말",
+        "backup",
+        TaskTrigger {
+            cron: Some("0 0 1 1 *".into()),
+            timezone: "UTC".into(),
+            ..TaskTrigger::default()
+        },
+    );
     cron.arguments = JsonMap::new();
     let cron_task = fx.service.schedule(cron, "ui").await.unwrap();
     let next = cron_task.next_run_at.unwrap();
@@ -469,19 +535,37 @@ async fn update_pause_resume_and_cancel() {
         .is_none());
 
     // resume: a repeating task whose next time passed gets a fresh future slot
-    let mut interval = TaskSpec::new("반복", "backup", TaskTrigger {
-        interval_seconds: Some(3600),
-        ..TaskTrigger::default()
-    });
+    let mut interval = TaskSpec::new(
+        "반복",
+        "backup",
+        TaskTrigger {
+            interval_seconds: Some(3600),
+            ..TaskTrigger::default()
+        },
+    );
     interval.arguments = JsonMap::new();
     let rep = fx.service.schedule(interval, "ui").await.unwrap();
     fx.service
-        .update(TaskUpdate { task_id: rep.id, paused: Some(true), ..TaskUpdate::default() }, "ui")
+        .update(
+            TaskUpdate {
+                task_id: rep.id,
+                paused: Some(true),
+                ..TaskUpdate::default()
+            },
+            "ui",
+        )
         .await
         .unwrap();
     let resumed = fx
         .service
-        .update(TaskUpdate { task_id: rep.id, paused: Some(false), ..TaskUpdate::default() }, "ui")
+        .update(
+            TaskUpdate {
+                task_id: rep.id,
+                paused: Some(false),
+                ..TaskUpdate::default()
+            },
+            "ui",
+        )
         .await
         .unwrap();
     assert!(!resumed.paused && resumed.spec.enabled);
@@ -514,7 +598,12 @@ async fn update_pause_resume_and_cancel() {
                 task_id: task.id,
                 name: Some("새 이름".into()),
                 priority: Some(5),
-                arguments: Some(json!({"title": "바뀐 제목", "body": ""}).as_object().unwrap().clone()),
+                arguments: Some(
+                    json!({"title": "바뀐 제목", "body": ""})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
                 trigger: Some(TaskTrigger {
                     run_at: Some(Timestamp::now().plus_seconds(7200.0)),
                     ..TaskTrigger::default()
@@ -535,7 +624,12 @@ async fn update_pause_resume_and_cancel() {
         .update(
             TaskUpdate {
                 task_id: task.id,
-                arguments: Some(json!({"title": "x", "command": "id"}).as_object().unwrap().clone()),
+                arguments: Some(
+                    json!({"title": "x", "command": "id"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
                 ..TaskUpdate::default()
             },
             "ui",
@@ -555,7 +649,14 @@ async fn update_pause_resume_and_cancel() {
     );
     let err = fx
         .service
-        .update(TaskUpdate { task_id: task.id, name: Some("x".into()), ..TaskUpdate::default() }, "ui")
+        .update(
+            TaskUpdate {
+                task_id: task.id,
+                name: Some("x".into()),
+                ..TaskUpdate::default()
+            },
+            "ui",
+        )
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::Conflict);
@@ -585,8 +686,11 @@ async fn slot_claim_is_unique_across_concurrent_connections() {
     let barrier = Arc::new(tokio::sync::Barrier::new(8));
     let mut handles = Vec::new();
     for i in 0..8 {
-        let store: Arc<dyn lai_contracts::components::scheduler::SchedulerStore> =
-            if i % 2 == 0 { fx.store.clone() } else { store2.clone() };
+        let store: Arc<dyn lai_contracts::components::scheduler::SchedulerStore> = if i % 2 == 0 {
+            fx.store.clone()
+        } else {
+            store2.clone()
+        };
         let barrier = barrier.clone();
         handles.push(tokio::spawn(async move {
             barrier.wait().await;
@@ -628,12 +732,21 @@ async fn due_reminder_runs_once_and_notifies() {
     assert_eq!(done.run_count, 1);
     assert_eq!(done.next_run_at, None);
     assert_eq!(done.attempts, 1);
-    assert!(fx.outbox.notes().iter().any(|n| n.title == "물 마시기" && n.kind == UINotificationKind::System));
+    assert!(fx
+        .outbox
+        .notes()
+        .iter()
+        .any(|n| n.title == "물 마시기" && n.kind == UINotificationKind::System));
     let audit = fx.audit.of_type("scheduler.run");
     assert!(audit.iter().any(|e| e.details["status"] == "succeeded"));
     // running the same slot again is impossible
     let slot = run.scheduled_for;
-    assert!(fx.store.claim_slot(task.id, slot, 3, Timestamp::now()).await.unwrap().is_none());
+    assert!(fx
+        .store
+        .claim_slot(task.id, slot, 3, Timestamp::now())
+        .await
+        .unwrap()
+        .is_none());
     fx.service.stop().await.unwrap();
 }
 
@@ -643,18 +756,27 @@ async fn disabled_scheduler_runs_nothing_until_enabled() {
     fx.set("scheduler.enabled", json!(false));
     let task = fx
         .service
-        .schedule(reminder_spec("꺼짐", Timestamp::now().plus_seconds(0.1)), "ui")
+        .schedule(
+            reminder_spec("꺼짐", Timestamp::now().plus_seconds(0.1)),
+            "ui",
+        )
         .await
         .unwrap();
     fx.service.start().await.unwrap();
     fx.service.kick();
     tokio::time::sleep(Duration::from_millis(250)).await;
-    assert!(fx.store.list_runs(Some(task.id), 10).await.unwrap().is_empty());
+    assert!(fx
+        .store
+        .list_runs(Some(task.id), 10)
+        .await
+        .unwrap()
+        .is_empty());
     let still = fx.store.get_task(task.id).await.unwrap().unwrap();
     assert_eq!(still.status, TaskStatus::Scheduled);
 
     fx.set("scheduler.enabled", json!(true));
-    fx.service.settings_changed(&["scheduler.enabled".to_string()]);
+    fx.service
+        .settings_changed(&["scheduler.enabled".to_string()]);
     fx.wait_run(task.id, TaskRunStatus::Succeeded).await;
     fx.service.stop().await.unwrap();
 }
@@ -671,7 +793,12 @@ async fn expiry_cancels_a_task_instead_of_running_it() {
     assert_eq!(expired.last_error.as_deref(), Some("expired"));
     assert!(expired.next_run_at.is_none());
     assert!(!expired.spec.enabled);
-    assert!(fx.store.list_runs(Some(task.id), 10).await.unwrap().is_empty());
+    assert!(fx
+        .store
+        .list_runs(Some(task.id), 10)
+        .await
+        .unwrap()
+        .is_empty());
     let audit = fx.audit.of_type("scheduler.cancel");
     assert!(audit.iter().any(|e| e.details["reason"] == "expired"));
     fx.service.stop().await.unwrap();
@@ -682,16 +809,23 @@ async fn battery_skips_recurring_slots_and_holds_one_shot_tasks() {
     let fx = Fx::new(None, None).await;
     fx.battery.store(true, Ordering::SeqCst);
     // recurring task, due every second
-    let mut interval = TaskSpec::new("배터리 반복", "backup", TaskTrigger {
-        interval_seconds: Some(1),
-        ..TaskTrigger::default()
-    });
+    let mut interval = TaskSpec::new(
+        "배터리 반복",
+        "backup",
+        TaskTrigger {
+            interval_seconds: Some(1),
+            ..TaskTrigger::default()
+        },
+    );
     interval.arguments = JsonMap::new();
     let rep = fx.service.schedule(interval, "ui").await.unwrap();
     // one-shot task
     let once = fx
         .service
-        .schedule(reminder_spec("배터리 일회", Timestamp::now().plus_seconds(0.15)), "ui")
+        .schedule(
+            reminder_spec("배터리 일회", Timestamp::now().plus_seconds(0.15)),
+            "ui",
+        )
         .await
         .unwrap();
     fx.service.start().await.unwrap();
@@ -703,7 +837,12 @@ async fn battery_skips_recurring_slots_and_holds_one_shot_tasks() {
     assert_eq!(rep_now.status, TaskStatus::Scheduled);
     assert!(rep_now.next_run_at.unwrap() > Timestamp::now());
     tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(fx.store.list_runs(Some(once.id), 10).await.unwrap().is_empty());
+    assert!(fx
+        .store
+        .list_runs(Some(once.id), 10)
+        .await
+        .unwrap()
+        .is_empty());
     let once_now = fx.store.get_task(once.id).await.unwrap().unwrap();
     assert_eq!(once_now.status, TaskStatus::Scheduled);
 
@@ -713,7 +852,9 @@ async fn battery_skips_recurring_slots_and_holds_one_shot_tasks() {
     fx.service.kick();
     fx.wait_run(once.id, TaskRunStatus::Succeeded).await;
     let audit = fx.audit.of_type("scheduler.run");
-    assert!(audit.iter().any(|e| e.details["status"] == "skipped" && e.details["reason"] == "battery"));
+    assert!(audit
+        .iter()
+        .any(|e| e.details["status"] == "skipped" && e.details["reason"] == "battery"));
     fx.service.stop().await.unwrap();
 }
 
@@ -724,10 +865,14 @@ async fn retries_the_same_slot_row_with_backoff_then_succeeds() {
         fail_first: 1,
     });
     let fx = Fx::new(None, Some(backup.clone())).await;
-    let mut spec = TaskSpec::new("백업", "backup", TaskTrigger {
-        run_at: Some(Timestamp::now().plus_seconds(0.12)),
-        ..TaskTrigger::default()
-    });
+    let mut spec = TaskSpec::new(
+        "백업",
+        "backup",
+        TaskTrigger {
+            run_at: Some(Timestamp::now().plus_seconds(0.12)),
+            ..TaskTrigger::default()
+        },
+    );
     spec.retry = lai_contracts::components::scheduler::RetryPolicy {
         max_attempts: 2,
         backoff_seconds: 0,
@@ -759,10 +904,14 @@ async fn final_failure_notifies_and_audits() {
         fail_first: 10,
     });
     let fx = Fx::new(None, Some(backup)).await;
-    let mut spec = TaskSpec::new("고장난 백업", "backup", TaskTrigger {
-        run_at: Some(Timestamp::now().plus_seconds(0.1)),
-        ..TaskTrigger::default()
-    });
+    let mut spec = TaskSpec::new(
+        "고장난 백업",
+        "backup",
+        TaskTrigger {
+            run_at: Some(Timestamp::now().plus_seconds(0.1)),
+            ..TaskTrigger::default()
+        },
+    );
     spec.retry = lai_contracts::components::scheduler::RetryPolicy {
         max_attempts: 2,
         backoff_seconds: 0,
@@ -776,7 +925,11 @@ async fn final_failure_notifies_and_audits() {
     assert!(run.error.as_deref().unwrap().contains("disk is full"));
     assert_eq!(failed_task.run_count, 1);
     assert!(failed_task.next_run_at.is_none());
-    assert!(failed_task.last_error.as_deref().unwrap().contains("disk is full"));
+    assert!(failed_task
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("disk is full"));
     let notes = fx.outbox.notes();
     let alert = notes
         .iter()
@@ -786,9 +939,16 @@ async fn final_failure_notifies_and_audits() {
     assert!(alert.body.contains("고장난 백업"));
     assert_eq!(alert.task_id, Some(task.id));
     let failed_events = fx.audit.of_type("scheduler.failed");
-    assert!(failed_events.iter().any(|e| e.details["will_retry"] == true));
-    assert!(failed_events.iter().any(|e| e.details["will_retry"] == false));
-    assert_eq!(fx.store.list_runs(Some(task.id), 10).await.unwrap().len(), 1);
+    assert!(failed_events
+        .iter()
+        .any(|e| e.details["will_retry"] == true));
+    assert!(failed_events
+        .iter()
+        .any(|e| e.details["will_retry"] == false));
+    assert_eq!(
+        fx.store.list_runs(Some(task.id), 10).await.unwrap().len(),
+        1
+    );
     fx.service.stop().await.unwrap();
 }
 
@@ -799,11 +959,18 @@ async fn max_concurrent_tasks_serializes_execution() {
     let now = Timestamp::now();
     let mut specs = Vec::new();
     for i in 0..2 {
-        let mut spec = TaskSpec::new(format!("에이전트 {i}"), "agent_goal", TaskTrigger {
-            run_at: Some(now.plus_seconds(0.1)),
-            ..TaskTrigger::default()
-        });
-        spec.arguments = json!({"goal": format!("목표 {i}")}).as_object().unwrap().clone();
+        let mut spec = TaskSpec::new(
+            format!("에이전트 {i}"),
+            "agent_goal",
+            TaskTrigger {
+                run_at: Some(now.plus_seconds(0.1)),
+                ..TaskTrigger::default()
+            },
+        );
+        spec.arguments = json!({"goal": format!("목표 {i}")})
+            .as_object()
+            .unwrap()
+            .clone();
         specs.push(fx.service.schedule(spec, "ui").await.unwrap());
     }
     fx.service.start().await.unwrap();
@@ -811,7 +978,11 @@ async fn max_concurrent_tasks_serializes_execution() {
     for t in &specs {
         fx.wait_run(t.id, TaskRunStatus::Succeeded).await;
     }
-    assert_eq!(runner.max_active.load(Ordering::SeqCst), 1, "only one run at a time");
+    assert_eq!(
+        runner.max_active.load(Ordering::SeqCst),
+        1,
+        "only one run at a time"
+    );
     let started = runner.started.lock().unwrap().clone();
     assert_eq!(started.len(), 2);
     for run_req in &started {
@@ -840,7 +1011,10 @@ async fn sleep_holds_runs_until_wake_and_never_duplicates() {
     let fx = Fx::new(None, None).await;
     let task = fx
         .service
-        .schedule(reminder_spec("잠든 동안", Timestamp::now().plus_seconds(0.1)), "ui")
+        .schedule(
+            reminder_spec("잠든 동안", Timestamp::now().plus_seconds(0.1)),
+            "ui",
+        )
         .await
         .unwrap();
     fx.service.start().await.unwrap();
@@ -849,7 +1023,14 @@ async fn sleep_holds_runs_until_wake_and_never_duplicates() {
     fx.service.on_sleep();
     fx.service.kick();
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(fx.store.list_runs(Some(task.id), 10).await.unwrap().is_empty(), "sleep holds runs");
+    assert!(
+        fx.store
+            .list_runs(Some(task.id), 10)
+            .await
+            .unwrap()
+            .is_empty(),
+        "sleep holds runs"
+    );
     fx.service.on_wake();
     fx.wait_run(task.id, TaskRunStatus::Succeeded).await;
     fx.wait_task(task.id, TaskStatus::Succeeded).await;
@@ -858,7 +1039,10 @@ async fn sleep_holds_runs_until_wake_and_never_duplicates() {
     fx.service.on_sleep();
     fx.service.on_wake();
     tokio::time::sleep(Duration::from_millis(120)).await;
-    assert_eq!(fx.store.list_runs(Some(task.id), 10).await.unwrap().len(), 1);
+    assert_eq!(
+        fx.store.list_runs(Some(task.id), 10).await.unwrap().len(),
+        1
+    );
     fx.service.stop().await.unwrap();
 }
 
@@ -868,10 +1052,14 @@ async fn restart_recovery_retries_interrupted_run_and_resumes_the_agent_task() {
     let runner1 = FakeRunner::new(Duration::ZERO);
     let fx = Fx::new(Some(runner1), None).await;
     let now = Timestamp::now();
-    let mut spec = TaskSpec::new("에이전트 예약", "agent_goal", TaskTrigger {
-        interval_seconds: Some(3600),
-        ..TaskTrigger::default()
-    });
+    let mut spec = TaskSpec::new(
+        "에이전트 예약",
+        "agent_goal",
+        TaskTrigger {
+            interval_seconds: Some(3600),
+            ..TaskTrigger::default()
+        },
+    );
     spec.arguments = json!({"goal": "긴 작업"}).as_object().unwrap().clone();
     spec.retry = lai_contracts::components::scheduler::RetryPolicy {
         max_attempts: 3,
@@ -879,15 +1067,27 @@ async fn restart_recovery_retries_interrupted_run_and_resumes_the_agent_task() {
     };
     let task = fx.service.schedule(spec, "ui").await.unwrap();
     let slot = task.next_run_at.unwrap();
-    let run = fx.store.claim_slot(task.id, slot, 3, now).await.unwrap().unwrap();
+    let run = fx
+        .store
+        .claim_slot(task.id, slot, 3, now)
+        .await
+        .unwrap()
+        .unwrap();
     let agent_task_id = Uuid::new_v4();
-    fx.store.set_run_agent_task(run.id, agent_task_id).await.unwrap();
+    fx.store
+        .set_run_agent_task(run.id, agent_task_id)
+        .await
+        .unwrap();
 
     // Restart: a new service over the same database recovers, then retries the same slot row.
     let runner2 = FakeRunner::new(Duration::ZERO);
     let s = fx.settings.clone();
     let setting = Arc::new(move |key: &str| {
-        s.lock().unwrap().get(key).cloned().unwrap_or(JsonValue::Null)
+        s.lock()
+            .unwrap()
+            .get(key)
+            .cloned()
+            .unwrap_or(JsonValue::Null)
     });
     let service2 = SchedulerService::new(SchedulerDeps {
         store: fx.store.clone(),
@@ -903,21 +1103,40 @@ async fn restart_recovery_retries_interrupted_run_and_resumes_the_agent_task() {
     let recovered = fx.store.get_task(task.id).await.unwrap().unwrap();
     assert_eq!(recovered.status, TaskStatus::Scheduled);
     assert_eq!(recovered.attempts, 1);
-    assert_eq!(recovered.last_error.as_deref(), Some("interrupted: the core restarted"));
+    assert_eq!(
+        recovered.last_error.as_deref(),
+        Some("interrupted: the core restarted")
+    );
     service2.start().await.unwrap();
     service2.kick();
     let finished = fx.wait_run(task.id, TaskRunStatus::Succeeded).await;
-    assert_eq!(finished.id, run.id, "the same slot row is retried, never a second row");
+    assert_eq!(
+        finished.id, run.id,
+        "the same slot row is retried, never a second row"
+    );
     assert_eq!(finished.attempt, 2);
     assert_eq!(finished.agent_task_id, Some(agent_task_id));
     // the interrupted agent task was resumed, not started from scratch
     assert!(runner2.started.lock().unwrap().is_empty());
     assert_eq!(*runner2.resumed.lock().unwrap(), vec![agent_task_id]);
-    let done = service2.list_tasks().await.unwrap().into_iter().find(|t| t.id == task.id).unwrap();
-    assert_eq!(done.status, TaskStatus::Scheduled, "recurring task moves to its next slot");
+    let done = service2
+        .list_tasks()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|t| t.id == task.id)
+        .unwrap();
+    assert_eq!(
+        done.status,
+        TaskStatus::Scheduled,
+        "recurring task moves to its next slot"
+    );
     assert_eq!(done.run_count, 1);
     assert!(done.next_run_at.unwrap() > Timestamp::now());
-    assert_eq!(fx.store.list_runs(Some(task.id), 10).await.unwrap().len(), 1);
+    assert_eq!(
+        fx.store.list_runs(Some(task.id), 10).await.unwrap().len(),
+        1
+    );
     service2.stop().await.unwrap();
 }
 
@@ -925,10 +1144,14 @@ async fn restart_recovery_retries_interrupted_run_and_resumes_the_agent_task() {
 async fn recovery_fails_a_run_with_no_attempts_left() {
     let fx = Fx::new(Some(FakeRunner::new(Duration::ZERO)), None).await;
     let now = Timestamp::now();
-    let mut spec = TaskSpec::new("마지막 시도", "backup", TaskTrigger {
-        run_at: Some(now.plus_seconds(3600.0)),
-        ..TaskTrigger::default()
-    });
+    let mut spec = TaskSpec::new(
+        "마지막 시도",
+        "backup",
+        TaskTrigger {
+            run_at: Some(now.plus_seconds(3600.0)),
+            ..TaskTrigger::default()
+        },
+    );
     spec.arguments = JsonMap::new();
     spec.retry = lai_contracts::components::scheduler::RetryPolicy {
         max_attempts: 1,
@@ -936,14 +1159,26 @@ async fn recovery_fails_a_run_with_no_attempts_left() {
     };
     let task = fx.service.schedule(spec, "ui").await.unwrap();
     let slot = task.next_run_at.unwrap();
-    fx.store.claim_slot(task.id, slot, 1, now).await.unwrap().unwrap();
+    fx.store
+        .claim_slot(task.id, slot, 1, now)
+        .await
+        .unwrap()
+        .unwrap();
     fx.service.recover().await.unwrap();
     let failed = fx.store.get_task(task.id).await.unwrap().unwrap();
     assert_eq!(failed.status, TaskStatus::Failed);
-    assert!(failed.last_error.as_deref().unwrap().contains("interrupted"));
+    assert!(failed
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("interrupted"));
     let runs = fx.store.list_runs(Some(task.id), 10).await.unwrap();
     assert_eq!(runs[0].status, TaskRunStatus::Failed);
-    assert!(fx.outbox.notes().iter().any(|n| n.title == "Scheduled task failed"));
+    assert!(fx
+        .outbox
+        .notes()
+        .iter()
+        .any(|n| n.title == "Scheduled task failed"));
 }
 
 #[tokio::test]
@@ -954,10 +1189,14 @@ async fn restart_recovery_finds_and_resumes_the_agent_task_by_scheduler_run_id()
     let runner = FakeRunner::new(Duration::ZERO);
     let fx = Fx::new(Some(runner.clone()), None).await;
     let now = Timestamp::now();
-    let mut spec = TaskSpec::new("링크 없는 회복", "agent_goal", TaskTrigger {
-        interval_seconds: Some(3600),
-        ..TaskTrigger::default()
-    });
+    let mut spec = TaskSpec::new(
+        "링크 없는 회복",
+        "agent_goal",
+        TaskTrigger {
+            interval_seconds: Some(3600),
+            ..TaskTrigger::default()
+        },
+    );
     spec.arguments = json!({"goal": "긴 작업"}).as_object().unwrap().clone();
     spec.retry = RetryPolicy {
         max_attempts: 3,
@@ -965,8 +1204,16 @@ async fn restart_recovery_finds_and_resumes_the_agent_task_by_scheduler_run_id()
     };
     let task = fx.service.schedule(spec, "ui").await.unwrap();
     let slot = task.next_run_at.unwrap();
-    let run = fx.store.claim_slot(task.id, slot, 3, now).await.unwrap().unwrap();
-    assert_eq!(run.agent_task_id, None, "the run link was never written back");
+    let run = fx
+        .store
+        .claim_slot(task.id, slot, 3, now)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        run.agent_task_id, None,
+        "the run link was never written back"
+    );
     let existing = runner.seed_agent_task(run.id);
 
     // Restart: a new service over the same database recovers the interrupted run and retries the
@@ -974,7 +1221,11 @@ async fn restart_recovery_finds_and_resumes_the_agent_task_by_scheduler_run_id()
     // existing agent task by `scheduler_run_id` and link/resume it instead of spawning a duplicate.
     let s = fx.settings.clone();
     let setting = Arc::new(move |key: &str| {
-        s.lock().unwrap().get(key).cloned().unwrap_or(JsonValue::Null)
+        s.lock()
+            .unwrap()
+            .get(key)
+            .cloned()
+            .unwrap_or(JsonValue::Null)
     });
     let service2 = SchedulerService::new(SchedulerDeps {
         store: fx.store.clone(),
@@ -990,14 +1241,24 @@ async fn restart_recovery_finds_and_resumes_the_agent_task_by_scheduler_run_id()
     service2.start().await.unwrap();
     service2.kick();
     let finished = fx.wait_run(task.id, TaskRunStatus::Succeeded).await;
-    assert_eq!(finished.id, run.id, "the same slot row is retried, never a second row");
+    assert_eq!(
+        finished.id, run.id,
+        "the same slot row is retried, never a second row"
+    );
     assert_eq!(finished.attempt, 2);
-    assert_eq!(finished.agent_task_id, Some(existing), "the recovered link is written back");
+    assert_eq!(
+        finished.agent_task_id,
+        Some(existing),
+        "the recovered link is written back"
+    );
     assert_eq!(finished.result["answer"], "resumed");
     // No duplicate agent task was spawned: the existing one was linked and resumed.
     assert!(runner.started.lock().unwrap().is_empty());
     assert_eq!(*runner.resumed.lock().unwrap(), vec![existing]);
-    assert_eq!(fx.store.list_runs(Some(task.id), 10).await.unwrap().len(), 1);
+    assert_eq!(
+        fx.store.list_runs(Some(task.id), 10).await.unwrap().len(),
+        1
+    );
     service2.stop().await.unwrap();
 }
 
@@ -1006,11 +1267,18 @@ async fn dashboard_cancel_stops_a_running_scheduled_task() {
     let runner = FakeRunner::new(Duration::from_secs(30));
     let fx = Fx::new(Some(runner.clone()), None).await;
     let now = Timestamp::now();
-    let mut spec = TaskSpec::new("긴 작업", "agent_goal", TaskTrigger {
-        run_at: Some(now.plus_seconds(0.1)),
-        ..TaskTrigger::default()
-    });
-    spec.arguments = json!({"goal": "오래 걸리는 일"}).as_object().unwrap().clone();
+    let mut spec = TaskSpec::new(
+        "긴 작업",
+        "agent_goal",
+        TaskTrigger {
+            run_at: Some(now.plus_seconds(0.1)),
+            ..TaskTrigger::default()
+        },
+    );
+    spec.arguments = json!({"goal": "오래 걸리는 일"})
+        .as_object()
+        .unwrap()
+        .clone();
     let task = fx.service.schedule(spec, "ui").await.unwrap();
     fx.service.start().await.unwrap();
     fx.service.kick();
@@ -1030,18 +1298,24 @@ async fn dashboard_cancel_stops_a_running_scheduled_task() {
     let entry = listed
         .iter()
         .find(|t| {
-            t.kind == lai_contracts::tasks::TaskKind::ScheduledTask
-                && t.title.contains("긴 작업")
+            t.kind == lai_contracts::tasks::TaskKind::ScheduledTask && t.title.contains("긴 작업")
         })
         .cloned()
         .expect("the scheduled task is listed in the dashboard registry");
-    assert!(entry.cancellable, "a running scheduled task must be cancellable");
+    assert!(
+        entry.cancellable,
+        "a running scheduled task must be cancellable"
+    );
 
     // Cancelling it through the registry (what the dashboard does) cancels the run.
     assert!(TaskTracker::cancel(&fx.service, entry.id).await);
     let cancelled = fx.wait_run(task.id, TaskRunStatus::Cancelled).await;
     assert_eq!(cancelled.attempt, 1);
-    assert!(cancelled.error.as_deref().unwrap_or("").contains("cancelled"));
+    assert!(cancelled
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("cancelled"));
     let done = fx.wait_task(task.id, TaskStatus::Cancelled).await;
     assert_eq!(done.status, TaskStatus::Cancelled);
     // The registry entry is removed once the run has settled.
@@ -1053,6 +1327,81 @@ async fn dashboard_cancel_stops_a_running_scheduled_task() {
     }
     assert!(TaskTracker::list(&fx.service).is_empty());
     assert_eq!(runner.started.lock().unwrap().len(), 1, "never duplicated");
+    // Cancelling the scheduled run cancels its agent task too.
+    assert_eq!(*runner.cancelled_runs.lock().unwrap(), vec![cancelled.id]);
+    fx.service.stop().await.unwrap();
+}
+
+fn long_goal(name: &str, max_runtime_seconds: i64) -> TaskSpec {
+    let mut spec = TaskSpec::new(
+        name,
+        "agent_goal",
+        TaskTrigger {
+            run_at: Some(Timestamp::now().plus_seconds(0.1)),
+            ..TaskTrigger::default()
+        },
+    );
+    spec.arguments = json!({"goal": "오래 걸리는 일"})
+        .as_object()
+        .unwrap()
+        .clone();
+    spec.max_runtime_seconds = max_runtime_seconds;
+    spec
+}
+
+#[tokio::test]
+async fn a_core_stop_leaves_the_agent_task_to_be_resumed() {
+    let runner = FakeRunner::new(Duration::from_secs(30));
+    let fx = Fx::new(Some(runner.clone()), None).await;
+    let task = fx
+        .service
+        .schedule(long_goal("멈출 작업", 3600), "ui")
+        .await
+        .unwrap();
+    fx.service.start().await.unwrap();
+    fx.service.kick();
+    let run = fx.wait_run(task.id, TaskRunStatus::Running).await;
+    for _ in 0..200 {
+        if runner.agent_tasks.lock().unwrap().contains_key(&run.id) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Stopping the core is not a cancel: the agent task is not cancelled and the run row stays
+    // `running`, so the next start recovers it as interrupted and resumes the same agent task.
+    fx.service.stop().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        runner.cancelled_runs.lock().unwrap().is_empty(),
+        "a stop must not cancel the agent task"
+    );
+    let runs = fx.store.list_runs(Some(task.id), 10).await.unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, TaskRunStatus::Running);
+}
+
+#[tokio::test]
+async fn going_over_the_runtime_limit_cancels_the_agent_task() {
+    let runner = FakeRunner::new(Duration::from_secs(30));
+    let fx = Fx::new(Some(runner.clone()), None).await;
+    let task = fx
+        .service
+        .schedule(long_goal("느린 작업", 1), "ui")
+        .await
+        .unwrap();
+    fx.service.start().await.unwrap();
+    fx.service.kick();
+    let failed = fx.wait_run(task.id, TaskRunStatus::Failed).await;
+    assert!(
+        failed
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("max_runtime_seconds"),
+        "{failed:?}"
+    );
+    assert_eq!(*runner.cancelled_runs.lock().unwrap(), vec![failed.id]);
     fx.service.stop().await.unwrap();
 }
 
@@ -1094,7 +1443,13 @@ async fn update_can_clear_expires_at() {
         .unwrap();
     assert_eq!(cleared.spec.expires_at, None);
     assert_eq!(
-        fx.store.get_task(task.id).await.unwrap().unwrap().spec.expires_at,
+        fx.store
+            .get_task(task.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .spec
+            .expires_at,
         None
     );
 

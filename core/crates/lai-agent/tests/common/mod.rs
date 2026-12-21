@@ -24,6 +24,7 @@ use lai_contracts::components::permissions::{PermissionGrant, PermissionGrantSto
 use lai_contracts::errors::{LaiError, LaiResult};
 use lai_contracts::JsonValue;
 
+#[allow(unused_imports)]
 pub use scripted_lm::{Event, Reply, ScriptedLm};
 
 // --------------------------------------------------------------------------- audit

@@ -31,8 +31,9 @@ pub const CREATE_NOTE_SCHEMA: &str = r##"{"additionalProperties": false, "proper
 pub const RUN_SHORTCUT_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"name": {"maxLength": 128, "minLength": 1, "title": "Name", "type": "string"}, "input": {"anyOf": [{"maxLength": 4000, "type": "string"}, {"type": "null"}], "default": null, "title": "Input"}}, "required": ["name"], "title": "RunShortcutArgs", "type": "object"}"##;
 
 const NOTES_RESOURCE: &str = "app:com.apple.Notes";
-/// Preview budget for a confirmed shortcut run.
-const SHORTCUT_PREVIEW_MAX_CHARS: usize = 2_000;
+/// Preview budget: the whole schema-allowed title and body / input always fits, so the user sees
+/// exactly what they approve (the registry's own limit for approval previews).
+const PREVIEW_MAX_CHARS: usize = crate::tools::MAX_PREVIEW_CHARS;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -233,7 +234,7 @@ pub fn build_automation_tools(
             capability: Capability::AppControl,
             resource: NOTES_RESOURCE.to_string(),
             purpose: "An agent task wants to create a note in the Notes app.".to_string(),
-            preview: bounded_preview(&preview, 2000),
+            preview: bounded_preview(&preview, PREVIEW_MAX_CHARS),
             confirm: false,
             grant: NOTES_RESOURCE.to_string(),
         }))
@@ -271,10 +272,7 @@ pub fn build_automation_tools(
     // ---- run_shortcut (confirm tier: fresh, explicitly confirmed approval every time)
     let preflight = move |args: RunShortcutArgs, _ctx: ToolContext| async move {
         let grant = format!("shortcut:{}", args.name);
-        let mut preview = format!(
-            "Run Shortcut (cannot be undone)\nName: {}\n",
-            args.name
-        );
+        let mut preview = format!("Run Shortcut (cannot be undone)\nName: {}\n", args.name);
         if let Some(input) = &args.input {
             preview.push_str(&format!("\nInput:\n{input}"));
         }
@@ -285,7 +283,7 @@ pub fn build_automation_tools(
                 "An agent task wants to run the shortcut {:?}. A shortcut can do anything the Shortcuts app can; this needs your explicit confirmation every time.",
                 args.name
             ),
-            preview: bounded_preview(&preview, SHORTCUT_PREVIEW_MAX_CHARS),
+            preview: bounded_preview(&preview, PREVIEW_MAX_CHARS),
             confirm: true,
             grant,
         }))
@@ -296,12 +294,20 @@ pub fn build_automation_tools(
         async move {
             let grant = format!("shortcut:{}", args.name);
             require_approval(&ctx, &grant)?;
+            // Bound the run by this call's own deadline: the helper stops the Shortcut before
+            // the registry would report a timeout, so a reported timeout means it was stopped.
+            let budget = ctx
+                .deadline
+                .map(|d| d.saturating_duration_since(std::time::Instant::now()));
             let result = s
-                .execute(lai_contracts::components::automation::AutomationRequest {
-                    action: AutomationActionId::RunShortcut,
-                    arguments: args_value(&args)?,
-                    task_id: Some(ctx.task_id),
-                })
+                .execute_within(
+                    lai_contracts::components::automation::AutomationRequest {
+                        action: AutomationActionId::RunShortcut,
+                        arguments: args_value(&args)?,
+                        task_id: Some(ctx.task_id),
+                    },
+                    budget,
+                )
                 .await
                 .map_err(failure)?;
             Ok((result, true))
@@ -339,6 +345,23 @@ mod tests {
         ] {
             serde_json::from_str::<JsonValue>(s).unwrap();
         }
+    }
+
+    #[test]
+    fn the_largest_allowed_arguments_fit_the_preview() {
+        // create_note: title 200 + body 10,000; run_shortcut: name 128 + input 4,000.
+        let note = format!(
+            "Create a note in Notes (fixed template)\nTitle: {}\n\n{}",
+            "t".repeat(200),
+            "본".repeat(10_000)
+        );
+        assert_eq!(bounded_preview(&note, PREVIEW_MAX_CHARS), note);
+        let run = format!(
+            "Run Shortcut (cannot be undone)\nName: {}\n\nInput:\n{}",
+            "n".repeat(128),
+            "입".repeat(4_000)
+        );
+        assert_eq!(bounded_preview(&run, PREVIEW_MAX_CHARS), run);
     }
 
     #[test]

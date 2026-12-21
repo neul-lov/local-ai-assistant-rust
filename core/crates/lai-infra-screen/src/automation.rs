@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use lai_contracts::components::automation::{
-    AppInfo, AutomationBackend, AutomationPermissionState, ShortcutInfo,
+    AppInfo, AutomationBackend, AutomationPermissionState, ShortcutInfo, SHORTCUT_MAX_RUN_SECONDS,
 };
 use lai_contracts::components::screen::ScreenHelper;
 use lai_contracts::errors::{LaiError, LaiResult};
@@ -34,8 +34,9 @@ use crate::{HelperCommand, SubprocessScreenHelper, REQUEST_TIMEOUT};
 pub const AUTOMATION_IDLE: Duration = Duration::from_secs(30);
 /// Opening an app or creating a note can take a few seconds.
 pub const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
-/// A Shortcut may ask the user or run for a while.
-pub const SHORTCUT_TIMEOUT: Duration = Duration::from_secs(60);
+/// How much longer than the Shortcut's own limit the core waits for the helper's answer (the
+/// helper stops the Shortcut at its limit and then answers `timeout`).
+pub const SHORTCUT_ANSWER_GRACE: Duration = Duration::from_secs(3);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -224,11 +225,19 @@ impl AutomationBackend for NativeAutomation {
         .await
     }
 
-    async fn run_shortcut(&self, name: &str, input: Option<&str>) -> LaiResult<Value> {
+    async fn run_shortcut(
+        &self,
+        name: &str,
+        input: Option<&str>,
+        timeout_seconds: f64,
+    ) -> LaiResult<Value> {
+        // The helper terminates the Shortcut after `timeout_seconds`; the request waits a little
+        // longer so the helper's own answer (done or stopped) always arrives.
+        let timeout_seconds = timeout_seconds.clamp(1.0, SHORTCUT_MAX_RUN_SECONDS);
         self.call(
             "automation.run_shortcut",
-            json!({"name": name, "input": input}),
-            SHORTCUT_TIMEOUT,
+            json!({"name": name, "input": input, "timeout_seconds": timeout_seconds}),
+            Duration::from_secs_f64(timeout_seconds) + SHORTCUT_ANSWER_GRACE,
         )
         .await
     }

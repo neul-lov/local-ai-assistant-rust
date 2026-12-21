@@ -107,6 +107,10 @@ pub struct ToolContext {
     pub goal: String,
     /// Set for the duration of one call: the `grant` of the approval its preflight asked for.
     pub approved: Option<String>,
+    /// Set for the duration of one call: when the registry stops waiting for the handler. A
+    /// handler that starts something outside the core (a Shortcut) bounds it by this, so it never
+    /// keeps running after the call was reported as timed out.
+    pub deadline: Option<Instant>,
 }
 
 impl ToolContext {
@@ -127,6 +131,7 @@ impl ToolContext {
             calls: HashMap::new(),
             goal: String::new(),
             approved: None,
+            deadline: None,
         }
     }
 }
@@ -508,10 +513,12 @@ impl ToolRegistry {
         }
         *ctx.calls.entry(name.to_string()).or_insert(0) += 1;
         ctx.approved = need.map(|n| n.grant);
+        ctx.deadline = Some(Instant::now() + duration(timeout));
         let fut = AssertUnwindSafe((spec.handler)(args, ctx.clone())).catch_unwind();
         let scoped = ACTIVE_TOOL.scope(name.to_string(), fut);
         let outcome = tokio::time::timeout(duration(timeout), scoped).await;
         ctx.approved = None;
+        ctx.deadline = None;
         let (result, untrusted) = match outcome {
             Err(_) => return Ok(fail(ToolErrorCode::Timeout, &timed_out)),
             // a tool bug never crashes the agent loop

@@ -40,9 +40,9 @@ use lai_application::screen_service::ScreenService;
 use lai_application::settings_service::SettingsService;
 use lai_application::tasks::TaskRegistry;
 use lai_contracts::audit::AuditSink;
+use lai_contracts::components::automation::AutomationBackend;
 use lai_contracts::components::browser::BrowserWorkerHost;
 use lai_contracts::components::context::ContextStore;
-use lai_contracts::components::automation::AutomationBackend;
 use lai_contracts::components::model_runtime::{EngineHostFactory, ModelCatalog};
 use lai_contracts::components::screen::{ScreenContextSource, ScreenHelperLauncher};
 use lai_contracts::errors::{LaiError, LaiResult};
@@ -378,7 +378,9 @@ impl CoreApplication {
             AutomationParams {
                 user_pause_seconds: settings.automation.user_pause_seconds,
                 max_wait_for_idle_seconds: settings.automation.max_wait_for_idle_seconds,
-                idle_poll: Duration::from_millis(settings.automation.idle_poll_millis.max(10) as u64),
+                idle_poll: Duration::from_millis(
+                    settings.automation.idle_poll_millis.max(10) as u64
+                ),
             },
             audit.clone(),
         );
@@ -717,6 +719,12 @@ impl CoreApplication {
         for task in tasks {
             task.abort();
             let _ = task.await;
+        }
+        // Scheduled runs first: their loop and executions stop without cancelling the agent tasks
+        // they wait on, so a scheduled `agent_goal` is not recorded as failed when the agent
+        // tasks are interrupted next; the next start resumes it on the same run row.
+        if let Err(err) = self.scheduler.stop().await {
+            log_error("scheduler.stop_failed", &err);
         }
         // Agent tasks run on their own (not inside an IPC request): stop them before the database
         // closes, leaving them interrupted and resumable.

@@ -377,7 +377,10 @@ mod keychain {
         let second = keychain
             .put(SERVICE_B, "refresh_token", &Secret::new("1//second"))
             .await;
-        assert!(second.is_ok(), "in-flight call was not interrupted: {second:?}");
+        assert!(
+            second.is_ok(),
+            "in-flight call was not interrupted: {second:?}"
+        );
         assert_eq!(keychain.running_pid().await, Some(pid));
         let got = keychain.get(SERVICE_B, "refresh_token").await.unwrap();
         assert_eq!(got.unwrap().expose(), "1//second");
@@ -455,23 +458,35 @@ mod automation {
         assert_eq!(opened["activated"], false);
         let note = auto.create_note("제목", "본문").await.unwrap();
         assert_eq!(note["title"], "제목");
-        let ran = auto.run_shortcut("집중 모드", Some("입력")).await.unwrap();
+        let ran = auto
+            .run_shortcut("집중 모드", Some("입력"), 12.5)
+            .await
+            .unwrap();
         assert_eq!(ran["ran"], true);
-        let ran = auto.run_shortcut("집중 모드", None).await.unwrap();
+        // The run's own limit reaches the helper (clamped to 1..=55 s).
+        assert_eq!(ran["timeout_seconds"], 12.5);
+        let ran = auto.run_shortcut("집중 모드", None, 500.0).await.unwrap();
         assert_eq!(ran["input_chars"], 0);
+        assert_eq!(ran["timeout_seconds"], 55.0);
         // unknown apps and shortcuts are refused by the helper
         assert_eq!(
             auto.open_app("com.example.Missing").await.unwrap_err().code,
             ErrorCode::NotFound
         );
         assert_eq!(
-            auto.run_shortcut("없는 단축키", None).await.unwrap_err().code,
+            auto.run_shortcut("없는 단축키", None, 30.0)
+                .await
+                .unwrap_err()
+                .code,
             ErrorCode::NotFound
         );
 
         // The exact arguments reached the helper (an argv item / JSON string, never a shell).
         let calls = std::fs::read_to_string(f.dir.path().join("calls.jsonl")).unwrap();
-        assert!(calls.contains("\"op\": \"automation.create_note\""), "{calls}");
+        assert!(
+            calls.contains("\"op\": \"automation.create_note\""),
+            "{calls}"
+        );
         assert!(calls.contains("제목") && calls.contains("본문"), "{calls}");
         assert!(calls.contains("\"activate\": false"), "{calls}");
 
@@ -495,7 +510,10 @@ mod automation {
         );
         let err = auto.create_note("x", "y").await.unwrap_err();
         assert_eq!(err.code, ErrorCode::PermissionDenied);
-        let err = auto.run_shortcut("집중 모드", None).await.unwrap_err();
+        let err = auto
+            .run_shortcut("집중 모드", None, 30.0)
+            .await
+            .unwrap_err();
         assert_eq!(err.code, ErrorCode::AutomationUnavailable);
         auto.stop().await;
 

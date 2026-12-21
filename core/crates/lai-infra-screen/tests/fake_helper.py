@@ -197,7 +197,8 @@ for line in sys.stdin:
             reply(rid, error={"code": "not_found", "message": "no such shortcut"})
             continue
         result = script.get("run_shortcut_result", {"ran": True, "name": name, "exit_code": 0,
-                                                     "input_chars": len(args.get("input") or "")})
+                                                     "input_chars": len(args.get("input") or ""),
+                                                     "timeout_seconds": args.get("timeout_seconds")})
         reply(rid, result)
     elif op == "shutdown":
         if script.get("ignore_shutdown"):

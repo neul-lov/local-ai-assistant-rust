@@ -264,3 +264,38 @@ Run on Linux (sandbox), Rust toolchain via `zig cc` linker, Swift toolchain unav
 * Real-device checks: Notes Apple Events prompt and note creation; `accessibility` prompt reading
   idle seconds; `open_app` not activating; `run_shortcut` confirm preview; `USER_ACTIVE` while
   typing; battery skip with `pmset`.
+
+## Review fixes (branch `phase7-review-fixes`)
+
+A review of the merged Phase 7 found four problems; this branch fixes them.
+
+1. **Notes template escaping (AppleScript).** `escapeAppleScript` compared Swift `Character`s, so a
+   quote or backslash followed by a combining mark or a zero-width joiner (one `Character`) was not
+   escaped, while AppleScript still reads a bare quote and would end the literal. Escaping now works
+   on Unicode scalars; line/paragraph separators become `\n`; C0/C1 controls and bidi controls are
+   dropped. `escapeHTML` works on scalars too. Swift tests (`AutomationEscapeTests`) check attack
+   strings against a literal reader, the template, and the real AppleScript parser (`return "…"`).
+2. **Shortcut time limit.** The tool call (30 s by default, including up to 20 s of waiting for the
+   user to pause) could time out while the helper let the Shortcut run for 55 s, so the agent saw a
+   timeout while the Shortcut kept going. The tool now passes its own deadline
+   (`ToolContext::deadline`); `AutomationService::execute_within` starts the Shortcut only with at
+   least 5 s left and gives the helper what is left minus a 4 s margin (at most 55 s). The helper
+   receives `timeout_seconds`, stops the Shortcut at that limit (SIGTERM, 1 s, SIGKILL) and answers
+   `timeout` ("it may have done part of its work"); the core waits 3 s past the limit for that answer,
+   which is still inside the tool call. Too little time left is `TIMEOUT` with
+   `reason = shortcut_not_started` and nothing runs.
+3. **Approval previews.** `create_note` and `run_shortcut` previews were cut at 2,000 characters while
+   a note body can be 10,000 and Shortcut input 4,000. They now use the registry's preview limit
+   (24,000), so the whole schema-allowed title, body and input is always shown.
+4. **Scheduled agent goals on a clean quit.** The scheduler's stop sent its cancel signal and the runner
+   waited with `cancel_on_exit = true`, and the core interrupted agent tasks before the scheduler
+   stopped, so a quit either cancelled the agent task or recorded the run as failed. Now waiting never
+   cancels (`wait(…, false)`); a cancelled run or one over `max_runtime_seconds` cancels its agent task
+   explicitly (`AgentGoalRunner::cancel_goal`); `CoreApplication::stop` stops the scheduler before
+   `agent.shutdown()`, and the scheduler's stop aborts without cancelling. The run row stays `running`,
+   the agent task becomes `interrupted`, and the next start resumes it on the same row.
+
+Tests: `cargo test --workspace` 622 passed, 0 failed, 3 ignored (616 before). New: preview limits,
+shortcut budget (service and tool), helper `timeout_seconds` (fake helper), scheduler stop does not
+cancel / runtime limit and dashboard cancel do, runner wait never cancels and `cancel_goal` does.
+The Swift changes are not compiled here (no Swift toolchain).

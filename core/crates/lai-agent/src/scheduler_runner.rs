@@ -7,6 +7,10 @@
 //! spawning a duplicate. The `on_started` hook writes the id back to the run row; its failure is
 //! logged explicitly (the durable link is already on the agent task row).
 //!
+//! Waiting on a run never cancels its agent task: a core stop leaves it to be interrupted and
+//! resumed on the next start. Cancelling the scheduled run (or its runtime limit) cancels the
+//! agent task explicitly through `cancel_goal`.
+//!
 //! After a crash the interrupted agent task is resumed (never restarted blindly: steps with
 //! unknown outcome are not repeated), which is the same guarantee Phase 3 gives `agent.resume`.
 //! Because a scheduled task runs without a person present, any side-effect tool still needs the
@@ -62,10 +66,14 @@ impl AgentGoalRunner for AgentSchedulerRunner {
             // the run continues; recovery can still find the task by `scheduler_run_id`.
             log::warn!(
                 "scheduler.run_link_failed run_id={} agent_task_id={} error={}",
-                request.scheduler_run_id, record.id, err.message
+                request.scheduler_run_id,
+                record.id,
+                err.message
             );
         }
-        let final_record = self.agent.wait(record.id, true).await?;
+        // Waiting never cancels the task (`cancel_on_exit = false`): if the core stops, the task
+        // is interrupted and resumed on the next start. Deliberate stops go through `cancel_goal`.
+        let final_record = self.agent.wait(record.id, false).await?;
         Ok(outcome(final_record))
     }
 
@@ -76,8 +84,15 @@ impl AgentGoalRunner for AgentSchedulerRunner {
                 .start_resume(agent_task_id, ResumeOptions::new(actor))
                 .await?;
         }
-        let record = self.agent.wait(agent_task_id, true).await?;
+        let record = self.agent.wait(agent_task_id, false).await?;
         Ok(outcome(record))
+    }
+
+    async fn cancel_goal(&self, scheduler_run_id: Uuid, actor: &str) -> LaiResult<()> {
+        if let Some(agent_task_id) = self.agent.find_by_scheduler_run(scheduler_run_id).await? {
+            self.agent.cancel(agent_task_id, actor).await?;
+        }
+        Ok(())
     }
 
     async fn agent_task_for_run(&self, scheduler_run_id: Uuid) -> LaiResult<Option<Uuid>> {

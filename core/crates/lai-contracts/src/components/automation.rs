@@ -106,6 +106,13 @@ pub enum AutomationArgs {
     RunShortcut(RunShortcutArgs),
 }
 
+/// Longest a Shortcut may run in the helper before it is terminated.
+pub const SHORTCUT_MAX_RUN_SECONDS: f64 = 55.0;
+/// A Shortcut is not started with less time than this left in its tool call.
+pub const SHORTCUT_MIN_RUN_SECONDS: f64 = 5.0;
+/// Time kept back from a tool call's budget for the helper to stop the Shortcut and answer.
+pub const SHORTCUT_STOP_MARGIN_SECONDS: f64 = 4.0;
+
 /// A request to run one allowlisted action (validated again by the service).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -256,8 +263,10 @@ pub fn parse_action_arguments(
                 .detail("action", action.as_str()));
             }
             if parsed.title.chars().any(|c| c.is_control()) {
-                return Err(LaiError::validation("title must not contain control characters")
-                    .detail("action", action.as_str()));
+                return Err(
+                    LaiError::validation("title must not contain control characters")
+                        .detail("action", action.as_str()),
+                );
             }
             if parsed.body.chars().count() > MAX_NOTE_BODY_CHARS {
                 return Err(LaiError::validation(format!(
@@ -281,8 +290,10 @@ pub fn parse_action_arguments(
                 .detail("action", action.as_str()));
             }
             if parsed.name.chars().any(|c| c.is_control()) {
-                return Err(LaiError::validation("name must not contain control characters")
-                    .detail("action", action.as_str()));
+                return Err(
+                    LaiError::validation("name must not contain control characters")
+                        .detail("action", action.as_str()),
+                );
             }
             if parsed
                 .input
@@ -386,7 +397,14 @@ pub trait AutomationBackend: Send + Sync {
     async fn list_shortcuts(&self) -> LaiResult<Vec<ShortcutInfo>>;
     async fn open_app(&self, bundle_id: &str) -> LaiResult<JsonValue>;
     async fn create_note(&self, title: &str, body: &str) -> LaiResult<JsonValue>;
-    async fn run_shortcut(&self, name: &str, input: Option<&str>) -> LaiResult<JsonValue>;
+    /// Run a Shortcut; the helper terminates it after `timeout_seconds` (at most
+    /// [`SHORTCUT_MAX_RUN_SECONDS`]) and reports `timeout`.
+    async fn run_shortcut(
+        &self,
+        name: &str,
+        input: Option<&str>,
+        timeout_seconds: f64,
+    ) -> LaiResult<JsonValue>;
     /// Ask the helper to exit; afterwards no helper process is left.
     async fn stop(&self);
 }
@@ -436,11 +454,23 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, crate::errors::ErrorCode::ActionNotAllowed);
-        for bad in ["", "com.apple notes", "com.apple.Notes\n", "../x", "a".repeat(129).as_str()] {
-            let err =
-                parse_action_arguments(AutomationActionId::OpenApp, &map(json!({"bundle_id": bad})))
-                    .unwrap_err();
-            assert_eq!(err.code, crate::errors::ErrorCode::ValidationFailed, "{bad}");
+        for bad in [
+            "",
+            "com.apple notes",
+            "com.apple.Notes\n",
+            "../x",
+            "a".repeat(129).as_str(),
+        ] {
+            let err = parse_action_arguments(
+                AutomationActionId::OpenApp,
+                &map(json!({"bundle_id": bad})),
+            )
+            .unwrap_err();
+            assert_eq!(
+                err.code,
+                crate::errors::ErrorCode::ValidationFailed,
+                "{bad}"
+            );
         }
     }
 

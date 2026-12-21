@@ -17,7 +17,7 @@ import Foundation
 //   * `openApp(bundleID:)` opens an installed app without activating it.
 //   * `createNote(title:body:)` runs one fixed AppleScript template whose only substitutions are
 //     escaped string literals (title and HTML body). There is no arbitrary script input.
-//   * `runShortcut(name:input:)` runs one named Shortcut through `/usr/bin/shortcuts` (arguments
+//   * `runShortcut(name:input:timeout:)` runs one named Shortcut through `/usr/bin/shortcuts` (arguments
 //     are argv items, never a shell; the optional input goes through a temporary file).
 
 // --------------------------------------------------------------------------- wire models
@@ -125,35 +125,53 @@ public enum AutomationRules {
     }
 
     /// Escape a Swift string as the contents of an AppleScript string literal.
+    ///
+    /// Works on Unicode scalars, not Swift `Character`s: a quote or backslash followed by a
+    /// combining mark or a zero-width joiner is one `Character` that compares unequal to `"`,
+    /// but AppleScript still sees the bare quote and would end the literal there. Every `"` and
+    /// `\` scalar is escaped, line breaks become escapes, and the other control and formatting
+    /// scalars (C0/C1 controls, line/paragraph separators, bidi controls) are dropped, so nothing
+    /// in a title or body can end the literal or reorder how the source reads.
     public static func escapeAppleScript(_ text: String) -> String {
-        var out = String()
-        out.reserveCapacity(text.count + 8)
-        for ch in text {
-            switch ch {
-            case "\\": out += "\\\\"
-            case "\"": out += "\\\""
-            case "\n": out += "\\n"
-            case "\r": out += "\\r"
-            case "\t": out += "\\t"
-            default: out.append(ch)
+        var out = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "\\": out.append(contentsOf: "\\\\".unicodeScalars)
+            case "\"": out.append(contentsOf: "\\\"".unicodeScalars)
+            case "\n", "\u{2028}", "\u{2029}", "\u{85}": out.append(contentsOf: "\\n".unicodeScalars)
+            case "\r": out.append(contentsOf: "\\r".unicodeScalars)
+            case "\t": out.append(contentsOf: "\\t".unicodeScalars)
+            default:
+                if isDroppedInLiteral(scalar) { continue }
+                out.append(scalar)
             }
         }
-        return out
+        return String(out)
     }
 
+    /// Control and bidi-formatting scalars that have no place in a note title or body.
+    static func isDroppedInLiteral(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x00...0x1F, 0x7F...0x9F: return true          // C0 / C1 controls (tab, CR, LF handled above)
+        case 0x202A...0x202E, 0x2066...0x2069: return true  // bidi embeddings, overrides, isolates
+        case 0x200E, 0x200F, 0x061C: return true            // directional marks
+        default: return false
+        }
+    }
+
+    /// HTML-escape on Unicode scalars (a `<` with a combining mark after it is still a `<`).
     public static func escapeHTML(_ text: String) -> String {
-        var out = String()
-        out.reserveCapacity(text.count + 8)
-        for ch in text {
-            switch ch {
-            case "&": out += "&amp;"
-            case "<": out += "&lt;"
-            case ">": out += "&gt;"
-            case "\"": out += "&quot;"
-            default: out.append(ch)
+        var out = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "&": out.append(contentsOf: "&amp;".unicodeScalars)
+            case "<": out.append(contentsOf: "&lt;".unicodeScalars)
+            case ">": out.append(contentsOf: "&gt;".unicodeScalars)
+            case "\"": out.append(contentsOf: "&quot;".unicodeScalars)
+            default: out.append(scalar)
             }
         }
-        return out
+        return String(out)
     }
 
     /// The one fixed Notes template: no argument becomes script text, only escaped literals.
@@ -177,9 +195,16 @@ public struct AutomationEngine: Sendable {
     /// still read and discarded so the child never blocks writing to a full pipe, while memory
     /// stays bounded.
     public static let commandOutputLimit = 64 * 1024
-    /// Runtime limit for `shortcuts run`. The core's request timeout for `run_shortcut` is 60 s,
-    /// so the helper stops the child first and can report the timeout itself.
+    /// Longest runtime for `shortcuts run`. The core sends a shorter limit (what is left of the
+    /// agent's tool call) and waits a little longer than it, so the helper stops the child first
+    /// and reports the timeout itself.
     public static let shortcutTimeout: TimeInterval = 55
+
+    /// The limit for one run: the core's value clamped to 1...`shortcutTimeout`.
+    public static func shortcutRunTimeout(_ requested: Double?) -> TimeInterval {
+        guard let requested, requested.isFinite else { return shortcutTimeout }
+        return min(max(requested, 1), shortcutTimeout)
+    }
     /// Runtime limit for `shortcuts list` (the core's request timeout is 20 s).
     public static let shortcutListTimeout: TimeInterval = 15
 
@@ -337,7 +362,8 @@ public struct AutomationEngine: Sendable {
     }
 
     /// Run one named Shortcut with optional text input (stdin through a temporary file).
-    public func runShortcut(name: String, input: String?) throws -> AutomationShortcutReply {
+    public func runShortcut(name: String, input: String?,
+                            timeout: TimeInterval = AutomationEngine.shortcutTimeout) throws -> AutomationShortcutReply {
         guard AutomationRules.isValidShortcutName(name) else {
             throw HelperError("invalid", "name must be 1..=128 characters without control characters")
         }
@@ -345,7 +371,7 @@ public struct AutomationEngine: Sendable {
             throw HelperError("invalid", "input must be at most 4000 characters")
         }
         let output = try Self.runShortcutsCommand(
-            ["run", name], input: input, timeout: Self.shortcutTimeout)
+            ["run", name], input: input, timeout: Self.shortcutRunTimeout(timeout))
         if output.exitCode != 0 {
             let lowered = output.stderr.lowercased()
             if lowered.contains("couldn't find") || lowered.contains("could not find")
@@ -427,7 +453,8 @@ public struct AutomationEngine: Sendable {
             Thread.sleep(forTimeInterval: 0.02)
         }
         if timedOut {
-            let grace = Date().addingTimeInterval(2.0)
+            // Keep the stop short: the core waits only a few seconds past the limit.
+            let grace = Date().addingTimeInterval(1.0)
             while process.isRunning && Date() < grace {
                 Thread.sleep(forTimeInterval: 0.02)
             }
@@ -437,14 +464,14 @@ public struct AutomationEngine: Sendable {
         }
         process.waitUntilExit()
         // Give the readers a moment to reach EOF and flush what they read, then detach them.
-        outCapture.waitForEnd(timeout: 2.0)
-        errCapture.waitForEnd(timeout: 2.0)
+        outCapture.waitForEnd(timeout: timedOut ? 0.3 : 2.0)
+        errCapture.waitForEnd(timeout: timedOut ? 0.3 : 2.0)
         outRead.readabilityHandler = nil
         errRead.readabilityHandler = nil
         if timedOut {
             throw HelperError(
                 "timeout",
-                "the shortcut command did not finish within \(Int(timeout)) seconds and was terminated")
+                "the shortcut did not finish within \(Int(timeout)) seconds and was stopped; it may have done part of its work")
         }
         let outData = outCapture.data()
         let errData = errCapture.data()

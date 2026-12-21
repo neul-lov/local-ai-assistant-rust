@@ -102,7 +102,8 @@ public final class HelperServer: @unchecked Sendable {
                 return (try encodeOK(header.id, reply), false)
             case "automation.run_shortcut":
                 let args = try decoder.decode(WithArgs<AutomationRunShortcutArgs>.self, from: line).args
-                let reply = try automation.runShortcut(name: args.name, input: args.input)
+                let reply = try automation.runShortcut(name: args.name, input: args.input,
+                                                       timeout: AutomationEngine.shortcutRunTimeout(args.timeoutSeconds))
                 return (try encodeOK(header.id, reply), false)
             case "shutdown":
                 return (try encodeOK(header.id, Empty()), true)
@@ -148,7 +149,14 @@ private struct AutomationOpenAppArgs: Decodable {
     enum CodingKeys: String, CodingKey { case bundleID = "bundle_id", activate }
 }
 private struct AutomationCreateNoteArgs: Decodable { let title: String; let body: String }
-private struct AutomationRunShortcutArgs: Decodable { let name: String; let input: String? }
+private struct AutomationRunShortcutArgs: Decodable {
+    let name: String
+    let input: String?
+    /// The core's limit for this run (what is left of its tool call); the helper stops the
+    /// Shortcut after it. Missing (older cores): `AutomationEngine.shortcutTimeout`.
+    let timeoutSeconds: Double?
+    enum CodingKeys: String, CodingKey { case name, input, timeoutSeconds = "timeout_seconds" }
+}
 /// `secret` is left out when there is none (the core reads a missing key as "no item").
 private struct SecretReply: Encodable {
     let secret: String?
