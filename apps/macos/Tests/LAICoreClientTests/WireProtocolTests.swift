@@ -172,7 +172,9 @@ struct WireProtocolTests {
 
     @Test func formatDateCarriesRoundedMicroseconds() {
         let date = Date(timeIntervalSince1970: 1_797_586_215.9999996)
-        #expect(WireJSON.formatDate(date).hasSuffix(":16.000000Z"))
+        // rounds up into the next second, which (like the core) is written without a fraction
+        #expect(WireJSON.formatDate(date).hasSuffix(":16Z"))
+        #expect(WireJSON.formatDate(Date(timeIntervalSince1970: 1_797_586_215.25)).hasSuffix(":15.250000Z"))
     }
 }
 

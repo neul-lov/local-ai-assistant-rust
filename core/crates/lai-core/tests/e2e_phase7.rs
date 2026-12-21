@@ -133,6 +133,17 @@ async fn phase7_scheduler_and_automation_end_to_end() {
         .collect();
     assert_eq!(kinds, ["agent_goal", "backup", "reminder"]);
 
+    // A one-shot task waits while the Mac is on battery unless scheduler.run_on_battery is on;
+    // turn it on so this test passes on an unplugged laptop (the power gate itself is covered in
+    // lai-application/tests/test_scheduler.rs).
+    rpc(
+        &client,
+        "settings.update",
+        json!({"values": {"scheduler.run_on_battery": true}}),
+    )
+    .await
+    .expect("settings.update scheduler.run_on_battery");
+
     // ---- scheduler.create: validation, allowlist, idempotency
     let err = remote(
         rpc(

@@ -40,7 +40,11 @@ struct Phase7EndToEndTests {
             #expect(state.lastError != nil)
             state.clearError()
 
-            // ---- scheduler.create: a reminder that runs in under a second
+            // ---- scheduler.create: a reminder that runs in under a second. A one-shot task waits
+            // while the Mac is on battery unless scheduler.run_on_battery is on, so turn it on:
+            // otherwise this test fails on an unplugged laptop. (The power gate itself is covered
+            // in lai-application/tests/test_scheduler.rs.)
+            #expect(await state.updateSettings(["scheduler.run_on_battery": .bool(true)]))
             var reminderArgs: [String: JSONValue] = [:]
             reminderArgs["title"] = .string("스위프트 알림")
             reminderArgs["body"] = .string("앱 계층에서 만든 작업")

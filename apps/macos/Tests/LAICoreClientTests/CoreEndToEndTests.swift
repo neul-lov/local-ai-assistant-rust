@@ -45,7 +45,10 @@ struct CoreEndToEndTests {
 
         let health = try await client.health()
         #expect(health.status == .ok)
-        #expect(Set(health.components.map(\.name)) == ["instance_lock", "database", "audit_marker", "settings", "model_runtime", "browser", "ui_notifications", "ipc_server"])
+        #expect(Set(health.components.map(\.name)) == [
+            "instance_lock", "database", "audit_marker", "settings", "model_runtime", "browser", "ui_notifications",
+            "keychain", "accounts", "screen", "automation", "scheduler", "ipc_server",
+        ])
         #expect(health.components.allSatisfy { $0.healthy && $0.state == .running })
 
         let backup = try await client.backup()

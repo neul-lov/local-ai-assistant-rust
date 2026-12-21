@@ -143,6 +143,23 @@ public struct TaskUpdate: WirePayload {
         case retry, maxRuntimeSeconds = "max_runtime_seconds"
     }
     public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
+
+    /// Only the fields that are set, and the task id in the core's lowercase form
+    /// (`JSONEncoder` writes a `UUID` in uppercase).
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(taskID.uuidString.lowercased(), forKey: .taskID)
+        try c.encodeIfPresent(name, forKey: .name)
+        try c.encodeIfPresent(trigger, forKey: .trigger)
+        try c.encodeIfPresent(arguments, forKey: .arguments)
+        try c.encodeIfPresent(priority, forKey: .priority)
+        try c.encodeIfPresent(enabled, forKey: .enabled)
+        try c.encodeIfPresent(paused, forKey: .paused)
+        try c.encodeIfPresent(expiresAt, forKey: .expiresAt)
+        try c.encodeIfPresent(clearExpiresAt, forKey: .clearExpiresAt)
+        try c.encodeIfPresent(retry, forKey: .retry)
+        try c.encodeIfPresent(maxRuntimeSeconds, forKey: .maxRuntimeSeconds)
+    }
 }
 
 public struct ScheduledTask: WirePayload, Identifiable {

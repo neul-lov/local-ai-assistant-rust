@@ -497,7 +497,8 @@ public enum WireJSON {
             Date.ISO8601FormatStyle(timeZone: TimeZone(identifier: "UTC")!).year().month().day()
                 .dateSeparator(.dash).time(includingFractionalSeconds: false).timeSeparator(.colon)
         )
-        return "\(base).\(String(format: "%06d", micros))Z"
+        // Same form as the core's Timestamp::to_wire: no fraction when it is zero, else microseconds.
+        return micros == 0 ? "\(base)Z" : "\(base).\(String(format: "%06d", micros))Z"
     }
 
     /// Parses RFC 3339 timestamps with an explicit offset and 0–9 fractional digits.

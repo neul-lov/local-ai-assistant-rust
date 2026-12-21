@@ -79,7 +79,7 @@ struct AutomationEscapeTests {
         let escaped = AutomationRules.escapeHTML("<\u{301}img src=x>&\u{301}\"")
         #expect(!escaped.unicodeScalars.contains("<"))
         #expect(!escaped.unicodeScalars.contains(">"))
-        #expect(escaped.hasPrefix("&lt;"))
+        #expect(escaped.unicodeScalars.starts(with: "&lt;".unicodeScalars))
     }
 
     @Test func shortcutRunLimitIsClamped() {

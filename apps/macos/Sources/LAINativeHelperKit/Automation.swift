@@ -226,7 +226,7 @@ public struct AutomationEngine: Sendable {
     private static func automationGranted(for bundleID: String, ask: Bool) -> Bool {
         var address = AEAddressDesc()
         let bytes = Array(bundleID.utf8)
-        let created: OSStatus = bytes.withUnsafeBytes { raw in
+        let created: OSErr = bytes.withUnsafeBytes { raw in
             AECreateDesc(typeApplicationBundleID, raw.baseAddress, raw.count, &address)
         }
         guard created == noErr else { return false }

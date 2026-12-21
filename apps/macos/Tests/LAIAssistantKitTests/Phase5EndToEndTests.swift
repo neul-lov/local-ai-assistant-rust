@@ -51,7 +51,18 @@ struct Phase5EndToEndTests {
             let off = try #require(state.screen)
             #expect(!off.enabled && !off.helperRunning && off.available)
             #expect(off.permissions.screenRecording == nil)
-            #expect(NativeHelper.children(of: core).isEmpty, "a helper runs while capture is off")
+            #expect(off.helperPID == nil)
+            // The same LAINativeHelper binary also serves the on-demand automation and Keychain
+            // helpers (Phases 6–7; connecting reads automation.status, which starts one). Those
+            // are not the screen helper: note them now and leave them out of the counts below.
+            // Read automation.status first and wait for it, so that helper is up before the snapshot.
+            await state.refreshAutomation()
+            let others = Set(NativeHelper.children(of: core))
+            if !others.isEmpty {
+                #expect(state.automationStatus?.helperRunning == true, "an unexplained helper runs while capture is off")
+            }
+            func screenHelpers() -> [Int] { NativeHelper.children(of: core).filter { !others.contains($0) } }
+            #expect(screenHelpers().isEmpty, "a screen helper runs while capture is off")
             // nothing can be captured while off
             #expect(await state.captureScreenNow() == nil)
             #expect(state.lastError?.contains("turned off") == true, "\(state.lastError ?? "")")
@@ -60,7 +71,7 @@ struct Phase5EndToEndTests {
             #expect(await state.setScreenCapture(enabled: true))
             let on = try #require(state.screen)
             let pid = try #require(on.helperPID, "\(on)")
-            #expect(NativeHelper.children(of: core) == [pid])
+            #expect(screenHelpers() == [pid])
             #expect(on.permissions.screenRecording != nil && on.permissions.accessibility != nil)
 
             // a capture: real when the permissions are granted, a clear error otherwise
@@ -76,12 +87,12 @@ struct Phase5EndToEndTests {
                 #expect(state.lastError?.localizedCaseInsensitiveContains("permission") == true, "\(state.lastError ?? "")")
                 state.clearError()
             }
-            #expect(NativeHelper.children(of: core) == [pid], "one helper, reused")
+            #expect(screenHelpers() == [pid], "one helper, reused")
 
             // off: the helper is gone, and so is every kept capture
             await state.setScreenCapture(enabled: false)
             try await waitFor("helper exit", timeout: 10) { !pidAlive(pid) }
-            #expect(NativeHelper.children(of: core).isEmpty)
+            #expect(screenHelpers().isEmpty)
             #expect(state.screen?.history == 0)
 
             // on again, then the core stops: nothing is left behind
@@ -91,6 +102,7 @@ struct Phase5EndToEndTests {
             await state.shutdown(terminateLaunchedCore: true)
             try await waitFor("core exit", timeout: 20) { !pidAlive(core) }
             try await waitFor("helper exit after core", timeout: 10) { !pidAlive(second) }
+            try await waitFor("other helpers exit after core", timeout: 10) { others.allSatisfy { !pidAlive($0) } }
         }
     }
 }
