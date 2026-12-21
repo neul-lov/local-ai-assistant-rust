@@ -5,7 +5,9 @@ use std::sync::{Arc, RwLock};
 use async_trait::async_trait;
 use serde_json::json;
 
-use lai_contracts::components::model_runtime::InferenceParams;
+use lai_contracts::components::model_runtime::{
+    EngineOptions, InferenceParams, LlamaCppOptions, MlxOptions,
+};
 use lai_contracts::errors::{json_list, LaiError, LaiResult};
 use lai_contracts::ipc_payloads::SettingDescription;
 use lai_contracts::lifecycle::{Component, HealthCheck};
@@ -53,6 +55,30 @@ fn params_from(values: &JsonMap) -> InferenceParams {
         top_k: i("inference.top_k"),
         context_length: i("inference.context_length"),
         max_tokens: i("inference.max_response_length"),
+    }
+}
+
+fn engine_options_from(values: &JsonMap) -> EngineOptions {
+    let defaults = EngineOptions::default();
+    let f = |k: &str, d: f64| values.get(k).and_then(JsonValue::as_f64).unwrap_or(d);
+    let i = |k: &str, d: i64| values.get(k).and_then(JsonValue::as_i64).unwrap_or(d);
+    let b = |k: &str, d: bool| values.get(k).and_then(JsonValue::as_bool).unwrap_or(d);
+    let (l, m) = (&defaults.llama_cpp, &defaults.mlx);
+    EngineOptions {
+        llama_cpp: LlamaCppOptions {
+            gpu_layers: i("inference.llama_cpp.gpu_layers", l.gpu_layers),
+            batch_size: i("inference.llama_cpp.batch_size", l.batch_size),
+            threads: i("inference.llama_cpp.threads", l.threads),
+            flash_attention: b("inference.llama_cpp.flash_attention", l.flash_attention),
+            use_mmap: b("inference.llama_cpp.use_mmap", l.use_mmap),
+            min_p: f("inference.llama_cpp.min_p", l.min_p),
+            repeat_penalty: f("inference.llama_cpp.repeat_penalty", l.repeat_penalty),
+        },
+        mlx: MlxOptions {
+            cache_limit_mb: i("inference.mlx.cache_limit_mb", m.cache_limit_mb),
+            min_p: f("inference.mlx.min_p", m.min_p),
+            repetition_penalty: f("inference.mlx.repetition_penalty", m.repetition_penalty),
+        },
     }
 }
 
@@ -136,6 +162,11 @@ impl SettingsService {
 
     pub async fn inference_params_async(&self) -> InferenceParams {
         self.inference_params()
+    }
+
+    /// Engine-specific options (`inference.llama_cpp.*`, `inference.mlx.*`) for the next load.
+    pub fn engine_options(&self) -> EngineOptions {
+        engine_options_from(&self.values.read().expect("settings lock"))
     }
 
     pub fn startup_model(&self) -> Option<String> {

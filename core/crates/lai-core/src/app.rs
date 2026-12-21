@@ -251,6 +251,10 @@ impl CoreApplication {
             Arc::new(move || s.inference_params()),
             Some(Arc::new(move || s2.startup_model())),
         );
+        {
+            let s = settings_service.clone();
+            model_service.set_engine_options(Arc::new(move || s.engine_options()));
+        }
         let value = {
             let s = settings_service.clone();
             move |key: &str| s.get(key)

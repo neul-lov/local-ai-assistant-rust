@@ -370,6 +370,7 @@ impl EmbeddingService {
             context_length,
             memory_limit_bytes: bytes,
             embedding: true,
+            options: Default::default(),
         };
         let loaded = host.load(spec).await;
         let result = match loaded {

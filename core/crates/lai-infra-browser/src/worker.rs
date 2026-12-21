@@ -1217,13 +1217,13 @@ impl Worker {
             .await?;
         self.raise_refusal(&session)?;
         if let Some(error) = result.get("errorText").filter(|e| truthy(Some(e))) {
+            let error = trunc(&py_str(error), 200);
             return Err(WorkerError::new(
                 "BROWSER_ERROR",
-                format!(
-                    "the page could not be opened: {}",
-                    trunc(&py_str(error), 200)
-                ),
+                format!("the page could not be opened: {error}"),
             )
+            // Chromium's network error name (`net::ERR_...`): the core retries transient ones.
+            .detail("net_error", error)
             .into());
         }
         self.settle(&session, SETTLE_TIMEOUT).await?;

@@ -250,6 +250,17 @@ impl Fake {
             self.log.push(format!("allowed {} {}", req.method, req.url));
         }
         let session = req.session.clone();
+        if path_of(&req.url) == "/reset" {
+            // the connection drops: nothing is committed
+            if let Some(id) = req.reply_to {
+                let frame = self.pages[&session].frame.clone();
+                self.reply(
+                    &json!(id),
+                    json!({"frameId": frame, "errorText": "net::ERR_CONNECTION_RESET"}),
+                );
+            }
+            return;
+        }
         self.commit(&session, &req.url);
         if let Some(id) = req.reply_to {
             let frame = self.pages[&session].frame.clone();
@@ -768,6 +779,24 @@ async fn test_navigation_follows_the_origin_policy() {
     .unwrap();
     assert_eq!(page["origin"], SITE);
     assert_eq!(page["title"], "/two");
+
+    // a network failure names Chromium's error, so the core can tell a transient one
+    let err = call(
+        &host,
+        "navigate",
+        json!({"session": "s1", "url": format!("{SITE}/reset")}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&err), "BROWSER_ERROR");
+    assert_eq!(
+        err.message,
+        "the page could not be opened: net::ERR_CONNECTION_RESET"
+    );
+    assert_eq!(
+        Value::Object(err.info.clone()),
+        json!({"net_error": "net::ERR_CONNECTION_RESET"})
+    );
 
     // not on the allowed list: ask, then approve for this session only
     let err = call(

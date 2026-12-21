@@ -84,6 +84,7 @@ class Worker:
                 str(cmd["path"]),
                 int(cmd["context_length"]),
                 int(cmd["memory_limit_bytes"]),
+                cmd.get("options"),
             )
         except Exception as exc:  # noqa: BLE001 - reported to the core, which owns error mapping
             traceback.print_exc(file=sys.stderr)

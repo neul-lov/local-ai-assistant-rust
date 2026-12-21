@@ -831,6 +831,8 @@ impl EngineHost for SubprocessEngineHost {
     }
 
     async fn load(&self, spec: EngineLoadSpec) -> LaiResult<EngineInfo> {
+        spec.options.validate()?;
+        let options = spec.options.for_engine(spec.engine);
         let inner = &self.inner;
         let hello = inner.spawn()?;
         let pid = inner.state().pid.unwrap_or_default();
@@ -850,6 +852,7 @@ impl EngineHost for SubprocessEngineHost {
                     "context_length": spec.context_length,
                     "memory_limit_bytes": spec.memory_limit_bytes,
                     "mode": if spec.embedding { "embedding" } else { "generate" },
+                    "options": options,
                 }))
                 .await?;
             wait_event(loaded, duration_secs(load_timeout)).await

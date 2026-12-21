@@ -1047,3 +1047,52 @@ async fn small_context_chat_keeps_answering() {
     client.close().await;
     app.stop().await.unwrap();
 }
+
+// --------------------------------------------------------------------------- engine options
+
+#[tokio::test(flavor = "multi_thread")]
+async fn engine_options_from_settings_reach_the_engine_on_the_next_load() {
+    let tmp = short_tmp();
+    let app = factory(tmp.path(), json!({})).await;
+    let dir = app.settings.models_dir();
+    let log = tmp.path().join("loads.jsonl");
+    let spec = json!({"reply": "ok", "load_log": log.to_string_lossy()});
+    gguf_model(&dir.join("opts.gguf"), spec.clone());
+    mlx_model(&dir.join("opts-mlx"), spec);
+    let client = connect(&app, "pytest").await;
+    ok(
+        &client,
+        "settings.update",
+        json!({"values": {
+            "inference.llama_cpp.gpu_layers": 0,
+            "inference.llama_cpp.threads": 2,
+            "inference.llama_cpp.repeat_penalty": 1.2,
+            "inference.mlx.cache_limit_mb": 64,
+            "inference.mlx.min_p": 0.1,
+        }}),
+    )
+    .await;
+    load(&client, "opts.gguf", None).await;
+    ok(&client, "model.unload", json!({})).await;
+    load(&client, "opts-mlx", None).await;
+    ok(&client, "model.unload", json!({})).await;
+    let lines: Vec<Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["engine"], "llama_cpp");
+    assert_eq!(
+        lines[0]["options"],
+        json!({"gpu_layers": 0, "batch_size": 512, "threads": 2, "flash_attention": false,
+               "use_mmap": true, "min_p": 0.0, "repeat_penalty": 1.2})
+    );
+    assert_eq!(lines[1]["engine"], "mlx");
+    assert_eq!(
+        lines[1]["options"],
+        json!({"cache_limit_mb": 64, "min_p": 0.1, "repetition_penalty": 1.0})
+    );
+    client.close().await;
+    app.stop().await.unwrap();
+}

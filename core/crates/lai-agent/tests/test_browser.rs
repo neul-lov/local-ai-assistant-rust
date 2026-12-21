@@ -17,7 +17,9 @@ use futures::FutureExt;
 use uuid::Uuid;
 
 use lai_agent::agent::{AgentService, StartOptions};
-use lai_agent::browser::{BrowserConfig, BrowserManager};
+use lai_agent::browser::{
+    navigation_retry_delay, retryable_navigation_error, BrowserConfig, BrowserManager,
+};
 use lai_agent::browser_tools::build_browser_tools;
 use lai_agent::tools::{build_default_tools, ToolContext, ToolRegistry};
 use lai_application::governor::{RecordedPressureSource, SystemGovernor};
@@ -30,7 +32,7 @@ use lai_contracts::components::agent_core::{
 use lai_contracts::components::browser::{ActionClass, BrowserWorkerHost};
 use lai_contracts::components::memory::{Principal, PrincipalKind};
 use lai_contracts::components::permissions::{GrantScope, PendingApproval};
-use lai_contracts::errors::ErrorKind;
+use lai_contracts::errors::{ErrorKind, LaiError};
 use lai_contracts::lifecycle::Component;
 use lai_contracts::settings::setting_definitions;
 use lai_contracts::{json_map, JsonMap, JsonValue};
@@ -815,6 +817,191 @@ async fn memory_is_measured_apart_from_the_model_budget() {
     assert_eq!(limit.len(), 1);
     assert_eq!(limit[0].details["measured_bytes"], json!(50_000_000));
     assert_eq!(fx.closed.lock().unwrap()[0].1, "browser memory limit");
+}
+
+// =============================================================================== navigation retries
+
+fn net_error(name: &str) -> LaiError {
+    LaiError::browser_op(
+        "BROWSER_ERROR",
+        format!("the page could not be opened: {name}"),
+        json_map! {"net_error" => name},
+    )
+}
+
+fn navigations(fx: &Fx) -> usize {
+    let host = fx.hosts.last();
+    let ops = host.ops.lock().unwrap();
+    ops.iter().filter(|op| *op == "navigate").count()
+}
+
+#[test]
+fn only_transient_failures_are_retryable() {
+    for name in [
+        "net::ERR_CONNECTION_RESET",
+        "net::ERR_TIMED_OUT",
+        "net::ERR_NETWORK_CHANGED",
+        "net::ERR_INTERNET_DISCONNECTED",
+        "net::ERR_EMPTY_RESPONSE",
+    ] {
+        assert!(retryable_navigation_error(&net_error(name)), "{name}");
+    }
+    let timeout = LaiError::browser_op("TIMEOUT", "navigate timed out", JsonMap::new());
+    assert!(retryable_navigation_error(&timeout));
+    for name in [
+        "net::ERR_NAME_NOT_RESOLVED",
+        "net::ERR_CERT_AUTHORITY_INVALID",
+        "net::ERR_BLOCKED_BY_CLIENT",
+        "net::ERR_ABORTED",
+        "net::ERR_INVALID_URL",
+    ] {
+        assert!(!retryable_navigation_error(&net_error(name)), "{name}");
+    }
+    for err in [
+        LaiError::browser_op("BLOCKED", "blocked", JsonMap::new()),
+        LaiError::browser_op("NEEDS_APPROVAL", "ask", JsonMap::new()),
+        LaiError::browser_op("NEEDS_CONFIRM", "confirm", JsonMap::new()),
+        LaiError::browser_op("NO_SESSION", "closed", JsonMap::new()),
+        LaiError::browser_op("BROWSER_ERROR", "no net error", JsonMap::new()),
+        // The worker stopped answering: it may still be busy, so nothing is sent again.
+        LaiError::browser("the browser did not answer in time (navigate)"),
+    ] {
+        assert!(!retryable_navigation_error(&err), "{err:?}");
+    }
+    assert_eq!(navigation_retry_delay(1), Duration::from_millis(500));
+    assert_eq!(navigation_retry_delay(2), Duration::from_secs(1));
+    assert_eq!(navigation_retry_delay(3), Duration::from_secs(2));
+    assert_eq!(navigation_retry_delay(4), Duration::from_secs(4));
+    assert_eq!(navigation_retry_delay(30), Duration::from_secs(4));
+}
+
+#[tokio::test]
+async fn a_page_that_failed_to_open_is_opened_again() {
+    let fx = Fx::new().await;
+    let session_id = fx.manager.open_session("pytest", None, None).await.unwrap();
+    fx.manager
+        .navigate(session_id, &format!("{BASE}/"))
+        .await
+        .unwrap();
+    assert_eq!(navigations(&fx), 1);
+
+    // Two transient failures, then the page loads (default: 2 retries).
+    {
+        let host = fx.hosts.last();
+        let mut failures = host.nav_failures.lock().unwrap();
+        failures.push_back(net_error("net::ERR_CONNECTION_RESET"));
+        failures.push_back(LaiError::browser_op(
+            "TIMEOUT",
+            "navigate timed out",
+            JsonMap::new(),
+        ));
+    }
+    let started = std::time::Instant::now();
+    let (url, title) = fx
+        .manager
+        .navigate(session_id, &format!("{BASE}/two"))
+        .await
+        .unwrap();
+    assert!(url.ends_with("/two") && title == "Two");
+    assert_eq!(navigations(&fx), 1 + 3);
+    assert!(started.elapsed() >= Duration::from_millis(1500)); // 0.5 s + 1 s pauses
+    assert_eq!(
+        fx.hosts.web.gets().iter().filter(|p| *p == "/two").count(),
+        1
+    );
+
+    // More failures than retries: the last error, with the number of attempts.
+    {
+        let host = fx.hosts.last();
+        let mut failures = host.nav_failures.lock().unwrap();
+        for _ in 0..3 {
+            failures.push_back(net_error("net::ERR_NETWORK_CHANGED"));
+        }
+    }
+    fx.set("browser.navigation_retries", json!(1));
+    let err = fx
+        .manager
+        .navigate(session_id, &format!("{BASE}/"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason.as_deref(), Some("BROWSER_ERROR"));
+    assert_eq!(err.info["attempts"], json!(2));
+    assert_eq!(navigations(&fx), 4 + 2);
+    fx.hosts.last().nav_failures.lock().unwrap().clear();
+
+    // A final error is not retried.
+    fx.set("browser.navigation_retries", json!(5));
+    fx.hosts
+        .last()
+        .nav_failures
+        .lock()
+        .unwrap()
+        .push_back(net_error("net::ERR_NAME_NOT_RESOLVED"));
+    let err = fx
+        .manager
+        .navigate(session_id, &format!("{BASE}/"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.info.get("net_error"),
+        Some(&json!("net::ERR_NAME_NOT_RESOLVED"))
+    );
+    assert!(err.info.get("attempts").is_none());
+    assert_eq!(navigations(&fx), 6 + 1);
+
+    // Retries off: one attempt only.
+    fx.set("browser.navigation_retries", json!(0));
+    fx.hosts
+        .last()
+        .nav_failures
+        .lock()
+        .unwrap()
+        .push_back(net_error("net::ERR_CONNECTION_RESET"));
+    assert!(fx
+        .manager
+        .navigate(session_id, &format!("{BASE}/"))
+        .await
+        .is_err());
+    assert_eq!(navigations(&fx), 7 + 1);
+    // The page still opens afterwards.
+    fx.manager
+        .navigate(session_id, &format!("{BASE}/two"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_retry_checks_the_origin_policy_again() {
+    let fx = Fx::new().await;
+    let session_id = fx.manager.open_session("pytest", None, None).await.unwrap();
+    fx.manager
+        .navigate(session_id, &format!("{BASE}/"))
+        .await
+        .unwrap();
+    fx.hosts
+        .last()
+        .nav_failures
+        .lock()
+        .unwrap()
+        .push_back(net_error("net::ERR_CONNECTION_RESET"));
+    // The site is blocked while the first attempt fails: the retry is refused, nothing is sent.
+    let settings = fx.settings.clone();
+    let blocker = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        settings
+            .lock()
+            .unwrap()
+            .insert("browser.blocked_origins".into(), json!(["127.0.0.1"]));
+    });
+    let err = fx
+        .manager
+        .navigate(session_id, &format!("{BASE}/two"))
+        .await
+        .unwrap_err();
+    blocker.await.unwrap();
+    assert_eq!(err.reason.as_deref(), Some("BLOCKED"));
+    assert_eq!(navigations(&fx), 2);
+    assert!(!fx.hosts.web.gets().iter().any(|p| p == "/two"));
 }
 
 #[tokio::test]

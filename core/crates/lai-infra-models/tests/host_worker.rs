@@ -15,7 +15,8 @@ use std::time::Duration;
 use futures::StreamExt;
 use lai_contracts::components::model_runtime::{
     ChatMessage, ChunkStream, EngineExit, EngineHost, EngineHostFactory, EngineLoadSpec,
-    FinishReason, GenerationChunk, GenerationRequest, ModelEngine, ModelFormat,
+    EngineOptions, FinishReason, GenerationChunk, GenerationRequest, LlamaCppOptions, MlxOptions,
+    ModelEngine, ModelFormat,
 };
 use lai_contracts::errors::{ErrorCode, ErrorKind, LaiResult};
 use lai_infra_models::{
@@ -107,6 +108,7 @@ fn load_spec(path: &str, context_length: i64) -> EngineLoadSpec {
         context_length,
         memory_limit_bytes: 1 << 30,
         embedding: false,
+        options: Default::default(),
     }
 }
 
@@ -236,6 +238,73 @@ async fn load_stream_count_and_unload() {
         let err = host.count_texts(vec!["a".into()]).await.unwrap_err();
         assert_eq!(err.code, ErrorCode::ModelCrashed);
         assert_eq!(err.message, "the engine process is not running");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn engine_options_reach_the_worker_and_bad_ones_are_refused() {
+    run(async {
+        let fx = Fixture::new();
+        let log = fx.tmp.path().join("loads.jsonl");
+        let model = fx.model(json!({"reply": "ok", "load_log": log.to_string_lossy()}));
+        let options = EngineOptions {
+            llama_cpp: LlamaCppOptions {
+                gpu_layers: 20,
+                batch_size: 256,
+                threads: 6,
+                flash_attention: true,
+                use_mmap: false,
+                min_p: 0.05,
+                repeat_penalty: 1.15,
+            },
+            mlx: MlxOptions {
+                cache_limit_mb: 128,
+                min_p: 0.1,
+                repetition_penalty: 1.3,
+            },
+        };
+        for engine in [ModelEngine::LlamaCpp, ModelEngine::Mlx] {
+            let host = fx.host();
+            let spec = EngineLoadSpec {
+                engine,
+                options: options.clone(),
+                ..load_spec(&model, 2048)
+            };
+            host.load(spec).await.unwrap();
+            host.shutdown(10.0).await;
+        }
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        // Only the loaded engine's own options go to the worker.
+        assert_eq!(
+            lines,
+            vec![
+                json!({"engine": "llama_cpp", "options": {
+                    "gpu_layers": 20, "batch_size": 256, "threads": 6, "flash_attention": true,
+                    "use_mmap": false, "min_p": 0.05, "repeat_penalty": 1.15}}),
+                json!({"engine": "mlx", "options": {
+                    "cache_limit_mb": 128, "min_p": 0.1, "repetition_penalty": 1.3}}),
+            ]
+        );
+
+        // Out-of-range options are refused before a worker starts.
+        let host = fx.host();
+        let mut bad = options.clone();
+        bad.llama_cpp.gpu_layers = -5;
+        let err = host
+            .load(EngineLoadSpec {
+                options: bad,
+                ..load_spec(&model, 2048)
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ValidationFailed);
+        assert!(!host.alive() && host.pid().is_none());
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
     })
     .await;
 }

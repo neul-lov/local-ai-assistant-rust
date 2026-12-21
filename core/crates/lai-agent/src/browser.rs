@@ -41,6 +41,54 @@ use lai_contracts::{json_map, JsonMap, JsonValue};
 use crate::util::{py_float_repr, truncate_chars};
 
 pub const OP_TIMEOUT: f64 = 30.0;
+/// First pause before a navigation is retried; it doubles per retry up to [`RETRY_DELAY_MAX`].
+pub const RETRY_DELAY_FIRST: Duration = Duration::from_millis(500);
+pub const RETRY_DELAY_MAX: Duration = Duration::from_secs(4);
+/// Most retries `browser.navigation_retries` can ask for.
+pub const MAX_NAVIGATION_RETRIES: i64 = 5;
+
+/// Chromium network errors worth a second try: the connection or the network failed, the request
+/// timed out, or the server closed without answering. A name that cannot resolve, a certificate
+/// problem, a blocked or aborted request and anything else is final.
+const TRANSIENT_NET_ERRORS: &[&str] = &[
+    "net::ERR_CONNECTION_RESET",
+    "net::ERR_CONNECTION_CLOSED",
+    "net::ERR_CONNECTION_ABORTED",
+    "net::ERR_CONNECTION_FAILED",
+    "net::ERR_CONNECTION_REFUSED",
+    "net::ERR_CONNECTION_TIMED_OUT",
+    "net::ERR_TIMED_OUT",
+    "net::ERR_EMPTY_RESPONSE",
+    "net::ERR_NETWORK_CHANGED",
+    "net::ERR_NETWORK_IO_SUSPENDED",
+    "net::ERR_INTERNET_DISCONNECTED",
+    "net::ERR_ADDRESS_UNREACHABLE",
+    "net::ERR_PROXY_CONNECTION_FAILED",
+    "net::ERR_HTTP2_PROTOCOL_ERROR",
+    "net::ERR_QUIC_PROTOCOL_ERROR",
+];
+
+/// Whether a failed `navigate` may be sent again. Only the worker's own answers count: its
+/// timeout (`TIMEOUT`) and a transient network error. A refusal, a closed session, a worker that
+/// stopped answering and every other failure end the navigation.
+pub fn retryable_navigation_error(err: &LaiError) -> bool {
+    match err.reason.as_deref() {
+        Some(op_reason::TIMEOUT) => true,
+        Some(op_reason::BROWSER_ERROR) => err
+            .info
+            .get("net_error")
+            .and_then(JsonValue::as_str)
+            .is_some_and(|name| TRANSIENT_NET_ERRORS.contains(&name)),
+        _ => false,
+    }
+}
+
+/// The pause before retry number `retry` (1-based).
+pub fn navigation_retry_delay(retry: u32) -> Duration {
+    RETRY_DELAY_FIRST
+        .saturating_mul(1 << retry.saturating_sub(1).min(8))
+        .min(RETRY_DELAY_MAX)
+}
 pub const HOUSEKEEPING_SECONDS: f64 = 15.0;
 pub const MIB: i64 = 1024 * 1024;
 
@@ -635,26 +683,58 @@ impl BrowserManager {
         result
     }
 
+    /// Open `url` in the session. A plain page open is a GET that changes nothing, so a transient
+    /// failure ([`retryable_navigation_error`]) is retried up to `browser.navigation_retries`
+    /// times with a growing pause; the origin policy is checked again before every attempt.
+    /// Nothing else is ever retried: not clicks, form submits, typing, uploads or history steps
+    /// (going back can re-send a form).
     pub async fn navigate(&self, session_id: Uuid, url: &str) -> LaiResult<(String, String)> {
-        let session = self.get(session_id)?;
-        let (decision, origin) = self.navigation_decision(Some(session_id), url)?;
-        if decision == OriginDecision::Block {
-            return Err(LaiError::browser_op(
-                op_reason::BLOCKED,
-                format!("{origin} is blocked by the browser policy"),
-                json_map! {"origin" => origin},
-            ));
-        }
-        if decision == OriginDecision::Ask {
-            return Err(LaiError::browser_op(
-                op_reason::NEEDS_APPROVAL,
-                format!("{origin} is not on the allowed list"),
-                json_map! {"origin" => origin},
-            ));
-        }
-        let result = self
-            .call(&session, "navigate", json_map! {"url" => url})
-            .await?;
+        let retries = as_int(&self.setting("browser.navigation_retries"))
+            .clamp(0, MAX_NAVIGATION_RETRIES) as u32;
+        let mut attempt: u32 = 0;
+        let result = loop {
+            let session = self.get(session_id)?;
+            let (decision, origin) = self.navigation_decision(Some(session_id), url)?;
+            if decision == OriginDecision::Block {
+                return Err(LaiError::browser_op(
+                    op_reason::BLOCKED,
+                    format!("{origin} is blocked by the browser policy"),
+                    json_map! {"origin" => origin},
+                ));
+            }
+            if decision == OriginDecision::Ask {
+                return Err(LaiError::browser_op(
+                    op_reason::NEEDS_APPROVAL,
+                    format!("{origin} is not on the allowed list"),
+                    json_map! {"origin" => origin},
+                ));
+            }
+            match self
+                .call(&session, "navigate", json_map! {"url" => url})
+                .await
+            {
+                Ok(result) => break (session, result),
+                Err(err) if attempt < retries && retryable_navigation_error(&err) => {
+                    attempt += 1;
+                    let delay = navigation_retry_delay(attempt);
+                    log::warn!(
+                        target: "lai_core.application.browser",
+                        "opening a page failed ({}); retry {attempt} of {retries} in {} ms",
+                        err.message,
+                        delay.as_millis()
+                    );
+                    tokio::time::sleep(delay).await;
+                }
+                Err(mut err) => {
+                    if attempt > 0 {
+                        err.info
+                            .insert("attempts".into(), JsonValue::from(attempt + 1));
+                    }
+                    return Err(err);
+                }
+            }
+        };
+        let (session, result) = result;
         let url = truncate_chars(&get_str(&result, "url"), 4096);
         let title = truncate_chars(&get_str(&result, "title"), 500);
         let mut s = lock(&session);

@@ -169,6 +169,132 @@ impl InferenceParams {
     }
 }
 
+// --------------------------------------------------------------------------- engine options
+
+fn d_llama_gpu_layers() -> i64 {
+    -1
+}
+fn d_llama_batch_size() -> i64 {
+    512
+}
+fn d_true() -> bool {
+    true
+}
+fn d_penalty() -> f64 {
+    1.0
+}
+fn d_mlx_cache_limit_mb() -> i64 {
+    512
+}
+
+/// llama.cpp options (`inference.llama_cpp.*`), applied when a GGUF model is loaded.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LlamaCppOptions {
+    /// Layers offloaded to the GPU (Metal): -1 = all, 0 = CPU only.
+    #[serde(default = "d_llama_gpu_layers")]
+    pub gpu_layers: i64,
+    /// Prompt tokens processed per batch (`n_batch`, capped by the context length).
+    #[serde(default = "d_llama_batch_size")]
+    pub batch_size: i64,
+    /// CPU threads; 0 = llama.cpp's own choice.
+    #[serde(default)]
+    pub threads: i64,
+    #[serde(default)]
+    pub flash_attention: bool,
+    /// Map the weights from disk instead of reading them into memory.
+    #[serde(default = "d_true")]
+    pub use_mmap: bool,
+    /// Min-p sampling (0 = off).
+    #[serde(default)]
+    pub min_p: f64,
+    /// Repetition penalty (1.0 = off).
+    #[serde(default = "d_penalty")]
+    pub repeat_penalty: f64,
+}
+
+impl Default for LlamaCppOptions {
+    fn default() -> Self {
+        Self {
+            gpu_layers: d_llama_gpu_layers(),
+            batch_size: d_llama_batch_size(),
+            threads: 0,
+            flash_attention: false,
+            use_mmap: true,
+            min_p: 0.0,
+            repeat_penalty: d_penalty(),
+        }
+    }
+}
+
+/// MLX options (`inference.mlx.*`), applied when an MLX model is loaded.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MlxOptions {
+    /// MLX buffer cache limit in MiB (never more than 1/8 of the model memory limit; 0 = no cache).
+    #[serde(default = "d_mlx_cache_limit_mb")]
+    pub cache_limit_mb: i64,
+    /// Min-p sampling (0 = off).
+    #[serde(default)]
+    pub min_p: f64,
+    /// Repetition penalty (1.0 = off).
+    #[serde(default = "d_penalty")]
+    pub repetition_penalty: f64,
+}
+
+impl Default for MlxOptions {
+    fn default() -> Self {
+        Self {
+            cache_limit_mb: d_mlx_cache_limit_mb(),
+            min_p: 0.0,
+            repetition_penalty: d_penalty(),
+        }
+    }
+}
+
+/// Engine-specific options. Only the loaded engine's part is sent to its worker.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EngineOptions {
+    #[serde(default)]
+    pub llama_cpp: LlamaCppOptions,
+    #[serde(default)]
+    pub mlx: MlxOptions,
+}
+
+impl EngineOptions {
+    /// The same ranges as the `inference.llama_cpp.*` / `inference.mlx.*` settings.
+    pub fn validate(&self) -> LaiResult<()> {
+        let l = &self.llama_cpp;
+        let m = &self.mlx;
+        let ok = (-1..=999).contains(&l.gpu_layers)
+            && (32..=4096).contains(&l.batch_size)
+            && (0..=128).contains(&l.threads)
+            && (0.0..=1.0).contains(&l.min_p)
+            && (1.0..=2.0).contains(&l.repeat_penalty)
+            && (0..=8192).contains(&m.cache_limit_mb)
+            && (0.0..=1.0).contains(&m.min_p)
+            && (1.0..=2.0).contains(&m.repetition_penalty);
+        if ok {
+            Ok(())
+        } else {
+            Err(LaiError::validation("engine options out of range"))
+        }
+    }
+
+    /// The options of `engine` as the JSON object its worker receives with `load`.
+    pub fn for_engine(&self, engine: ModelEngine) -> serde_json::Map<String, serde_json::Value> {
+        let value = match engine {
+            ModelEngine::LlamaCpp => serde_json::to_value(&self.llama_cpp),
+            ModelEngine::Mlx => serde_json::to_value(&self.mlx),
+        };
+        match value {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        }
+    }
+}
+
 /// Per-request overrides of the loaded model's sampling parameters.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -315,6 +441,9 @@ pub struct EngineLoadSpec {
     /// Load the model in embedding mode (Phase 8.5): the worker then answers only `embed`.
     #[serde(default)]
     pub embedding: bool,
+    /// Engine-specific options (ignored in embedding mode).
+    #[serde(default)]
+    pub options: EngineOptions,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -166,6 +166,20 @@ struct ModelSettingsTab: View {
                 SettingInt(state: state, key: "inference.context_length", title: "Context length", range: 256...262_144, step: 1024, unit: " tokens")
                 SettingInt(state: state, key: "inference.max_response_length", title: "Max tokens per reply", range: 1...32_768, step: 128)
             }
+            Section("llama.cpp engine (GGUF models, applies on the next load)") {
+                SettingInt(state: state, key: "inference.llama_cpp.gpu_layers", title: "GPU layers (-1 = all, 0 = CPU only)", range: -1...999)
+                SettingInt(state: state, key: "inference.llama_cpp.batch_size", title: "Batch size", range: 32...4096, step: 32, unit: " tokens")
+                SettingInt(state: state, key: "inference.llama_cpp.threads", title: "CPU threads (0 = automatic)", range: 0...128)
+                SettingToggle(state: state, key: "inference.llama_cpp.flash_attention", title: "Flash attention")
+                SettingToggle(state: state, key: "inference.llama_cpp.use_mmap", title: "Map weights from disk")
+                SettingDouble(state: state, key: "inference.llama_cpp.min_p", title: "Min-p (0 = off)", range: 0...1, step: 0.01)
+                SettingDouble(state: state, key: "inference.llama_cpp.repeat_penalty", title: "Repetition penalty (1 = off)", range: 1...2, step: 0.05)
+            }
+            Section("MLX engine (MLX models, applies on the next load)") {
+                SettingInt(state: state, key: "inference.mlx.cache_limit_mb", title: "Buffer cache limit", range: 0...8192, step: 64, unit: " MB")
+                SettingDouble(state: state, key: "inference.mlx.min_p", title: "Min-p (0 = off)", range: 0...1, step: 0.01)
+                SettingDouble(state: state, key: "inference.mlx.repetition_penalty", title: "Repetition penalty (1 = off)", range: 1...2, step: 0.05)
+            }
             Section("Startup model") {
                 SettingToggle(state: state, key: "model.load_on_startup", title: "Load a model when the core starts")
                 SettingChoice(state: state, key: "model.default_id", title: "Model",
@@ -508,8 +522,9 @@ struct PermissionsTab: View {
                 SettingInt(state: state, key: "browser.max_sessions", title: "Open sessions at most", range: 1...8, unit: "")
                 SettingInt(state: state, key: "browser.memory_limit_mb", title: "Browser memory limit", range: 256...8192, step: 256, unit: " MB")
                 SettingInt(state: state, key: "browser.idle_close_seconds", title: "Close idle sessions after", range: 60...86_400, step: 60, unit: " s")
+                SettingInt(state: state, key: "browser.navigation_retries", title: "Retry a page that failed to open", range: 0...5, unit: " times")
             } header: { Text("Browser") } footer: {
-                Text("Agent tasks open sites only after you approve each new site. Submitting forms, signing in and uploading files always need your confirmation, every time. Downloads are blocked. Browser memory is separate from the model budget.")
+                Text("Agent tasks open sites only after you approve each new site. Submitting forms, signing in and uploading files always need your confirmation, every time. Only plain page opens that failed with a network error or a timeout are retried, never form submits or clicks. Downloads are blocked. Browser memory is separate from the model budget.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Sites agents may open without asking") {

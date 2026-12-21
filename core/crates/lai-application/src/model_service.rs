@@ -43,7 +43,7 @@ use lai_contracts::audit::{AuditEvent, AuditOutcome, AuditSink};
 use lai_contracts::base::{utc_now, Timestamp};
 use lai_contracts::components::model_runtime::{
     ChatMessage, ChunkStream, EngineExit, EngineHost, EngineHostFactory, EngineLoadSpec,
-    FinishReason, GenerationChunk, GenerationRequest, InferenceParams, MemoryEstimate,
+    EngineOptions, FinishReason, GenerationChunk, GenerationRequest, InferenceParams, MemoryEstimate,
     ModelCatalog, ModelDescriptor, ModelState, ModelStatus, SamplingOverrides,
 };
 use lai_contracts::components::governor::InferencePacing;
@@ -62,6 +62,8 @@ pub const SYSTEM_ACTOR: &str = "core";
 pub type ParamsSource = Arc<dyn Fn() -> InferenceParams + Send + Sync>;
 /// Phase 8 inference pacing (the system Resource Governor's policy), read per generation.
 pub type PacingSource = Arc<dyn Fn() -> InferencePacing + Send + Sync>;
+/// Engine-specific load options (`inference.llama_cpp.*`, `inference.mlx.*`), read per load.
+pub type EngineOptionsSource = Arc<dyn Fn() -> EngineOptions + Send + Sync>;
 pub type StartupModelSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 pub type StatusListener = Arc<dyn Fn(&ModelStatus) + Send + Sync>;
 
@@ -123,6 +125,7 @@ pub struct ModelService {
     background: Mutex<Vec<JoinHandle<()>>>,
     listeners: Mutex<Vec<StatusListener>>,
     pacing: std::sync::RwLock<Option<PacingSource>>,
+    engine_options: std::sync::RwLock<Option<EngineOptionsSource>>,
 }
 
 impl ModelService {
@@ -165,12 +168,27 @@ impl ModelService {
             background: Mutex::new(Vec::new()),
             listeners: Mutex::new(Vec::new()),
             pacing: std::sync::RwLock::new(None),
+            engine_options: std::sync::RwLock::new(None),
         });
         let weak = Arc::downgrade(&service);
         governor.set_measured_source(Arc::new(move || {
             weak.upgrade().and_then(|svc| svc.measure_now())
         }));
         service
+    }
+
+    /// Where `load` reads the engine-specific options (defaults when unset).
+    pub fn set_engine_options(&self, source: EngineOptionsSource) {
+        *self.engine_options.write().expect("engine options lock") = Some(source);
+    }
+
+    fn current_engine_options(&self) -> EngineOptions {
+        self.engine_options
+            .read()
+            .expect("engine options lock")
+            .as_ref()
+            .map(|source| source())
+            .unwrap_or_default()
     }
 
     /// Pace generations by `source` (the Resource Governor): a delay before each one starts and a
@@ -533,6 +551,7 @@ impl ModelService {
                 context_length: effective.context_length,
                 memory_limit_bytes: estimate.budget_bytes,
                 embedding: false,
+                options: self.current_engine_options(),
             };
             tokio::select! {
                 result = host.load(spec) => result,

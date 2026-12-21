@@ -81,6 +81,12 @@ AppState ──IPC──▶ ModelService ──▶ EngineHost ──stdin JSON /
   the budget setting can only lower it.
 * Engines run in the Python worker `lai_engines` (`core/engines`), hosted by `lai-infra-models`; `application`
   sees them only through the `EngineHost` trait in `lai-contracts`. The worker runs offline (`HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`).
+* Engine-specific options (`EngineOptions`) are settings read on every load and checked twice (setting ranges in the
+  core, the same ranges again in the worker; unknown keys are refused). Only the loaded engine's part is sent with `load`:
+  * llama.cpp (`inference.llama_cpp.*`): `gpu_layers` (-1 = all), `batch_size`, `threads` (0 = automatic),
+    `flash_attention`, `use_mmap`, `min_p`, `repeat_penalty`.
+  * MLX (`inference.mlx.*`): `cache_limit_mb` (never more than 1/8 of the memory limit), `min_p`, `repetition_penalty`.
+  * They apply on the next load. The memory estimate and the 15 GB cap do not depend on them.
 
 ## Agent Core, long-term memory and context lifecycle (Phase 3)
 
@@ -138,6 +144,11 @@ All writes: MemoryManager (the only API) ─▶ SqliteMemoryStore (SQLite = sing
   * Submit, login and upload need a fresh `confirm: true` approval each time. The worker re-classifies the
     action from the live DOM and blocks script-made writes.
   * Browser memory is measured per process group against its own limit. It is outside the 15 GB model budget.
+  * A plain page open (`navigate`, a GET) that failed with a transient Chromium network error (connection reset,
+    timed out, network changed, ...) or the worker's own timeout is sent again up to `browser.navigation_retries`
+    times (default 2, pauses 0.5 s, 1 s, 2 s, at most 4 s). The origin policy is checked again before each attempt.
+    Clicks, form submits, typing, uploads and history steps are never retried. A worker that stopped answering is not
+    retried either.
   * Results are untrusted and taint the task.
 * **Push channel** (`lai-application` `notifications.rs`): approvals, task updates and browser notices go to the SQLite
   outbox `ui_notifications` (immutable content, 600 s replay window).

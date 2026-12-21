@@ -19,7 +19,8 @@ like a broken model would::
       "embedding_dim": 32,                 # embedding mode: vector size
       "concepts": [["바다", "해변"]],       # embedding mode: words that share one direction
       "embed_delay": 0.0,                  # embedding mode: seconds per text
-      "fail_embed": null                   # embedding mode: message: embed raises RuntimeError
+      "fail_embed": null,                  # embedding mode: message: embed raises RuntimeError
+      "load_log": null                     # file: one JSON line per load with engine and options
     }
 
 The spec of a model directory (MLX layout) is its ``fake.json``; the spec of a model file is the
@@ -37,10 +38,20 @@ import math
 import time
 import zlib
 from collections.abc import Callable, Iterator
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from lai_engines.engines import Cancelled, Event, Finished, GenParams, Piece, fit_messages
+from lai_engines.engines import (
+    Cancelled,
+    Event,
+    Finished,
+    GenParams,
+    LlamaCppOptions,
+    MlxOptions,
+    Piece,
+    fit_messages,
+)
 
 TOKEN_CHARS = 3
 
@@ -62,11 +73,15 @@ def spec_path(path: str) -> Path:
 
 
 class FakeEngine:
-    def __init__(self, path: str, context_length: int) -> None:
+    def __init__(self, path: str, context_length: int, engine: str = "", options: object = None) -> None:
         raw = json.loads(spec_path(path).read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             raise ValueError("fake model spec is not a JSON object")
         self._spec: dict[str, Any] = raw
+        if raw.get("load_log"):
+            entry = {"engine": engine, "options": asdict(options) if isinstance(options, (LlamaCppOptions, MlxOptions)) else None}
+            with open(str(raw["load_log"]), "a", encoding="utf-8") as log:
+                log.write(json.dumps(entry) + "\n")
         if raw.get("stdout_noise"):
             print("fake engine: loading (stdout noise)", flush=True)
         time.sleep(float(raw.get("load_delay") or 0.0))

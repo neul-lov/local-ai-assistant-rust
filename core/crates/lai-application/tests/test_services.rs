@@ -407,6 +407,68 @@ async fn settings_roundtrip_and_validation() {
 }
 
 #[tokio::test]
+async fn engine_options_come_from_settings_and_are_validated() {
+    use lai_contracts::components::model_runtime::EngineOptions;
+
+    let settings = SettingsService::new(Arc::new(MemSettings::new()), 15 * GB);
+    settings.start().await.unwrap();
+    // The setting defaults are the contract defaults (the engines' old fixed values).
+    assert_eq!(settings.engine_options(), EngineOptions::default());
+    assert_eq!(settings.engine_options().llama_cpp.gpu_layers, -1);
+    assert_eq!(settings.engine_options().mlx.cache_limit_mb, 512);
+    settings
+        .update(
+            json_map! {
+                "inference.llama_cpp.gpu_layers" => 0,
+                "inference.llama_cpp.batch_size" => 1024,
+                "inference.llama_cpp.threads" => 8,
+                "inference.llama_cpp.flash_attention" => true,
+                "inference.llama_cpp.use_mmap" => false,
+                "inference.llama_cpp.min_p" => 0.05,
+                "inference.llama_cpp.repeat_penalty" => 1.1,
+                "inference.mlx.cache_limit_mb" => 0,
+                "inference.mlx.min_p" => 0.2,
+                "inference.mlx.repetition_penalty" => 1.5,
+            },
+            "pytest",
+        )
+        .await
+        .unwrap();
+    let options = settings.engine_options();
+    options.validate().unwrap();
+    let l = &options.llama_cpp;
+    assert_eq!(
+        (
+            l.gpu_layers,
+            l.batch_size,
+            l.threads,
+            l.flash_attention,
+            l.use_mmap
+        ),
+        (0, 1024, 8, true, false)
+    );
+    assert_eq!((l.min_p, l.repeat_penalty), (0.05, 1.1));
+    let m = &options.mlx;
+    assert_eq!(
+        (m.cache_limit_mb, m.min_p, m.repetition_penalty),
+        (0, 0.2, 1.5)
+    );
+    for bad in [
+        json_map! {"inference.llama_cpp.gpu_layers" => -2},
+        json_map! {"inference.llama_cpp.batch_size" => 16},
+        json_map! {"inference.llama_cpp.threads" => 129},
+        json_map! {"inference.llama_cpp.repeat_penalty" => 0.9},
+        json_map! {"inference.mlx.min_p" => 1.5},
+        json_map! {"inference.mlx.cache_limit_mb" => 9000},
+        json_map! {"inference.llama_cpp.flash_attention" => "yes"},
+    ] {
+        let err = settings.update(bad.clone(), "pytest").await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::ValidationFailed, "{bad:?}");
+    }
+    assert_eq!(settings.engine_options(), options);
+}
+
+#[tokio::test]
 async fn startup_model_needs_the_flag_and_an_id() {
     let settings = SettingsService::new(Arc::new(MemSettings::new()), 15 * GB);
     settings.start().await.unwrap();

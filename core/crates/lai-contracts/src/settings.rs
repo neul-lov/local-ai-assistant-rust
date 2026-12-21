@@ -424,6 +424,83 @@ fn registry() -> Vec<RegisteredSetting> {
         json!(1024),
         "Maximum tokens generated per reply (named so it is not mistaken for a secret token key).",
     );
+    // --- engine-specific options (applied when a model is next loaded)
+    register(
+        "inference.llama_cpp.gpu_layers",
+        T::Int { min: -1, max: 999 },
+        json!(-1),
+        "llama.cpp: layers offloaded to the GPU (-1 = all, 0 = CPU only). Applies on the next load.",
+    );
+    register(
+        "inference.llama_cpp.batch_size",
+        T::Int { min: 32, max: 4096 },
+        json!(512),
+        "llama.cpp: prompt tokens processed per batch. Applies on the next load.",
+    );
+    register(
+        "inference.llama_cpp.threads",
+        T::Int { min: 0, max: 128 },
+        json!(0),
+        "llama.cpp: CPU threads (0 = automatic). Applies on the next load.",
+    );
+    register(
+        "inference.llama_cpp.flash_attention",
+        T::Bool,
+        json!(false),
+        "llama.cpp: use flash attention. Applies on the next load.",
+    );
+    register(
+        "inference.llama_cpp.use_mmap",
+        T::Bool,
+        json!(true),
+        "llama.cpp: map the weights from disk instead of reading them into memory. Applies on the next load.",
+    );
+    register(
+        "inference.llama_cpp.min_p",
+        T::Float {
+            min: 0.0,
+            min_exclusive: false,
+            max: 1.0,
+        },
+        json!(0.0),
+        "llama.cpp: min-p sampling (0 = off). Applies on the next load.",
+    );
+    register(
+        "inference.llama_cpp.repeat_penalty",
+        T::Float {
+            min: 1.0,
+            min_exclusive: false,
+            max: 2.0,
+        },
+        json!(1.0),
+        "llama.cpp: repetition penalty (1.0 = off). Applies on the next load.",
+    );
+    register(
+        "inference.mlx.cache_limit_mb",
+        T::Int { min: 0, max: 8192 },
+        json!(512),
+        "MLX: buffer cache limit in MiB (at most 1/8 of the model memory limit). Applies on the next load.",
+    );
+    register(
+        "inference.mlx.min_p",
+        T::Float {
+            min: 0.0,
+            min_exclusive: false,
+            max: 1.0,
+        },
+        json!(0.0),
+        "MLX: min-p sampling (0 = off). Applies on the next load.",
+    );
+    register(
+        "inference.mlx.repetition_penalty",
+        T::Float {
+            min: 1.0,
+            min_exclusive: false,
+            max: 2.0,
+        },
+        json!(1.0),
+        "MLX: repetition penalty (1.0 = off). Applies on the next load.",
+    );
     // --- resources
     register(
         "resources.model_memory_budget_bytes",
@@ -646,6 +723,13 @@ fn registry() -> Vec<RegisteredSetting> {
         json!(900),
         "Close a browser session nobody used for this long.",
     );
+    register(
+        "browser.navigation_retries",
+        T::Int { min: 0, max: 5 },
+        json!(2),
+        "Times a page that failed to open because of a network error or a timeout is opened again. \
+         Only plain page opens are retried, never form submits, clicks or history steps.",
+    );
     // --- native UI push channel (Phase 4)
     register(
         "ui.approval_disconnect_grace_seconds",
@@ -694,7 +778,7 @@ mod tests {
             .iter()
             .map(|d| d.key.as_str())
             .collect();
-        assert_eq!(keys.len(), 44);
+        assert_eq!(keys.len(), 55);
         assert_eq!(keys[0], "ui.launch_at_login");
         assert_eq!(keys[keys.len() - 1], "ui.approval_disconnect_grace_seconds");
         for d in setting_definitions() {

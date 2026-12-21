@@ -30,6 +30,75 @@ class GenParams:
     max_tokens: int
 
 
+@dataclass(frozen=True, slots=True)
+class LlamaCppOptions:
+    """``inference.llama_cpp.*`` as the core sends them with ``load`` (validated again here)."""
+
+    gpu_layers: int = -1
+    batch_size: int = 512
+    threads: int = 0
+    flash_attention: bool = False
+    use_mmap: bool = True
+    min_p: float = 0.0
+    repeat_penalty: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class MlxOptions:
+    """``inference.mlx.*`` as the core sends them with ``load`` (validated again here)."""
+
+    cache_limit_mb: int = 512
+    min_p: float = 0.0
+    repetition_penalty: float = 1.0
+
+
+_INT_RANGES: Final[dict[str, tuple[int, int]]] = {
+    "gpu_layers": (-1, 999),
+    "batch_size": (32, 4096),
+    "threads": (0, 128),
+    "cache_limit_mb": (0, 8192),
+}
+_FLOAT_RANGES: Final[dict[str, tuple[float, float]]] = {
+    "min_p": (0.0, 1.0),
+    "repeat_penalty": (1.0, 2.0),
+    "repetition_penalty": (1.0, 2.0),
+}
+
+
+def _checked_fields(raw: object, allowed: tuple[str, ...]) -> dict[str, Any]:
+    """Strictly check engine options: known keys only, exact types, ranges as in the core."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("engine options must be an object")
+    unknown = sorted(set(raw) - set(allowed))
+    if unknown:
+        raise ValueError(f"unknown engine options: {', '.join(unknown)}")
+    out: dict[str, Any] = {}
+    for key, value in raw.items():
+        if key in _INT_RANGES:
+            low, high = _INT_RANGES[key]
+            if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+                raise ValueError(f"engine option {key} must be an integer in {low}..{high}")
+        elif key in _FLOAT_RANGES:
+            flow, fhigh = _FLOAT_RANGES[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not flow <= value <= fhigh:
+                raise ValueError(f"engine option {key} must be a number in {flow}..{fhigh}")
+            value = float(value)
+        elif not isinstance(value, bool):
+            raise ValueError(f"engine option {key} must be true or false")
+        out[key] = value
+    return out
+
+
+def llama_cpp_options(raw: object) -> LlamaCppOptions:
+    return LlamaCppOptions(**_checked_fields(raw, LlamaCppOptions.__slots__))
+
+
+def mlx_options(raw: object) -> MlxOptions:
+    return MlxOptions(**_checked_fields(raw, MlxOptions.__slots__))
+
+
 @dataclass(slots=True)
 class Piece:
     text: str
@@ -110,15 +179,18 @@ def fit_messages(
 
 
 class MlxEngine:
-    def __init__(self, path: str, context_length: int, memory_limit_bytes: int) -> None:
+    def __init__(
+        self, path: str, context_length: int, memory_limit_bytes: int, options: MlxOptions | None = None
+    ) -> None:
         import mlx.core as mx
         from mlx_lm import load
 
         self._mx = mx
+        self.options = options or MlxOptions()
         # The allocator limit makes MLX wait/free cache before growing; the hard stop is the
         # core's footprint monitor. Keep the reusable buffer cache small.
         mx.set_memory_limit(memory_limit_bytes)
-        mx.set_cache_limit(min(512 * 1024 * 1024, memory_limit_bytes // 8))
+        mx.set_cache_limit(min(self.options.cache_limit_mb * 1024 * 1024, memory_limit_bytes // 8))
         loaded = load(path)
         self._model: Any = loaded[0]
         self._tokenizer: Any = loaded[1]
@@ -149,7 +221,7 @@ class MlxEngine:
     ) -> Iterator[Event]:
         """MLX has no grammar sampler: ``json_schema`` is not enforced here; callers validate."""
         from mlx_lm import stream_generate
-        from mlx_lm.sample_utils import make_sampler
+        from mlx_lm.sample_utils import make_logits_processors, make_sampler
 
         reserve = min(params.max_tokens, self.context_length // 2)
         fitted, _ = fit_messages(
@@ -157,11 +229,24 @@ class MlxEngine:
         )
         prompt = self._encode(fitted)
         max_tokens = min(params.max_tokens, self.context_length - len(prompt))
-        sampler = make_sampler(temp=params.temperature, top_p=params.top_p, top_k=params.top_k)
+        options = self.options
+        sampler = make_sampler(
+            temp=params.temperature, top_p=params.top_p, top_k=params.top_k, min_p=options.min_p
+        )
+        processors = (
+            make_logits_processors(repetition_penalty=options.repetition_penalty)
+            if options.repetition_penalty != 1.0
+            else None
+        )
         produced = 0
         reason = "length"
         for response in stream_generate(
-            self._model, self._tokenizer, prompt, max_tokens=max_tokens, sampler=sampler
+            self._model,
+            self._tokenizer,
+            prompt,
+            max_tokens=max_tokens,
+            sampler=sampler,
+            logits_processors=processors,
         ):
             if cancelled():
                 reason = "cancelled"
@@ -183,15 +268,20 @@ class MlxEngine:
 
 
 class LlamaCppEngine:
-    def __init__(self, path: str, context_length: int) -> None:
+    def __init__(self, path: str, context_length: int, options: LlamaCppOptions | None = None) -> None:
         from llama_cpp import Llama
         from llama_cpp.llama_chat_format import Jinja2ChatFormatter
 
+        self.options = options or LlamaCppOptions()
+        opts = self.options
         self._llm = Llama(
             model_path=path,
             n_ctx=context_length,
-            n_gpu_layers=-1,
-            n_batch=min(512, context_length),
+            n_gpu_layers=opts.gpu_layers,
+            n_batch=min(opts.batch_size, context_length),
+            n_threads=opts.threads or None,
+            flash_attn=opts.flash_attention,
+            use_mmap=opts.use_mmap,
             verbose=False,
         )
         self.context_length = context_length
@@ -250,7 +340,8 @@ class LlamaCppEngine:
             prompt,
             top_k=params.top_k,
             top_p=params.top_p,
-            min_p=0.0,
+            min_p=self.options.min_p,
+            repeat_penalty=self.options.repeat_penalty,
             temp=params.temperature,
             reset=True,
             grammar=grammar,
@@ -399,17 +490,25 @@ def open_embedder(engine: str, path: str, context_length: int) -> tuple[Embedder
     return LlamaCppEmbedder(path, context_length), time.monotonic() - started
 
 
-def open_engine(engine: str, path: str, context_length: int, memory_limit_bytes: int) -> tuple[Engine, float]:
+def open_engine(
+    engine: str, path: str, context_length: int, memory_limit_bytes: int, options: object = None
+) -> tuple[Engine, float]:
+    """Load ``path`` with ``engine``; ``options`` are that engine's options (validated first)."""
     started = time.monotonic()
+    checked: LlamaCppOptions | MlxOptions
+    if engine == "mlx":
+        checked = mlx_options(options)
+    elif engine == "llama_cpp":
+        checked = llama_cpp_options(options)
+    else:
+        raise ValueError(f"unknown engine {engine!r}")
     if os.environ.get(FAKE_ENGINE_ENV) == "1":
         from lai_engines.fake import FakeEngine
 
-        loaded_fake: Engine = FakeEngine(path, context_length)
+        loaded_fake: Engine = FakeEngine(path, context_length, engine=engine, options=checked)
         return loaded_fake, time.monotonic() - started
-    if engine == "mlx":
-        loaded: Engine = MlxEngine(path, context_length, memory_limit_bytes)
-    elif engine == "llama_cpp":
-        loaded = LlamaCppEngine(path, context_length)
+    if isinstance(checked, MlxOptions):
+        loaded: Engine = MlxEngine(path, context_length, memory_limit_bytes, checked)
     else:
-        raise ValueError(f"unknown engine {engine!r}")
+        loaded = LlamaCppEngine(path, context_length, checked)
     return loaded, time.monotonic() - started

@@ -230,6 +230,8 @@ pub struct FakeHost {
     pub started: AtomicBool,
     pub shutdowns: AtomicUsize,
     pub ops: Mutex<Vec<String>>,
+    /// Failures the next `navigate` calls answer with, in order, before the page loads.
+    pub nav_failures: Mutex<std::collections::VecDeque<LaiError>>,
     web: Arc<Web>,
     state: Mutex<State>,
 }
@@ -271,6 +273,7 @@ impl FakeHost {
             started: AtomicBool::new(false),
             shutdowns: AtomicUsize::new(0),
             ops: Mutex::new(Vec::new()),
+            nav_failures: Mutex::new(std::collections::VecDeque::new()),
             web,
             state: Mutex::new(State {
                 next_ref: 1,
@@ -780,6 +783,9 @@ impl BrowserWorkerHost for FakeHost {
                 Ok(json_map! {"origin" => canonical})
             }
             "navigate" => {
+                if let Some(failure) = self.nav_failures.lock().unwrap().pop_front() {
+                    return Err(failure);
+                }
                 let url = args
                     .get("url")
                     .and_then(|v| v.as_str())

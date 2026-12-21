@@ -188,3 +188,49 @@ def test_model_directory_spec_and_broken_file(worker: WorkerProc, tmp_path: Path
     directory.mkdir()
     (directory / "fake.json").write_text(json.dumps({"reply": "mlx", "memory_bytes": 1 << 20}))
     assert load(worker, str(directory))["ev"] == "loaded"
+
+
+def test_engine_options_reach_the_engine_and_are_checked(tmp_path: Path) -> None:
+    log = tmp_path / "loads.jsonl"
+    model = spec(tmp_path, reply="ok", load_log=str(log))
+    llama = {"gpu_layers": 0, "batch_size": 128, "threads": 4, "flash_attention": True,
+             "use_mmap": False, "min_p": 0.05, "repeat_penalty": 1.1}
+    mlx = {"cache_limit_mb": 64, "min_p": 0.1, "repetition_penalty": 1.2}
+    for engine, options in (("llama_cpp", llama), ("mlx", mlx), ("llama_cpp", None)):
+        w = WorkerProc(tmp_path)
+        try:
+            w.next()
+            w.send({"op": "load", "engine": engine, "path": model, "context_length": 2048,
+                    "memory_limit_bytes": 1 << 30, "options": options})
+            assert w.next()["ev"] == "loaded"
+        finally:
+            w.close()
+    logged = [json.loads(line) for line in log.read_text().splitlines()]
+    assert logged[0] == {"engine": "llama_cpp", "options": llama}
+    assert logged[1] == {"engine": "mlx", "options": mlx}
+    # No options: the engine's defaults (the same as the core's setting defaults).
+    assert logged[2]["options"] == {"gpu_layers": -1, "batch_size": 512, "threads": 0, "flash_attention": False,
+                                    "use_mmap": True, "min_p": 0.0, "repeat_penalty": 1.0}
+
+    bad: list[tuple[str, Any]] = [
+        ("llama_cpp", {"gpu_layers": -2}),
+        ("llama_cpp", {"batch_size": 8192}),
+        ("llama_cpp", {"threads": True}),
+        ("llama_cpp", {"min_p": "0.1"}),
+        ("llama_cpp", {"cache_limit_mb": 64}),  # an MLX option is not a llama.cpp option
+        ("mlx", {"repetition_penalty": 0.5}),
+        ("mlx", {"flash_attention": True}),
+        ("mlx", ["not", "an", "object"]),
+        ("whatever", {}),
+    ]
+    for engine, options in bad:
+        w = WorkerProc(tmp_path)
+        try:
+            w.next()
+            w.send({"op": "load", "engine": engine, "path": model, "context_length": 2048,
+                    "memory_limit_bytes": 1 << 30, "options": options})
+            failed = w.next()
+            assert failed["ev"] == "load_failed" and "ValueError" in failed["error"], (engine, options, failed)
+        finally:
+            w.close()
+    assert len(log.read_text().splitlines()) == 3  # refused before anything was loaded
