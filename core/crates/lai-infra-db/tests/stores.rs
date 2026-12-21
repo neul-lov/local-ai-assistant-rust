@@ -619,6 +619,7 @@ async fn interrupted_agent_task_survives_restart() {
             vec!["working_memory_set".into()],
             5,
             "chat".into(),
+            None,
         )
         .await
         .unwrap();
@@ -701,7 +702,7 @@ async fn agent_steps_and_counters() {
     let f = Fixture::new().await;
     let agents = SqliteAgentStore::new(f.db.clone());
     let task = agents
-        .create(None, "goal".into(), vec![], 5, "pytest".into())
+        .create(None, "goal".into(), vec![], 5, "pytest".into(), None)
         .await
         .unwrap();
     let plan = agents
@@ -739,6 +740,41 @@ async fn agent_steps_and_counters() {
     assert_eq!(detail.steps[0].status, StepStatus::Completed);
     assert!(agents.get(Uuid::new_v4()).await.unwrap().is_none());
     assert_eq!(agents.list(None, 10).await.unwrap().len(), 1);
+    f.db.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn agent_task_is_linked_to_a_scheduled_run_once() {
+    let f = Fixture::new().await;
+    let agents = SqliteAgentStore::new(f.db.clone());
+    let run_id = Uuid::new_v4();
+    let task = agents
+        .create(None, "goal".into(), vec![], 5, "scheduler".into(), Some(run_id))
+        .await
+        .unwrap();
+    assert_eq!(task.scheduler_run_id, Some(run_id));
+    assert_eq!(
+        agents.find_by_scheduler_run(run_id).await.unwrap(),
+        Some(task.id)
+    );
+    assert_eq!(
+        agents.find_by_scheduler_run(Uuid::new_v4()).await.unwrap(),
+        None
+    );
+    // The link is internal: it does not change the IPC record.
+    let json = serde_json::to_value(&task).unwrap();
+    assert!(json.get("scheduler_run_id").is_none());
+    // One agent task per scheduled run (partial UNIQUE index).
+    assert!(agents
+        .create(None, "dup".into(), vec![], 5, "scheduler".into(), Some(run_id))
+        .await
+        .is_err());
+    // Tasks without a scheduled run stay unlinked.
+    let plain = agents
+        .create(None, "plain".into(), vec![], 5, "chat".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(plain.scheduler_run_id, None);
     f.db.stop().await.unwrap();
 }
 

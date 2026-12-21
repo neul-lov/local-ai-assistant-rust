@@ -336,6 +336,7 @@ fn task_record(status: AgentTaskStatus) -> AgentTaskRecord {
         created_at: now,
         updated_at: now,
         finished_at: None,
+        scheduler_run_id: None,
     }
 }
 

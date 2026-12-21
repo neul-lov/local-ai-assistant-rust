@@ -438,6 +438,45 @@ impl ModelsConfig {
     }
 }
 
+// --------------------------------------------------------------------------- automation (Phase 7)
+
+/// Computer Control: the user-activity gate (config file / environment only).
+///
+/// Every allowlisted automation action first waits until the user has been idle for
+/// `user_pause_seconds`. If they stay active for `max_wait_for_idle_seconds`, the action fails
+/// with `USER_ACTIVE` and automation stays paused for them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AutomationConfig {
+    pub user_pause_seconds: f64,
+    pub max_wait_for_idle_seconds: f64,
+    /// How often `activity.idle_seconds` is checked while waiting for the user to stop.
+    pub idle_poll_millis: i64,
+}
+
+impl Default for AutomationConfig {
+    fn default() -> Self {
+        Self {
+            user_pause_seconds: 2.0,
+            max_wait_for_idle_seconds: 20.0,
+            idle_poll_millis: 250,
+        }
+    }
+}
+
+impl AutomationConfig {
+    pub fn validate(&self, issues: &mut Issues) {
+        issues.float("user_pause_seconds", self.user_pause_seconds, 0.0, 60.0);
+        issues.float(
+            "max_wait_for_idle_seconds",
+            self.max_wait_for_idle_seconds,
+            0.0,
+            600.0,
+        );
+        issues.int("idle_poll_millis", self.idle_poll_millis, Some(10), Some(5000));
+    }
+}
+
 // --------------------------------------------------------------------------- memory
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -525,6 +564,7 @@ mod tests {
         ModelsConfig::default().validate(&mut issues);
         MemoryConfig::default().validate(&mut issues);
         BrowserConfig::default().validate(&mut issues);
+        AutomationConfig::default().validate(&mut issues);
         assert!(issues.items.is_empty(), "{:?}", issues.items);
     }
 

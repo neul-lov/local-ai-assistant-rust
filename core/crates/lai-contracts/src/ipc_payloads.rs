@@ -11,6 +11,10 @@ use uuid::Uuid;
 use crate::base::{JsonMap, JsonValue, Timestamp};
 use crate::chat::{ChatRecord, ChatSessionInfo, MemoryStats};
 use crate::components::accounts::{AccountInfo, AccountProvider};
+use crate::components::automation::{
+    AutomationAdapter, AutomationPermissionState, AutomationStatus,
+};
+use crate::components::scheduler::{ScheduledTask, TaskKindInfo, TaskRun};
 use crate::components::agent_core::{
     AgentPhase, AgentStepDetail, AgentTaskDetail, AgentTaskRecord, AgentTaskStatus, StepStatus,
     ToolInfo,
@@ -747,4 +751,90 @@ pub struct AccountsUnlinkedPayload {
     pub revoked: bool,
     pub keychain_items_deleted: i64,
     pub grants_revoked: i64,
+}
+
+// ---------------------------------------------------------------------------- Phase 7: scheduler
+
+/// `scheduler.list`: every scheduled task and the allowlisted task kinds (for the UI's create
+/// form).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SchedulerListResultPayload {
+    pub tasks: Vec<ScheduledTask>,
+    pub kinds: Vec<TaskKindInfo>,
+}
+
+/// `scheduler.create` / `scheduler.update` / `scheduler.cancel`: the task after the change.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SchedulerTaskPayload {
+    pub task: ScheduledTask,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SchedulerTaskRefPayload {
+    pub task_id: Uuid,
+}
+
+fn d_runs_limit() -> i64 {
+    50
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SchedulerRunsPayload {
+    /// `None`: runs of every task.
+    #[serde(default)]
+    pub task_id: Option<Uuid>,
+    /// 1..=200.
+    #[serde(default = "d_runs_limit")]
+    pub limit: i64,
+}
+
+impl Default for SchedulerRunsPayload {
+    fn default() -> Self {
+        Self {
+            task_id: None,
+            limit: d_runs_limit(),
+        }
+    }
+}
+
+/// `scheduler.runs`: execution slots, newest first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SchedulerRunsResultPayload {
+    pub runs: Vec<TaskRun>,
+}
+
+// ---------------------------------------------------------------------------- Phase 7: automation
+
+/// `automation.status`: permission state, user activity, paused gate and helper state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationStatusResultPayload {
+    pub status: AutomationStatus,
+}
+
+/// `automation.adapters`: the fixed allowlist of actions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationAdaptersResultPayload {
+    pub adapters: Vec<AutomationAdapter>,
+}
+
+/// `automation.request_permission`: `accessibility` or a bundle id (e.g. `com.apple.Notes`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationRequestPermissionPayload {
+    /// 1..=128 characters, `^[A-Za-z0-9._-]+$`.
+    pub target: String,
+}
+
+/// `automation.request_permission`: the state after asking macOS.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationPermissionResultPayload {
+    pub state: AutomationPermissionState,
 }

@@ -16,8 +16,10 @@
 //! Stopping: `shutdown`, then close stdin, then `killpg(SIGKILL)` after a grace period. Dropping
 //! the last handle kills the group too, so a helper never outlives its host.
 
+pub mod automation;
 pub mod keychain;
 
+pub use automation::NativeAutomation;
 pub use keychain::{HelperResolver, NativeKeychain};
 
 use std::collections::HashMap;
@@ -231,7 +233,9 @@ fn helper_error(error: &Value) -> LaiError {
     let err = match code {
         "permission_denied" | "accessibility_required" => LaiError::permission_denied(message),
         "not_found" => LaiError::not_found(message),
+        "unavailable" => LaiError::automation_unavailable(message),
         "invalid" => LaiError::validation(message),
+        "timeout" => LaiError::timeout(message),
         _ => LaiError::internal(message),
     };
     err.detail("helper_code", code)
@@ -358,7 +362,7 @@ impl SubprocessScreenHelper {
         Ok(helper)
     }
 
-    async fn call(&self, op: &str, args: Value, timeout: Duration) -> LaiResult<Value> {
+    pub async fn call(&self, op: &str, args: Value, timeout: Duration) -> LaiResult<Value> {
         if self.shared.exited.load(Ordering::SeqCst) {
             return Err(LaiError::internal("the screen helper is not running"));
         }

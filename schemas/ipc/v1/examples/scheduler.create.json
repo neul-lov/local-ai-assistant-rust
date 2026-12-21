@@ -1,0 +1,27 @@
+{
+  "payload": {
+    "arguments": {},
+    "enabled": true,
+    "expires_at": null,
+    "idempotency_key": "daily-backup",
+    "kind": "backup",
+    "max_runtime_seconds": 600,
+    "name": "매일 아침 백업",
+    "priority": 3,
+    "retry": {
+      "backoff_seconds": 60,
+      "max_attempts": 3
+    },
+    "trigger": {
+      "cron": "0 7 * * *",
+      "interval_seconds": null,
+      "run_at": null,
+      "timezone": "Asia/Seoul"
+    }
+  },
+  "protocol_version": 1,
+  "request_id": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+  "timeout_ms": null,
+  "timestamp": "2026-12-21T09:30:15.123456Z",
+  "type": "scheduler.create"
+}

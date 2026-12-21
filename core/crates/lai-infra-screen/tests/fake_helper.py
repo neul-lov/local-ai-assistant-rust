@@ -11,6 +11,12 @@ Environment:
                           and "child <pid>" lines. Arguments (secrets) are never logged.
   LAI_FAKE_HELPER_KEYCHAIN  JSON file standing in for the Keychain:
                           {"<service>": {"<account>": "<secret>"}}. Shared across restarts.
+  LAI_FAKE_HELPER_CALLS   JSON lines file: automation/activity ops with their arguments.
+
+Phase 7 script keys: ``idle_seconds`` (number or list used in order, last repeats),
+``automation_permissions`` ({"accessibility", "automation_targets"}), ``apps``, ``shortcuts``,
+``error_on`` ({"<op>": {"code": ..., "message": ...}}), ``open_app_result``,
+``create_note_result``, ``run_shortcut_result``.
 """
 import json
 import os
@@ -23,6 +29,7 @@ if path:
     with open(path) as f:
         script = json.load(f)
 log_path = os.environ.get("LAI_FAKE_HELPER_LOG")
+calls_path = os.environ.get("LAI_FAKE_HELPER_CALLS")
 keychain_path = os.environ.get("LAI_FAKE_HELPER_KEYCHAIN")
 KEYCHAIN_PREFIX = "com.localaiassistant.accounts."
 
@@ -46,6 +53,12 @@ def log(line):
             f.write(line + "\n")
 
 
+def log_call(op, args):
+    if calls_path:
+        with open(calls_path, "a") as f:
+            f.write(json.dumps({"op": op, "args": args}, ensure_ascii=False) + "\n")
+
+
 log(f"pid {os.getpid()}")
 if script.get("spawn_child"):
     child = subprocess.Popen(["sleep", "300"])
@@ -54,7 +67,17 @@ if script.get("spawn_child"):
 permissions = dict(script.get("permissions", {"screen_recording": True, "accessibility": True}))
 fronts = script.get("frontmost", [{"bundle_id": "com.apple.Safari", "name": "Safari", "pid": 42}])
 frames = script.get("frames", [{"hash": "0000000000000000", "text": "hello"}])
-counters = {"frontmost": 0, "capture": 0}
+idles = script.get("idle_seconds", 10.0)
+if not isinstance(idles, list):
+    idles = [idles]
+automation_permissions = dict(script.get("automation_permissions", {"accessibility": True, "automation_targets": ["com.apple.Notes"]}))
+apps = script.get("apps", [
+    {"bundle_id": "com.apple.Notes", "name": "Notes", "running": True},
+    {"bundle_id": "com.apple.Calculator", "name": "Calculator", "running": False},
+])
+shortcuts = script.get("shortcuts", [{"name": "텍스트를 알림으로"}, {"name": "집중 모드"}])
+error_on = script.get("error_on", {})
+counters = {"frontmost": 0, "capture": 0, "idle": 0}
 
 
 def next_of(items, key):
@@ -84,8 +107,13 @@ for line in sys.stdin:
         continue
     rid, op, args = req.get("id"), req.get("op"), req.get("args") or {}
     log(op)
+    if op.startswith("automation.") or op == "activity.idle_seconds":
+        log_call(op, args)
     if script.get("crash_on") == op:
         os._exit(3)
+    if op in error_on:
+        reply(rid, error=error_on[op])
+        continue
     if op == "hello":
         reply(rid, {"protocol": script.get("protocol", 1), "pid": os.getpid(), "version": "fake"})
     elif op == "permissions":
@@ -135,6 +163,42 @@ for line in sys.stdin:
             deleted = len(items.pop(service, {}))
             keychain_save(items)
             reply(rid, {"deleted": deleted})
+    elif op == "activity.idle_seconds":
+        reply(rid, {"idle_seconds": float(next_of(idles, "idle"))})
+    elif op == "automation.permissions":
+        reply(rid, automation_permissions)
+    elif op == "automation.request_permission":
+        target = args.get("target", "")
+        if target == "accessibility":
+            automation_permissions["accessibility"] = True
+        elif target and target not in automation_permissions["automation_targets"]:
+            automation_permissions["automation_targets"].append(target)
+        reply(rid, automation_permissions)
+    elif op == "automation.list_apps":
+        reply(rid, {"apps": apps})
+    elif op == "automation.list_shortcuts":
+        reply(rid, {"shortcuts": shortcuts})
+    elif op == "automation.open_app":
+        bundle = args.get("bundle_id", "")
+        known = next((a for a in apps if a.get("bundle_id") == bundle), None)
+        if known is None:
+            reply(rid, error={"code": "not_found", "message": "no such app"})
+            continue
+        result = script.get("open_app_result", {"opened": True, "bundle_id": bundle,
+                                                    "name": known.get("name"), "activated": False})
+        reply(rid, result)
+    elif op == "automation.create_note":
+        result = script.get("create_note_result", {"note_id": "x-coredata://fake/note/1",
+                                                   "title": args.get("title", "")})
+        reply(rid, result)
+    elif op == "automation.run_shortcut":
+        name = args.get("name", "")
+        if not any(s.get("name") == name for s in shortcuts):
+            reply(rid, error={"code": "not_found", "message": "no such shortcut"})
+            continue
+        result = script.get("run_shortcut_result", {"ran": True, "name": name, "exit_code": 0,
+                                                     "input_chars": len(args.get("input") or "")})
+        reply(rid, result)
     elif op == "shutdown":
         if script.get("ignore_shutdown"):
             reply(rid, {})

@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use serde_json::json;
 use uuid::Uuid;
 
-const EXPECTED_TABLES: [&str; 9] = [
+const EXPECTED_TABLES: [&str; 11] = [
     "schema_migrations",
     "settings",
     "audit_log",
@@ -23,6 +23,8 @@ const EXPECTED_TABLES: [&str; 9] = [
     "model_registry",
     "permission_grants",
     "accounts",
+    "scheduled_tasks",
+    "scheduled_task_runs",
 ];
 
 fn conn(dir: &Path) -> Connection {
@@ -63,7 +65,9 @@ fn migration_files_are_contiguous() {
             "models_permissions",
             "agent_long_term_memory",
             "ui_notifications",
-            "accounts"
+            "accounts",
+            "scheduled_tasks",
+            "scheduler_agent_link"
         ]
     );
     assert!(migrations.iter().all(|m| m.checksum().len() == 64));
@@ -80,6 +84,10 @@ fn checksums_match_python_core() {
         "76380f604913e3e4118bbb50d6215ee4fe9b80cc4a2769cb960e57325720abf0",
         // Rust only (Phase 6 Account Hub): the Python core has no 0006.
         "4bc021f04fc2c13a719f359a6e5db8a0d18f9956ea526739f0e2c4e4926e32af",
+        // Rust only (Phase 7 Task Scheduler).
+        "0a0d46359fba3d456460a462e6bf23496dd0c4c018ada7f1e625af8b11e89d75",
+        // Rust only (Phase 7): scheduled agent task recovery link.
+        "14a8a5b6e867a033af5d3f18dc5440425a69bf3fc9602f6154193ab7b3fcae57",
     ];
     let actual: Vec<String> = load_migrations()
         .unwrap()
@@ -94,12 +102,12 @@ fn fresh_database_applies_all() {
     let tmp = tempfile::tempdir().unwrap();
     let conn = conn(tmp.path());
     let runner = runner();
-    assert_eq!(runner.migrate(&conn).unwrap(), vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(runner.migrate(&conn).unwrap(), vec![1, 2, 3, 4, 5, 6, 7, 8]);
     let tables = names(&conn, "table");
     for t in EXPECTED_TABLES {
         assert!(tables.contains(t), "missing table {t}");
     }
-    assert_eq!(runner.schema_version(&conn).unwrap(), 6);
+    assert_eq!(runner.schema_version(&conn).unwrap(), 8);
     let mut stmt = conn
         .prepare("SELECT version, name, length(checksum) FROM schema_migrations")
         .unwrap();
@@ -117,6 +125,8 @@ fn fresh_database_applies_all() {
             (4, "agent_long_term_memory".to_string(), 64),
             (5, "ui_notifications".to_string(), 64),
             (6, "accounts".to_string(), 64),
+            (7, "scheduled_tasks".to_string(), 64),
+            (8, "scheduler_agent_link".to_string(), 64),
         ]
     );
     let indexes = names(&conn, "index");

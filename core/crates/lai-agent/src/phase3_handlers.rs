@@ -155,6 +155,7 @@ impl Phase3Handlers {
                     request_id: Some(request.request_id),
                     on_step: Some(on_step),
                     on_task: Some(on_task),
+                    scheduler_run_id: None,
                 },
             )
             .await?;

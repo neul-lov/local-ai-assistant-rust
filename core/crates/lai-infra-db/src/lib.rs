@@ -24,6 +24,7 @@ pub mod notification_store;
 pub mod pyjson;
 pub mod redact;
 pub mod repositories;
+pub mod scheduler_store;
 pub mod sql;
 pub mod stores;
 
@@ -37,5 +38,6 @@ pub use migrations_runner::{load_migrations, Migration, MigrationRunner};
 pub use model_registry::SqliteModelRegistry;
 pub use notification_store::SqliteNotificationOutbox;
 pub use repositories::{SqliteAuditLog, SqliteSettingsStore};
+pub use scheduler_store::SqliteSchedulerStore;
 pub use sql::transaction;
 pub use stores::{SqliteChatStore, SqlitePermissionGrantStore};

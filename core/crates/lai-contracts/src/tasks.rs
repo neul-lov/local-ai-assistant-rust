@@ -15,6 +15,7 @@ crate::str_enum! {
         ApprovalWait = "approval_wait",
         AgentTask = "agent_task",
         Consolidation = "consolidation",
+        ScheduledTask = "scheduled_task",
     }
 }
 

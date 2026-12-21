@@ -40,6 +40,10 @@ crate::str_enum! {
         ContextOverflow = "CONTEXT_OVERFLOW",
         BrowserUnavailable = "BROWSER_UNAVAILABLE",
         BrowserError = "BROWSER_ERROR",
+        AutomationUnavailable = "AUTOMATION_UNAVAILABLE",
+        UserActive = "USER_ACTIVE",
+        PermissionNotGranted = "PERMISSION_NOT_GRANTED",
+        ActionNotAllowed = "ACTION_NOT_ALLOWED",
         StorageError = "STORAGE_ERROR",
         DatabaseCorrupt = "DATABASE_CORRUPT",
         MigrationFailed = "MIGRATION_FAILED",
@@ -59,6 +63,7 @@ impl ErrorCode {
                 | ErrorCode::ShuttingDown
                 | ErrorCode::Suspended
                 | ErrorCode::ModelCrashed
+                | ErrorCode::UserActive
         )
     }
 }
@@ -285,6 +290,22 @@ impl LaiError {
     }
     pub fn browser(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Browser, message)
+    }
+    /// No automation helper is available.
+    pub fn automation_unavailable(message: impl Into<String>) -> Self {
+        Self::with_code(ErrorCode::AutomationUnavailable, message)
+    }
+    /// The user is using the keyboard or mouse: automation paused for them.
+    pub fn user_active(message: impl Into<String>) -> Self {
+        Self::with_code(ErrorCode::UserActive, message)
+    }
+    /// A macOS privacy permission the action needs was not granted.
+    pub fn permission_not_granted(message: impl Into<String>) -> Self {
+        Self::with_code(ErrorCode::PermissionNotGranted, message)
+    }
+    /// The action is not on the fixed automation allowlist.
+    pub fn action_not_allowed(message: impl Into<String>) -> Self {
+        Self::with_code(ErrorCode::ActionNotAllowed, message)
     }
     pub fn validation(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Protocol, message)

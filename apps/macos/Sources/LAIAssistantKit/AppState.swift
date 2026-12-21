@@ -86,6 +86,11 @@ public final class AppState {
     public internal(set) var lastScreenCapture: ScreenCapturedPayload?
     // Phase 6: Account Hub (actions in AppState+Phase6.swift)
     public internal(set) var accounts: AccountsListResultPayload?
+    // Phase 7: Task Scheduler and Computer Control (actions in AppState+Phase7.swift)
+    public internal(set) var schedulerTasks: [ScheduledTask] = []
+    public internal(set) var schedulerKinds: [TaskKindInfo] = []
+    public internal(set) var automationStatus: AutomationStatus?
+    public internal(set) var automationAdapters: [AutomationAdapter] = []
     /// A link waiting for the browser (consent page open).
     public internal(set) var pendingLink: AccountsLinkStartedPayload?
     var linkTask: Task<Void, Never>?
@@ -204,6 +209,8 @@ public final class AppState {
         await refreshBrowser()
         await refreshScreen()
         await refreshAccounts()
+        await refreshScheduler()
+        await refreshAutomation()
     }
 
     public func refreshModels() async {

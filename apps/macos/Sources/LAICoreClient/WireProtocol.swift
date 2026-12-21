@@ -56,12 +56,14 @@ public enum ErrorCode: Equatable, Hashable, Sendable, Codable, CustomStringConve
     case conflict, suspended
     case modelNotLoaded, modelLoadFailed, modelCrashed, modelError, memoryCapExceeded, contextOverflow
     case browserUnavailable, browserError
+    case automationUnavailable, userActive, permissionNotGranted, actionNotAllowed
     case unknown(String)
 
     public static let allKnown: [ErrorCode] = [
         .badFrame, .frameTooLarge, .unsupportedProtocolVersion, .validationFailed, .unknownMessageType, .protocolViolation, .duplicateRequestID, .authRequired, .authFailed, .peerRejected, .timeout, .cancelled, .resourceExhausted, .shuttingDown, .notFound, .permissionDenied, .storageError, .databaseCorrupt, .migrationFailed, .configInvalid, .lifecycleError, .internalError,
         .conflict, .suspended, .modelNotLoaded, .modelLoadFailed, .modelCrashed, .modelError,
         .memoryCapExceeded, .contextOverflow, .browserUnavailable, .browserError,
+        .automationUnavailable, .userActive, .permissionNotGranted, .actionNotAllowed,
     ]
 
     public var rawValue: String {
@@ -98,6 +100,10 @@ public enum ErrorCode: Equatable, Hashable, Sendable, Codable, CustomStringConve
         case .contextOverflow: "CONTEXT_OVERFLOW"
         case .browserUnavailable: "BROWSER_UNAVAILABLE"
         case .browserError: "BROWSER_ERROR"
+        case .automationUnavailable: "AUTOMATION_UNAVAILABLE"
+        case .userActive: "USER_ACTIVE"
+        case .permissionNotGranted: "PERMISSION_NOT_GRANTED"
+        case .actionNotAllowed: "ACTION_NOT_ALLOWED"
         case .unknown(let raw): raw
         }
     }

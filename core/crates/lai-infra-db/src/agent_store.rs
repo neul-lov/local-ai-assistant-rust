@@ -20,7 +20,8 @@ use crate::sql::{
 
 const TASK_COLS: &str =
     "id, session_id, goal, status, allowed_tools, max_steps, step_count, tool_calls, tainted, \
-    answer, error_code, error, requested_by, resume_count, created_at, updated_at, finished_at";
+    answer, error_code, error, requested_by, resume_count, created_at, updated_at, finished_at, \
+    scheduler_run_id";
 const TERMINAL: [&str; 3] = ["cancelled", "succeeded", "failed"];
 
 struct TaskRow {
@@ -41,6 +42,7 @@ struct TaskRow {
     created_at: String,
     updated_at: String,
     finished_at: Option<String>,
+    scheduler_run_id: Option<String>,
 }
 
 fn task_row(r: &Row<'_>) -> rusqlite::Result<TaskRow> {
@@ -62,6 +64,7 @@ fn task_row(r: &Row<'_>) -> rusqlite::Result<TaskRow> {
         created_at: r.get(14)?,
         updated_at: r.get(15)?,
         finished_at: r.get(16)?,
+        scheduler_run_id: r.get(17)?,
     })
 }
 
@@ -86,6 +89,7 @@ fn task(row: TaskRow) -> LaiResult<AgentTaskRecord> {
         created_at: parse_ts(&row.created_at)?,
         updated_at: parse_ts(&row.updated_at)?,
         finished_at: parse_ts_opt(row.finished_at)?,
+        scheduler_run_id: parse_uuid_opt(row.scheduler_run_id)?,
     })
 }
 
@@ -134,19 +138,21 @@ impl AgentStore for SqliteAgentStore {
         allowed_tools: Vec<String>,
         max_steps: i64,
         requested_by: String,
+        scheduler_run_id: Option<Uuid>,
     ) -> LaiResult<AgentTaskRecord> {
         let task_id = Uuid::new_v4();
         let tools = dumps(
             &JsonValue::Array(allowed_tools.into_iter().map(JsonValue::String).collect()),
             Dumps::DEFAULT,
         );
+        let run = scheduler_run_id.map(|u| u.to_string());
         self.db
             .run(move |conn| {
                 let now = now_iso();
                 transaction(conn, |conn| {
                     conn.execute(
                         "INSERT INTO agent_tasks (id, session_id, goal, status, allowed_tools, max_steps, requested_by, \
-                         created_at, updated_at) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?)",
+                         created_at, updated_at, scheduler_run_id) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
                         params![
                             task_id.to_string(),
                             session_id.map(|u| u.to_string()),
@@ -155,7 +161,8 @@ impl AgentStore for SqliteAgentStore {
                             max_steps,
                             requested_by,
                             now,
-                            now
+                            now,
+                            run
                         ],
                     )
                     .db()
@@ -167,6 +174,23 @@ impl AgentStore for SqliteAgentStore {
 
     async fn get(&self, task_id: Uuid) -> LaiResult<Option<AgentTaskRecord>> {
         self.db.run(move |conn| find(conn, task_id)).await
+    }
+
+    async fn find_by_scheduler_run(&self, scheduler_run_id: Uuid) -> LaiResult<Option<Uuid>> {
+        let run = scheduler_run_id.to_string();
+        let found: Option<String> = self
+            .db
+            .run(move |conn| {
+                conn.query_row(
+                    "SELECT id FROM agent_tasks WHERE scheduler_run_id = ?",
+                    [run],
+                    |r| r.get(0),
+                )
+                .optional()
+                .db()
+            })
+            .await?;
+        found.map(|id| parse_uuid(&id)).transpose()
     }
 
     async fn detail(&self, task_id: Uuid) -> LaiResult<Option<AgentTaskDetail>> {

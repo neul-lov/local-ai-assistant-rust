@@ -116,8 +116,24 @@ impl AgentStore for MemAgentStore {
         allowed_tools: Vec<String>,
         max_steps: i64,
         requested_by: String,
+        scheduler_run_id: Option<Uuid>,
     ) -> LaiResult<AgentTaskRecord> {
         let now = utc_now();
+        {
+            let state = self.state.lock().unwrap();
+            if let Some(run_id) = scheduler_run_id {
+                if state
+                    .tasks
+                    .values()
+                    .any(|t| t.scheduler_run_id == Some(run_id))
+                {
+                    return Err(LaiError::conflict(
+                        "an agent task already exists for this scheduled run",
+                    )
+                    .detail("scheduler_run_id", run_id.to_string()));
+                }
+            }
+        }
         let record = AgentTaskRecord {
             id: Uuid::new_v4(),
             session_id,
@@ -136,6 +152,7 @@ impl AgentStore for MemAgentStore {
             created_at: now,
             updated_at: now,
             finished_at: None,
+            scheduler_run_id,
         };
         self.state
             .lock()
@@ -147,6 +164,17 @@ impl AgentStore for MemAgentStore {
 
     async fn get(&self, task_id: Uuid) -> LaiResult<Option<AgentTaskRecord>> {
         Ok(self.state.lock().unwrap().tasks.get(&task_id).cloned())
+    }
+
+    async fn find_by_scheduler_run(&self, scheduler_run_id: Uuid) -> LaiResult<Option<Uuid>> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .tasks
+            .values()
+            .find(|t| t.scheduler_run_id == Some(scheduler_run_id))
+            .map(|t| t.id))
     }
 
     async fn detail(&self, task_id: Uuid) -> LaiResult<Option<AgentTaskDetail>> {

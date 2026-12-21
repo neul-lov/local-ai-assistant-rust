@@ -43,6 +43,16 @@ pub const MIGRATION_FILES: &[(&str, &str)] = &[
         "0006_accounts.sql",
         include_str!("../migrations/0006_accounts.sql"),
     ),
+    // Rust core only (Phase 7).
+    (
+        "0007_scheduled_tasks.sql",
+        include_str!("../migrations/0007_scheduled_tasks.sql"),
+    ),
+    // Rust core only (Phase 7): scheduled agent task recovery link.
+    (
+        "0008_scheduler_agent_link.sql",
+        include_str!("../migrations/0008_scheduler_agent_link.sql"),
+    ),
 ];
 
 static FILENAME_RE: LazyLock<Regex> =
