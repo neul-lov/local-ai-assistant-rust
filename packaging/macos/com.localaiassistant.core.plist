@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  LaunchAgent of the Agent Core (packaged mode). The app registers it with
+  SMAppService.agent(plistName: "com.localaiassistant.core.plist"); it lives in
+  LocalAIAssistant.app/Contents/Library/LaunchAgents/.
+
+  * BundleProgram is relative to the app bundle, so the app can be moved.
+  * RunAtLoad: launchd starts the core when the agent is registered and at every login.
+  * KeepAlive/SuccessfulExit=false: a crash (or SIGKILL) restarts it; a clean stop (SIGTERM at
+    logout or when the user turns the agent off, exit 0) does not.
+  * ExitTimeOut: seconds between SIGTERM and SIGKILL; the core drains in-flight work (agent
+    tasks become resumable) well within it.
+  * No base dir argument: the core uses ~/Library/Application Support/LocalAIAssistant, the
+    same folder the app looks in.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.localaiassistant.core</string>
+    <key>BundleProgram</key>
+    <string>Contents/MacOS/lai-core</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>lai-core</string>
+        <string>serve</string>
+    </array>
+    <key>AssociatedBundleIdentifiers</key>
+    <array>
+        <string>com.localaiassistant.app</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>ExitTimeOut</key>
+    <integer>30</integer>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>LAI_LOGGING__STDERR</key>
+        <string>false</string>
+        <key>LAI_LAUNCH_MODE</key>
+        <string>launchagent</string>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/dev/null</string>
+    <key>StandardErrorPath</key>
+    <string>/dev/null</string>
+</dict>
+</plist>

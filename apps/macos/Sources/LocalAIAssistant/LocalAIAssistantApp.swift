@@ -19,7 +19,9 @@ final class AppController {
     init() {
         let defaults = UserDefaults.standard
         let autoLaunch = defaults.object(forKey: Self.startCoreDefaultsKey) as? Bool ?? true
-        state = AppState(options: CoreConnection.Options(autoLaunch: autoLaunch))
+        // Packaged app: the LaunchAgent owns the core. Development: the app launches it.
+        let mode = CoreLaunchMode.detect()
+        state = AppState(options: CoreConnection.Options(autoLaunch: autoLaunch, launchMode: mode))
         windows = WindowManager(state: state)
     }
 
@@ -56,6 +58,9 @@ final class AppController {
         power?.invalidate()
         HotKeyCenter.shared.unregister(id: Self.chatHotKeyID)
         HotKeyCenter.shared.unregister(id: Self.dashboardHotKeyID)
+        // In packaged mode nothing was launched by the app, so this only disconnects: the core
+        // keeps running under launchd (agent tasks, schedules) until logout or until the user
+        // turns it off.
         await state.shutdown(terminateLaunchedCore: true)
     }
 }

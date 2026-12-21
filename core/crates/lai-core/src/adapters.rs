@@ -69,27 +69,51 @@ pub fn find_repo_root(exe: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// How the engine worker is started: the interpreter and, when the checkout is known, the full
-/// environment with `<root>/core/engines/src` prepended to `PYTHONPATH`.
+/// Phase 9: the engines inside a packaged app. For `<App>.app/Contents/MacOS/lai-core` this is
+/// `<App>.app/Contents/Resources/engines` when it holds `src/lai_engines` (the build script puts
+/// the engines' sources there, and the Python environment in `venv/`).
+pub fn find_bundle_engines(exe: &Path) -> Option<PathBuf> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    if macos.file_name()? != "MacOS" || contents.file_name()? != "Contents" {
+        return None;
+    }
+    let engines = contents.join("Resources/engines");
+    engines
+        .join("src/lai_engines")
+        .is_dir()
+        .then_some(engines)
+}
+
+/// How the engine worker is started: the interpreter and, when the engines' sources are known,
+/// the full environment with them prepended to `PYTHONPATH`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnginePython {
     pub python: PathBuf,
     pub env: Option<HashMap<String, String>>,
 }
 
-/// `$LAI_ENGINE_PYTHON`, else `<root>/.venv/bin/python`, else `python3` (looked up on `PATH`).
+/// `$LAI_ENGINE_PYTHON`, else the venv next to the engines (`<root>/.venv/bin/python` in a
+/// checkout, `Contents/Resources/engines/venv/bin/python` in a packaged app), else `python3`
+/// (looked up on `PATH`). A packaged app is checked first: its sources are the ones it shipped.
 pub fn engine_python(exe: Option<&Path>, env: &HashMap<String, String>) -> EnginePython {
-    let root = exe.and_then(find_repo_root);
+    let (venv, src) = match exe.and_then(find_bundle_engines) {
+        Some(engines) => (Some(engines.join("venv/bin/python")), Some(engines.join("src"))),
+        None => match exe.and_then(find_repo_root) {
+            Some(root) => (
+                Some(root.join(".venv/bin/python")),
+                Some(root.join("core/engines/src")),
+            ),
+            None => (None, None),
+        },
+    };
     let python = match env.get(ENGINE_PYTHON_ENV).filter(|p| !p.is_empty()) {
         Some(p) => PathBuf::from(p),
-        None => root
-            .as_ref()
-            .map(|r| r.join(".venv/bin/python"))
+        None => venv
             .filter(|p| p.exists())
             .unwrap_or_else(|| PathBuf::from("python3")),
     };
-    let env = root.map(|root| {
-        let src = root.join("core/engines/src");
+    let env = src.map(|src| {
         let mut out = env.clone();
         let mut parts: Vec<PathBuf> = vec![src];
         if let Some(existing) = env.get("PYTHONPATH").filter(|p| !p.is_empty()) {
@@ -225,6 +249,28 @@ mod tests {
         std::fs::write(root.path().join(".venv/bin/python"), "").unwrap();
         let found = engine_python(Some(&exe), &env);
         assert_eq!(found.python, root.path().join(".venv/bin/python"));
+    }
+
+    #[test]
+    fn packaged_app_uses_its_own_engines() {
+        let dir = tempfile::tempdir().unwrap();
+        let contents = dir.path().join("LocalAIAssistant.app/Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        std::fs::create_dir_all(contents.join("Resources/engines/src/lai_engines")).unwrap();
+        let exe = contents.join("MacOS/lai-core");
+        let found = engine_python(Some(&exe), &HashMap::new());
+        // No venv shipped: python3 from PATH, with the shipped sources.
+        assert_eq!(found.python, PathBuf::from("python3"));
+        assert_eq!(
+            found.env.unwrap()["PYTHONPATH"],
+            contents.join("Resources/engines/src").display().to_string()
+        );
+        std::fs::create_dir_all(contents.join("Resources/engines/venv/bin")).unwrap();
+        std::fs::write(contents.join("Resources/engines/venv/bin/python"), "").unwrap();
+        let found = engine_python(Some(&exe), &HashMap::new());
+        assert_eq!(found.python, contents.join("Resources/engines/venv/bin/python"));
+        // Not a bundle layout: nothing found.
+        assert_eq!(find_bundle_engines(&dir.path().join("lai-core")), None);
     }
 
     #[test]

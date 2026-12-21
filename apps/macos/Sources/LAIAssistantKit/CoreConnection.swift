@@ -28,10 +28,15 @@ public enum ConnectionPhase: Equatable, Sendable {
 public enum ConnectionError: Error, Equatable, CustomStringConvertible {
     case notConnected
     case coreNotFound
+    /// Packaged mode: the core's LaunchAgent waits for the user in Login Items.
+    case agentNeedsApproval
+    case agentNotFound
 
     public var description: String {
         switch self {
         case .notConnected: "not connected to the core"
+        case .agentNeedsApproval: "allow LocalAIAssistant in System Settings › General › Login Items to start the core"
+        case .agentNotFound: "the core's LaunchAgent is missing from the app bundle; reinstall the app"
         case .coreNotFound: "core not found; build it (`cd core && cargo build --release`), set LAI_CORE_BINARY or LAI_REPO_ROOT, or start `lai-core serve`"
         }
     }
@@ -53,12 +58,16 @@ public actor CoreConnection {
         public var maxBackoff: Double
         /// Subscribe to the core's push channel (`ui.subscribe`) after every (re)connect.
         public var subscribeToUI: Bool
+        /// Phase 9: who starts the core. `.launchAgent`: register the LaunchAgent and only
+        /// connect (never launch or stop a process); `.appManaged`: launch it as before.
+        public var launchMode: CoreLaunchMode
 
         public init(
             clientName: String = "LocalAIAssistant", clientVersion: String = "0.4.0", autoLaunch: Bool = true,
             launchCommand: CoreLauncher.Command? = nil, connectTimeout: Double = 30, maxBackoff: Double = 5,
-            subscribeToUI: Bool = true
+            subscribeToUI: Bool = true, launchMode: CoreLaunchMode = .appManaged
         ) {
+            self.launchMode = launchMode
             self.subscribeToUI = subscribeToUI
             self.clientName = clientName
             self.clientVersion = clientVersion
@@ -219,6 +228,7 @@ public actor CoreConnection {
             // Nobody answered (or the handshake failed). Maybe launch a core below.
         }
         try Task.checkCancellation()
+        if options.launchMode == .launchAgent { return try await establishThroughAgent() }
         // Nobody answered. Launch (or relaunch) a core if this app is allowed to.
         guard options.autoLaunch else { throw ConnectionError.notConnected }
         guard let command = options.launchCommand ?? CoreLauncher.locate(paths: paths) else {
@@ -244,6 +254,34 @@ public actor CoreConnection {
                 lastError = error
             }
             try await Task.sleep(for: .milliseconds(100))
+        }
+        throw lastError
+    }
+
+    /// Packaged mode: make sure launchd runs the core (register the agent once), then wait for it.
+    /// launchd restarts a crashed core by itself, so a disconnect only needs a reconnect.
+    private func establishThroughAgent() async throws -> CoreClient {
+        if options.autoLaunch {
+            let state = try CoreAgent.register()
+            switch state {
+            case .requiresApproval: throw ConnectionError.agentNeedsApproval
+            case .notFound: throw ConnectionError.agentNotFound
+            case .enabled, .notRegistered: break
+            }
+        }
+        set(.launching)
+        let deadline = Date().addingTimeInterval(options.connectTimeout)
+        var lastError: Error = ConnectionError.notConnected
+        while Date() < deadline {
+            try Task.checkCancellation()
+            do {
+                return try await connectOnce()
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
+            try await Task.sleep(for: .milliseconds(200))
         }
         throw lastError
     }

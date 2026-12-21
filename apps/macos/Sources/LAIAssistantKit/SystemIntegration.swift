@@ -171,6 +171,80 @@ public enum LoginItem {
     }
 }
 
+// MARK: - Core launch mode (Phase 9)
+
+/// How the Agent Core is started.
+///
+/// * `.launchAgent` (packaged app): the LaunchAgent `com.localaiassistant.core`, registered
+///   with `SMAppService.agent(plistName:)`, owns the core. launchd starts it at login and again
+///   after a crash (`KeepAlive` → `SuccessfulExit = false`); the app only connects and never stops
+///   it, so agent tasks and schedules keep running with the app closed.
+/// * `.appManaged` (development: `swift run`, Xcode, a checkout build): the app launches
+///   `lai-core serve` itself and stops it when it quits, as before.
+public enum CoreLaunchMode: String, Sendable, Equatable {
+    case launchAgent
+    case appManaged
+
+    /// File name of the LaunchAgent property list in `Contents/Library/LaunchAgents`.
+    public static let agentPlistName = "com.localaiassistant.core.plist"
+    public static let agentLabel = "com.localaiassistant.core"
+
+    /// `LAI_LAUNCH_MODE` (`app` / `launchagent`) wins; otherwise an app bundle that ships both
+    /// `Contents/MacOS/lai-core` and the LaunchAgent plist is packaged, anything else is development.
+    public static func detect(
+        bundleURL: URL = Bundle.main.bundleURL,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> CoreLaunchMode {
+        switch environment["LAI_LAUNCH_MODE"]?.lowercased() {
+        case "app", "dev", "appmanaged": return .appManaged
+        case "launchagent", "agent": return .launchAgent
+        default: break
+        }
+        guard bundleURL.pathExtension == "app" else { return .appManaged }
+        let fm = FileManager.default
+        let core = bundleURL.appendingPathComponent("Contents/MacOS/lai-core")
+        let plist = bundleURL.appendingPathComponent("Contents/Library/LaunchAgents/\(agentPlistName)")
+        guard fm.isExecutableFile(atPath: core.path), fm.fileExists(atPath: plist.path) else { return .appManaged }
+        return .launchAgent
+    }
+}
+
+/// The core's LaunchAgent (packaged mode only).
+public enum CoreAgent {
+    public enum State: String, Sendable, Equatable {
+        case enabled
+        case requiresApproval
+        case notRegistered
+        case notFound
+    }
+
+    private static var service: SMAppService { SMAppService.agent(plistName: CoreLaunchMode.agentPlistName) }
+
+    public static var state: State {
+        switch service.status {
+        case .enabled: .enabled
+        case .requiresApproval: .requiresApproval
+        case .notRegistered: .notRegistered
+        case .notFound: .notFound
+        @unknown default: .notFound
+        }
+    }
+
+    /// Registers the agent (idempotent). launchd starts the core at once (`RunAtLoad`) and at
+    /// every login. Returns the state afterwards: `.requiresApproval` means the user has to allow
+    /// it in System Settings › General › Login Items.
+    @discardableResult
+    public static func register() throws -> State {
+        if state != .enabled { try service.register() }
+        return state
+    }
+
+    /// Unregisters the agent; launchd stops the core (SIGTERM, graceful drain).
+    public static func unregister() async throws {
+        try await service.unregister()
+    }
+}
+
 // MARK: - Formatting
 
 public enum Bytes {
