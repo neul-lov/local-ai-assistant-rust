@@ -2,6 +2,52 @@
   "payload": {
     "snapshot": {
       "budget_bytes": 15000000000,
+      "governor": {
+        "enabled": true,
+        "failed_samples": 0,
+        "helper_pid": 48213,
+        "last_error": null,
+        "last_transition": {
+          "at": "2026-12-18T09:29:40.123456Z",
+          "from": "nominal",
+          "reasons": [
+            "thermal=fair"
+          ],
+          "to": "reduced"
+        },
+        "level": "reduced",
+        "pending": null,
+        "policy": {
+          "background_consolidation": true,
+          "browser_max_sessions": 2,
+          "browser_memory_fraction": 1.0,
+          "context_budget_fraction": 0.75,
+          "inference_delay_ms": 250,
+          "level": "reduced",
+          "max_response_fraction": 1.0,
+          "scheduler_max_concurrent": 2,
+          "screen_interval_multiplier": 2
+        },
+        "reasons": [
+          "thermal=fair"
+        ],
+        "sample_interval_ms": 5000,
+        "sampled_at": "2026-12-18T09:30:15.123456Z",
+        "sampled_level": "reduced",
+        "samples": 184,
+        "signals": {
+          "battery_percent": 100,
+          "cpu_load": 0.42,
+          "low_power_mode": false,
+          "memory_available_bytes": 9581330432,
+          "memory_pressure": "normal",
+          "memory_total_bytes": 25769803776,
+          "power_source": "ac",
+          "thermal_state": "fair"
+        },
+        "since": "2026-12-18T09:29:40.123456Z",
+        "source": "native"
+      },
       "hard_cap_bytes": 15000000000,
       "leases": [
         {

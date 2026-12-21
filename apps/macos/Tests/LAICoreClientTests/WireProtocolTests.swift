@@ -245,6 +245,31 @@ struct RuntimePayloadTests {
         #expect(dash.resources.hardCapBytes == 15_000_000_000)
         #expect(dash.tasks.first?.kind == .generation)
         #expect(dash.approvals.first?.capability == "file.read")
+        #expect(dash.resources.governor?.level == .reduced)
+    }
+
+    @Test func governorStateDecodes() throws {
+        let data = try payloadData("resources.snapshot_result")
+        let snapshot = try WireJSON.decoder().decode(Strict<ResourcesSnapshotPayload>.self, from: data).value.snapshot
+        let governor = try #require(snapshot.governor)
+        #expect(governor.enabled && governor.level == .reduced && governor.sampledLevel == .reduced)
+        #expect(governor.reasons == ["thermal=fair"])
+        #expect(governor.lastTransition?.from == .nominal && governor.lastTransition?.to == .reduced)
+        #expect(governor.pending == nil && governor.lastError == nil)
+        #expect(governor.source == "native" && governor.helperPID == 48213)
+        #expect(governor.signals?.thermalState == .fair && governor.signals?.powerSource == .ac)
+        #expect(governor.policy.level == .reduced)
+        #expect(governor.policy.inferenceDelayMs == 250 && governor.policy.schedulerMaxConcurrent == 2)
+        #expect(governor.policy.contextBudgetFraction == 0.75 && governor.policy.backgroundConsolidation)
+        #expect(snapshot.budgetBytes == 15_000_000_000)
+        #expect(PressureLevel.nominal < .reduced && PressureLevel.constrained < .critical)
+        // An older core sends no governor: still a valid snapshot.
+        var object = try Repo.jsonObject(data)
+        var inner = object["snapshot"] as! [String: Any]
+        inner.removeValue(forKey: "governor")
+        object["snapshot"] = inner
+        let old = try WireJSON.decoder().decode(Strict<ResourcesSnapshotPayload>.self, from: try Repo.data(object)).value
+        #expect(old.snapshot.governor == nil)
     }
 
     @Test func invalidPhase2PayloadIsRejected() throws {

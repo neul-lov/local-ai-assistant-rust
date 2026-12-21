@@ -105,6 +105,7 @@ fn serve_ping_health_and_sigterm() {
             "database",
             "audit_marker",
             "settings",
+            "resource_governor",
             "model_runtime",
             "browser",
             "screen",

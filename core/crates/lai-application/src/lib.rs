@@ -12,6 +12,7 @@ pub mod content_safety;
 pub mod context_manager;
 pub mod cron;
 pub mod dispatcher;
+pub mod governor;
 pub mod handlers;
 pub mod lifecycle;
 pub mod llm;

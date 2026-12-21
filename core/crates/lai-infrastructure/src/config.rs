@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use lai_contracts::base::{JsonMap, JsonValue};
 use lai_contracts::config::{
-    AccountsConfig, AutomationConfig, BrowserConfig, ConfigIssue, DatabaseConfig, IPCConfig,
+    AccountsConfig, AutomationConfig, GovernorConfig, BrowserConfig, ConfigIssue, DatabaseConfig, IPCConfig,
     Issues, LoggingConfig, MemoryConfig, ModelsConfig, ResourceBudgetConfig,
     MAX_UNIX_SOCKET_PATH_BYTES,
 };
@@ -44,6 +44,7 @@ pub struct AppSettings {
     pub browser: BrowserConfig,
     pub accounts: AccountsConfig,
     pub automation: AutomationConfig,
+    pub governor: GovernorConfig,
 }
 
 impl AppSettings {
@@ -60,6 +61,7 @@ impl AppSettings {
             browser: BrowserConfig::default(),
             accounts: AccountsConfig::default(),
             automation: AutomationConfig::default(),
+            governor: GovernorConfig::default(),
         }
     }
 
@@ -203,6 +205,7 @@ const FIELDS: &[&str] = &[
     "browser",
     "accounts",
     "automation",
+    "governor",
 ];
 
 /// `LAI_*` variables as a nested JSON object (pydantic-settings `EnvSettingsSource`): matching is
@@ -449,6 +452,7 @@ fn section_class(section: &str) -> &'static str {
         "models" => "ModelsConfig",
         "accounts" => "AccountsConfig",
         "automation" => "AutomationConfig",
+        "governor" => "GovernorConfig",
         _ => "BrowserConfig",
     }
 }
@@ -463,6 +467,7 @@ fn section_defaults(section: &str) -> JsonMap {
         "models" => serde_json::to_value(ModelsConfig::default()),
         "accounts" => serde_json::to_value(AccountsConfig::default()),
         "automation" => serde_json::to_value(AutomationConfig::default()),
+        "governor" => serde_json::to_value(GovernorConfig::default()),
         _ => serde_json::to_value(BrowserConfig::default()),
     };
     match value {
@@ -577,6 +582,7 @@ fn build_settings(mut merged: JsonMap) -> Result<AppSettings, Vec<ConfigIssue>> 
     let browser: BrowserConfig = parse_section("browser", take("browser"), &mut issues);
     let accounts: AccountsConfig = parse_section("accounts", take("accounts"), &mut issues);
     let automation: AutomationConfig = parse_section("automation", take("automation"), &mut issues);
+    let governor: GovernorConfig = parse_section("governor", take("governor"), &mut issues);
 
     // Range / pattern constraints (only meaningful for sections that parsed).
     let mut check = |name: &str, f: &dyn Fn(&mut Issues)| {
@@ -599,6 +605,7 @@ fn build_settings(mut merged: JsonMap) -> Result<AppSettings, Vec<ConfigIssue>> 
     check("browser", &|i| browser.validate(i));
     check("accounts", &|i| accounts.validate(i));
     check("automation", &|i| automation.validate(i));
+    check("governor", &|i| governor.validate(i));
 
     if !issues.is_empty() {
         return Err(issues);
@@ -614,6 +621,7 @@ fn build_settings(mut merged: JsonMap) -> Result<AppSettings, Vec<ConfigIssue>> 
         browser,
         accounts,
         automation,
+        governor,
     };
     let length = settings.socket_path().as_os_str().len();
     if length > MAX_UNIX_SOCKET_PATH_BYTES {

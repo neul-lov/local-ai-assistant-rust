@@ -477,6 +477,61 @@ impl AutomationConfig {
     }
 }
 
+// --------------------------------------------------------------------------- governor (Phase 8)
+
+crate::str_enum! {
+    /// Where the system Resource Governor reads pressure from.
+    pub enum GovernorSourceKind {
+        /// `LAINativeHelper`'s `system.pressure` (production).
+        Native = "native",
+        /// A recorded trace of samples (`recorded_trace`, one JSON sample per line), replayed in
+        /// order with the last one repeating: simulated load for tests and diagnostics.
+        Recorded = "recorded",
+        /// Nothing is sampled; the level stays NOMINAL.
+        Disabled = "none",
+    }
+}
+
+/// The system Resource Governor (config file / environment only; the on/off switch is the
+/// `resources.adaptive_throttling` setting).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GovernorConfig {
+    pub source: GovernorSourceKind,
+    pub sample_interval_ms: i64,
+    pub recorded_trace: Option<String>,
+}
+
+impl Default for GovernorConfig {
+    fn default() -> Self {
+        Self {
+            source: GovernorSourceKind::Native,
+            sample_interval_ms: 5_000,
+            recorded_trace: None,
+        }
+    }
+}
+
+impl GovernorConfig {
+    pub fn validate(&self, issues: &mut Issues) {
+        issues.int(
+            "sample_interval_ms",
+            self.sample_interval_ms,
+            Some(20),
+            Some(600_000),
+        );
+        if self.source == GovernorSourceKind::Recorded
+            && self.recorded_trace.as_deref().is_none_or(str::is_empty)
+        {
+            issues.push(
+                "recorded_trace",
+                "Value error, a recorded source needs recorded_trace",
+                "value_error",
+            );
+        }
+    }
+}
+
 // --------------------------------------------------------------------------- memory
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -565,6 +620,7 @@ mod tests {
         MemoryConfig::default().validate(&mut issues);
         BrowserConfig::default().validate(&mut issues);
         AutomationConfig::default().validate(&mut issues);
+        GovernorConfig::default().validate(&mut issues);
         assert!(issues.items.is_empty(), "{:?}", issues.items);
     }
 

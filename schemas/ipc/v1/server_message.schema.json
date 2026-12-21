@@ -3450,6 +3450,259 @@
       "title": "ErrorResponse",
       "type": "object"
     },
+    "GovernorPending": {
+      "additionalProperties": false,
+      "description": "A level change being counted toward (3 samples up, 5 down).",
+      "properties": {
+        "needed": {
+          "minimum": 0,
+          "title": "Needed",
+          "type": "integer"
+        },
+        "samples": {
+          "minimum": 0,
+          "title": "Samples",
+          "type": "integer"
+        },
+        "toward": {
+          "$ref": "#/$defs/PressureLevel"
+        }
+      },
+      "required": [
+        "toward",
+        "samples",
+        "needed"
+      ],
+      "title": "GovernorPending",
+      "type": "object"
+    },
+    "GovernorPolicy": {
+      "additionalProperties": false,
+      "description": "What a level allows; every value only lowers what the settings allow.",
+      "properties": {
+        "background_consolidation": {
+          "title": "Background Consolidation",
+          "type": "boolean"
+        },
+        "browser_max_sessions": {
+          "title": "Browser Max Sessions",
+          "type": "integer"
+        },
+        "browser_memory_fraction": {
+          "title": "Browser Memory Fraction",
+          "type": "number"
+        },
+        "context_budget_fraction": {
+          "title": "Context Budget Fraction",
+          "type": "number"
+        },
+        "inference_delay_ms": {
+          "title": "Inference Delay Ms",
+          "type": "integer"
+        },
+        "level": {
+          "$ref": "#/$defs/PressureLevel"
+        },
+        "max_response_fraction": {
+          "title": "Max Response Fraction",
+          "type": "number"
+        },
+        "scheduler_max_concurrent": {
+          "title": "Scheduler Max Concurrent",
+          "type": "integer"
+        },
+        "screen_interval_multiplier": {
+          "title": "Screen Interval Multiplier",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "level",
+        "inference_delay_ms",
+        "max_response_fraction",
+        "context_budget_fraction",
+        "background_consolidation",
+        "scheduler_max_concurrent",
+        "screen_interval_multiplier",
+        "browser_max_sessions",
+        "browser_memory_fraction"
+      ],
+      "title": "GovernorPolicy",
+      "type": "object"
+    },
+    "GovernorState": {
+      "additionalProperties": false,
+      "description": "The system Resource Governor (Phase 8).",
+      "properties": {
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "failed_samples": {
+          "title": "Failed Samples",
+          "type": "integer"
+        },
+        "helper_pid": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Helper Pid"
+        },
+        "last_error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Last Error"
+        },
+        "last_transition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GovernorTransition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Last Transition"
+        },
+        "level": {
+          "$ref": "#/$defs/PressureLevel"
+        },
+        "pending": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GovernorPending"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Pending"
+        },
+        "policy": {
+          "$ref": "#/$defs/GovernorPolicy"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reasons",
+          "type": "array"
+        },
+        "sample_interval_ms": {
+          "title": "Sample Interval Ms",
+          "type": "integer"
+        },
+        "sampled_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Sampled At"
+        },
+        "sampled_level": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PressureLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Sampled Level"
+        },
+        "samples": {
+          "title": "Samples",
+          "type": "integer"
+        },
+        "signals": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PressureSample"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Signals"
+        },
+        "since": {
+          "format": "date-time",
+          "title": "Since",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "enabled",
+        "level",
+        "since",
+        "last_transition",
+        "sampled_level",
+        "reasons",
+        "signals",
+        "sampled_at",
+        "pending",
+        "source",
+        "sample_interval_ms",
+        "samples",
+        "failed_samples",
+        "last_error",
+        "helper_pid",
+        "policy"
+      ],
+      "title": "GovernorState",
+      "type": "object"
+    },
+    "GovernorTransition": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "from": {
+          "$ref": "#/$defs/PressureLevel"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reasons",
+          "type": "array"
+        },
+        "to": {
+          "$ref": "#/$defs/PressureLevel"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "at",
+        "reasons"
+      ],
+      "title": "GovernorTransition",
+      "type": "object"
+    },
     "GrantScope": {
       "enum": [
         "once",
@@ -3980,6 +4233,15 @@
       ],
       "title": "MemoryLink",
       "type": "object"
+    },
+    "MemoryPressure": {
+      "enum": [
+        "normal",
+        "warning",
+        "critical"
+      ],
+      "title": "MemoryPressure",
+      "type": "string"
     },
     "MemoryRecord": {
       "additionalProperties": false,
@@ -5575,6 +5837,80 @@
       "title": "PowerAckResponse",
       "type": "object"
     },
+    "PowerSource": {
+      "enum": [
+        "ac",
+        "battery",
+        "unknown"
+      ],
+      "title": "PowerSource",
+      "type": "string"
+    },
+    "PressureLevel": {
+      "description": "Resource Governor level, in order of increasing pressure.",
+      "enum": [
+        "nominal",
+        "reduced",
+        "constrained",
+        "critical"
+      ],
+      "title": "PressureLevel",
+      "type": "string"
+    },
+    "PressureSample": {
+      "additionalProperties": false,
+      "description": "One reading of the system's state (memory, CPU, thermal, power).",
+      "properties": {
+        "battery_percent": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Battery Percent"
+        },
+        "cpu_load": {
+          "title": "Cpu Load",
+          "type": "number"
+        },
+        "low_power_mode": {
+          "title": "Low Power Mode",
+          "type": "boolean"
+        },
+        "memory_available_bytes": {
+          "title": "Memory Available Bytes",
+          "type": "integer"
+        },
+        "memory_pressure": {
+          "$ref": "#/$defs/MemoryPressure"
+        },
+        "memory_total_bytes": {
+          "title": "Memory Total Bytes",
+          "type": "integer"
+        },
+        "power_source": {
+          "$ref": "#/$defs/PowerSource"
+        },
+        "thermal_state": {
+          "$ref": "#/$defs/ThermalState"
+        }
+      },
+      "required": [
+        "memory_pressure",
+        "memory_total_bytes",
+        "memory_available_bytes",
+        "cpu_load",
+        "thermal_state",
+        "power_source",
+        "battery_percent",
+        "low_power_mode"
+      ],
+      "title": "PressureSample",
+      "type": "object"
+    },
     "RemovedPayload": {
       "additionalProperties": false,
       "properties": {
@@ -5638,6 +5974,9 @@
           "title": "Budget Bytes",
           "type": "integer"
         },
+        "governor": {
+          "$ref": "#/$defs/GovernorState"
+        },
         "hard_cap_bytes": {
           "title": "Hard Cap Bytes",
           "type": "integer"
@@ -5680,7 +6019,8 @@
         "measured_model_bytes",
         "system_total_bytes",
         "system_available_bytes",
-        "leases"
+        "leases",
+        "governor"
       ],
       "title": "ResourceSnapshot",
       "type": "object"
@@ -7180,6 +7520,16 @@
       ],
       "title": "TasksListResultResponse",
       "type": "object"
+    },
+    "ThermalState": {
+      "enum": [
+        "nominal",
+        "fair",
+        "serious",
+        "critical"
+      ],
+      "title": "ThermalState",
+      "type": "string"
     },
     "ToolInfo": {
       "additionalProperties": false,

@@ -105,6 +105,9 @@ public final class HelperServer: @unchecked Sendable {
                 let reply = try automation.runShortcut(name: args.name, input: args.input,
                                                        timeout: AutomationEngine.shortcutRunTimeout(args.timeoutSeconds))
                 return (try encodeOK(header.id, reply), false)
+            // Phase 8: Resource Governor sampling.
+            case "system.pressure":
+                return (try encodeOK(header.id, SystemPressure.read()), false)
             case "shutdown":
                 return (try encodeOK(header.id, Empty()), true)
             default:

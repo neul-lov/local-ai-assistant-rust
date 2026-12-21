@@ -1,0 +1,469 @@
+//! The system Resource Governor (Phase 8).
+//!
+//! Samples system pressure from a [`PressureSource`] every `sample_interval`, classifies each
+//! sample, and moves between `NOMINAL / REDUCED / CONSTRAINED / CRITICAL` with the 3/5 hysteresis
+//! of [`Hysteresis`]. The level's [`GovernorPolicy`] is what the throttled components read:
+//!
+//! * [`SystemGovernor::governed`] wraps the setting lookups of the scheduler, the Screen Engine,
+//!   the browser manager, the context manager and the chat's background consolidation;
+//! * [`SystemGovernor::pacing`] paces generations (`ModelService`);
+//! * listeners ([`SystemGovernor::add_listener`]) are told of every level change so the components
+//!   that cache or loop (scheduler, screen loop, browser sessions) apply it at once.
+//!
+//! `resources.adaptive_throttling` off: nothing is sampled (no helper process), the level is
+//! NOMINAL and every value passes through unchanged. The governor never changes the model memory
+//! budget, so the 15 GB model cap is the same at every level.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use log::{info, warn};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+
+use lai_contracts::audit::{AuditEvent, AuditOutcome, AuditSink};
+use lai_contracts::base::{JsonValue, Timestamp};
+use lai_contracts::components::governor::{
+    classify, governed_setting, policy_for, GovernorPending, GovernorPolicy, GovernorState,
+    GovernorTransition, Hysteresis, InferencePacing, PressureLevel, PressureSample,
+    PressureSource,
+};
+use lai_contracts::errors::{LaiError, LaiResult};
+use lai_contracts::json_map;
+use lai_contracts::lifecycle::{Component, HealthCheck};
+
+pub const ENABLED_KEY: &str = "resources.adaptive_throttling";
+const LOG_TARGET: &str = "lai_core.application.governor";
+const ACTOR: &str = "resource_governor";
+
+/// Told `(from, to)` after every change of the level in force.
+pub type LevelListener = Arc<dyn Fn(PressureLevel, PressureLevel) + Send + Sync>;
+/// `resources.adaptive_throttling`, read on every use.
+pub type EnabledSource = Arc<dyn Fn() -> bool + Send + Sync>;
+pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
+
+struct Core {
+    hysteresis: Hysteresis,
+    since: Timestamp,
+    last_transition: Option<GovernorTransition>,
+    sampled_level: Option<PressureLevel>,
+    reasons: Vec<String>,
+    signals: Option<PressureSample>,
+    sampled_at: Option<Timestamp>,
+    samples: i64,
+    failed: i64,
+    last_error: Option<String>,
+    /// Whether the last look at the setting found it on.
+    enabled: bool,
+}
+
+struct Inner {
+    source: Option<Arc<dyn PressureSource>>,
+    enabled: EnabledSource,
+    interval: Duration,
+    clock: Clock,
+    audit: Option<Arc<dyn AuditSink>>,
+    core: Mutex<Core>,
+    listeners: Mutex<Vec<LevelListener>>,
+    wake: Notify,
+    loop_task: Mutex<Option<JoinHandle<()>>>,
+}
+
+#[derive(Clone)]
+pub struct SystemGovernor {
+    inner: Arc<Inner>,
+}
+
+impl SystemGovernor {
+    /// `source`: `None` samples nothing (the level stays NOMINAL).
+    pub fn new(
+        source: Option<Arc<dyn PressureSource>>,
+        enabled: EnabledSource,
+        interval: Duration,
+        audit: Option<Arc<dyn AuditSink>>,
+    ) -> Self {
+        Self::with_clock(source, enabled, interval, audit, Arc::new(Timestamp::now))
+    }
+
+    pub fn with_clock(
+        source: Option<Arc<dyn PressureSource>>,
+        enabled: EnabledSource,
+        interval: Duration,
+        audit: Option<Arc<dyn AuditSink>>,
+        clock: Clock,
+    ) -> Self {
+        let now = clock();
+        let on = enabled();
+        Self {
+            inner: Arc::new(Inner {
+                source,
+                enabled,
+                interval,
+                clock,
+                audit,
+                core: Mutex::new(Core {
+                    hysteresis: Hysteresis::default(),
+                    since: now,
+                    last_transition: None,
+                    sampled_level: None,
+                    reasons: Vec::new(),
+                    signals: None,
+                    sampled_at: None,
+                    samples: 0,
+                    failed: 0,
+                    last_error: None,
+                    enabled: on,
+                }),
+                listeners: Mutex::new(Vec::new()),
+                wake: Notify::new(),
+                loop_task: Mutex::new(None),
+            }),
+        }
+    }
+
+    fn core(&self) -> std::sync::MutexGuard<'_, Core> {
+        self.inner.core.lock().expect("governor lock")
+    }
+
+    pub fn enabled(&self) -> bool {
+        (self.inner.enabled)()
+    }
+
+    pub fn source_name(&self) -> &str {
+        self.inner.source.as_ref().map_or("none", |s| s.name())
+    }
+
+    /// The level in force (NOMINAL while adaptive throttling is off).
+    pub fn level(&self) -> PressureLevel {
+        if !self.enabled() {
+            return PressureLevel::Nominal;
+        }
+        self.core().hysteresis.level()
+    }
+
+    pub fn policy(&self) -> &'static GovernorPolicy {
+        policy_for(self.level())
+    }
+
+    /// The value a throttled component sees for `key` (see [`governed_setting`]).
+    /// Off: `raw` unchanged.
+    pub fn governed(&self, key: &str, raw: &JsonValue) -> JsonValue {
+        if !self.enabled() {
+            return raw.clone();
+        }
+        governed_setting(self.policy(), key, raw)
+    }
+
+    /// Wrap a setting lookup so the throttled component reads governed values.
+    pub fn govern<F>(&self, lookup: F) -> impl Fn(&str) -> JsonValue + Send + Sync + Clone
+    where
+        F: Fn(&str) -> JsonValue + Send + Sync + Clone,
+    {
+        let me = self.clone();
+        move |key: &str| me.governed(key, &lookup(key))
+    }
+
+    pub fn pacing(&self) -> InferencePacing {
+        InferencePacing::of(self.policy())
+    }
+
+    pub fn add_listener(&self, listener: LevelListener) {
+        self.inner
+            .listeners
+            .lock()
+            .expect("governor listeners lock")
+            .push(listener);
+    }
+
+    fn notify(&self, from: PressureLevel, to: PressureLevel) {
+        let listeners: Vec<LevelListener> = self
+            .inner
+            .listeners
+            .lock()
+            .expect("governor listeners lock")
+            .clone();
+        for listener in listeners {
+            listener(from, to);
+        }
+    }
+
+    async fn audit_transition(&self, transition: &GovernorTransition) {
+        info!(
+            target: LOG_TARGET,
+            "resource governor {} -> {} ({})",
+            transition.from,
+            transition.to,
+            transition.reasons.join(", ")
+        );
+        let Some(audit) = &self.inner.audit else {
+            return;
+        };
+        let mut event = AuditEvent::new("resources.governor_level", ACTOR, AuditOutcome::Success);
+        event.details = json_map! {
+            "from" => transition.from.as_str(),
+            "to" => transition.to.as_str(),
+            "reasons" => transition.reasons.clone(),
+        };
+        if let Err(err) = audit.record(event).await {
+            warn!(target: LOG_TARGET, "audit failed: {}", err.message);
+        }
+    }
+
+    /// Count one sample (what the loop does with each reading). Returns the transition it
+    /// completed, if any; listeners have been told by then.
+    pub async fn observe(&self, sample: PressureSample) -> Option<GovernorTransition> {
+        let transition = {
+            let now = (self.inner.clock)();
+            let mut core = self.core();
+            let (level, reasons) = classify(&sample);
+            core.samples += 1;
+            core.sampled_level = Some(level);
+            core.reasons = reasons.clone();
+            core.signals = Some(sample);
+            core.sampled_at = Some(now);
+            core.last_error = None;
+            let changed = core.hysteresis.observe(level);
+            changed.map(|(from, to)| {
+                let t = GovernorTransition {
+                    from,
+                    to,
+                    at: now,
+                    reasons,
+                };
+                core.since = now;
+                core.last_transition = Some(t.clone());
+                t
+            })
+        };
+        if let Some(t) = &transition {
+            if self.enabled() {
+                self.notify(t.from, t.to);
+            }
+            self.audit_transition(t).await;
+        }
+        transition
+    }
+
+    /// Read one sample from the source and count it. A failed read counts for nothing.
+    pub async fn sample_once(&self) -> LaiResult<Option<GovernorTransition>> {
+        let Some(source) = self.inner.source.clone() else {
+            return Ok(None);
+        };
+        match source.sample().await {
+            Ok(sample) => Ok(self.observe(sample).await),
+            Err(err) => {
+                let mut core = self.core();
+                core.failed += 1;
+                core.last_error = Some(err.message.clone());
+                Err(err)
+            }
+        }
+    }
+
+    /// A setting changed: turning adaptive throttling off drops to NOMINAL at once (and stops the
+    /// sampling helper); turning it on starts again from NOMINAL.
+    pub fn settings_changed(&self, keys: &[String]) {
+        if !keys.iter().any(|k| k == ENABLED_KEY) {
+            return;
+        }
+        let on = self.enabled();
+        let change = {
+            let mut core = self.core();
+            if core.enabled == on {
+                None
+            } else {
+                core.enabled = on;
+                let from = if on {
+                    PressureLevel::Nominal
+                } else {
+                    core.hysteresis.level()
+                };
+                core.hysteresis = Hysteresis::default();
+                core.sampled_level = None;
+                core.reasons.clear();
+                if from != PressureLevel::Nominal {
+                    let now = (self.inner.clock)();
+                    core.since = now;
+                    core.last_transition = Some(GovernorTransition {
+                        from,
+                        to: PressureLevel::Nominal,
+                        at: now,
+                        reasons: vec![format!("{ENABLED_KEY}=off")],
+                    });
+                }
+                Some(from)
+            }
+        };
+        if let Some(from) = change {
+            if from != PressureLevel::Nominal {
+                self.notify(from, PressureLevel::Nominal);
+            }
+            if !on {
+                if let Some(source) = self.inner.source.clone() {
+                    tokio::spawn(async move { source.stop().await });
+                }
+            }
+        }
+        self.inner.wake.notify_one();
+    }
+
+    pub async fn state(&self) -> GovernorState {
+        let helper_pid = match &self.inner.source {
+            Some(source) => source.running_pid().await,
+            None => None,
+        };
+        let enabled = self.enabled();
+        let core = self.core();
+        let level = if enabled {
+            core.hysteresis.level()
+        } else {
+            PressureLevel::Nominal
+        };
+        GovernorState {
+            enabled,
+            level,
+            since: core.since,
+            last_transition: core.last_transition.clone(),
+            sampled_level: core.sampled_level,
+            reasons: core.reasons.clone(),
+            signals: core.signals.clone(),
+            sampled_at: core.sampled_at,
+            pending: core
+                .hysteresis
+                .pending()
+                .filter(|_| enabled)
+                .map(|(toward, samples, needed)| GovernorPending {
+                    toward,
+                    samples,
+                    needed,
+                }),
+            source: self.source_name().to_string(),
+            sample_interval_ms: self.inner.interval.as_millis() as i64,
+            samples: core.samples,
+            failed_samples: core.failed,
+            last_error: core.last_error.clone(),
+            helper_pid,
+            policy: policy_for(level).clone(),
+        }
+    }
+
+    async fn run_loop(self) {
+        loop {
+            if self.enabled() && self.inner.source.is_some() {
+                if let Err(err) = self.sample_once().await {
+                    warn!(target: LOG_TARGET, "pressure sample failed: {}", err.message);
+                }
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(self.inner.interval) => {}
+                _ = self.inner.wake.notified() => {}
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl Component for SystemGovernor {
+    fn name(&self) -> &str {
+        "resource_governor"
+    }
+
+    async fn start(&self) -> LaiResult<()> {
+        let task = tokio::spawn(self.clone().run_loop());
+        if let Some(old) = self
+            .inner
+            .loop_task
+            .lock()
+            .expect("governor loop lock")
+            .replace(task)
+        {
+            old.abort();
+        }
+        Ok(())
+    }
+
+    async fn stop(&self) -> LaiResult<()> {
+        let task = self.inner.loop_task.lock().expect("governor loop lock").take();
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
+        }
+        if let Some(source) = &self.inner.source {
+            source.stop().await;
+        }
+        Ok(())
+    }
+
+    async fn check_health(&self) -> HealthCheck {
+        if !self.enabled() {
+            return HealthCheck::ok_with("adaptive throttling off");
+        }
+        let core = self.core();
+        let mut detail = format!("{} ({})", core.hysteresis.level(), self.source_name());
+        if let Some(err) = &core.last_error {
+            detail.push_str(&format!("; last sample failed: {err}"));
+        }
+        // Throttling under load is the governor working, not a fault: always healthy.
+        HealthCheck::ok_with(detail)
+    }
+}
+
+// --------------------------------------------------------------------------- recorded source
+
+/// Replays a recorded trace: a file of [`PressureSample`]s, one JSON object per line, in order,
+/// the last one repeating. The file is read again on every sample, so a trace can be extended (or
+/// replaced) while the core runs — how tests and diagnostics simulate memory or thermal load.
+pub struct RecordedPressureSource {
+    path: PathBuf,
+    next: AtomicUsize,
+}
+
+impl RecordedPressureSource {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            next: AtomicUsize::new(0),
+        }
+    }
+
+    /// Start the replay over (after the trace was replaced).
+    pub fn rewind(&self) {
+        self.next.store(0, Ordering::SeqCst);
+    }
+}
+
+#[async_trait]
+impl PressureSource for RecordedPressureSource {
+    fn name(&self) -> &str {
+        "recorded"
+    }
+
+    async fn sample(&self) -> LaiResult<PressureSample> {
+        let text = tokio::fs::read_to_string(&self.path).await.map_err(|e| {
+            LaiError::not_found("the recorded pressure trace could not be read")
+                .detail("path", self.path.display().to_string())
+                .detail("error", e.to_string())
+        })?;
+        let lines: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        if lines.is_empty() {
+            return Err(LaiError::not_found("the recorded pressure trace is empty")
+                .detail("path", self.path.display().to_string()));
+        }
+        // At the end the last sample repeats; lines appended later are read next.
+        let at = self.next.load(Ordering::SeqCst);
+        let index = at.min(lines.len() - 1);
+        self.next.store((at + 1).min(lines.len()), Ordering::SeqCst);
+        serde_json::from_str(lines[index]).map_err(|e| {
+            LaiError::validation("a recorded pressure sample is invalid")
+                .detail("line", index + 1)
+                .detail("error", e.to_string())
+        })
+    }
+}

@@ -57,8 +57,16 @@ struct Phase5EndToEndTests {
             // are not the screen helper: note them now and leave them out of the counts below.
             // Read automation.status first and wait for it, so that helper is up before the snapshot.
             await state.refreshAutomation()
+            // Phase 8: the Resource Governor samples through its own helper from the start; wait
+            // for its first reading so that helper is up (and known) before the snapshot too.
+            try await waitFor("first governor sample", timeout: 20) {
+                await state.refreshDashboard()
+                guard let g = state.dashboard?.resources.governor else { return true }
+                return !g.enabled || g.samples + g.failedSamples > 0
+            }
+            let governorHelper = state.dashboard?.resources.governor?.helperPID
             let others = Set(NativeHelper.children(of: core))
-            if !others.isEmpty {
+            if !others.subtracting([governorHelper].compactMap { $0 }).isEmpty {
                 #expect(state.automationStatus?.helperRunning == true, "an unexplained helper runs while capture is off")
             }
             func screenHelpers() -> [Int] { NativeHelper.children(of: core).filter { !others.contains($0) } }

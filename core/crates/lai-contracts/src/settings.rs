@@ -434,6 +434,13 @@ fn registry() -> Vec<RegisteredSetting> {
         json!(15_000_000_000_i64),
         "Total model memory budget; can be lowered, never raised above the 15 GB hard cap.",
     );
+    register(
+        "resources.adaptive_throttling",
+        T::Bool,
+        json!(true),
+        "Watch memory pressure, CPU, temperature and battery, and slow the assistant's own work \
+         down under load (the model memory cap is never raised).",
+    );
     // --- screen privacy
     register(
         "screen.capture_enabled",
@@ -675,7 +682,7 @@ mod tests {
             .iter()
             .map(|d| d.key.as_str())
             .collect();
-        assert_eq!(keys.len(), 41);
+        assert_eq!(keys.len(), 42);
         assert_eq!(keys[0], "ui.launch_at_login");
         assert_eq!(keys[keys.len() - 1], "ui.approval_disconnect_grace_seconds");
         for d in setting_definitions() {

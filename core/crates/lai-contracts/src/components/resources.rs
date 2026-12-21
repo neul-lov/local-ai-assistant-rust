@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::components::governor::GovernorState;
 use crate::errors::LaiResult;
 
 crate::str_enum! {
@@ -57,6 +58,8 @@ pub struct ResourceSnapshot {
     pub system_total_bytes: i64,
     pub system_available_bytes: i64,
     pub leases: Vec<ResourceLease>,
+    /// Phase 8: the system Resource Governor (pressure level, signals, policy in force).
+    pub governor: GovernorState,
 }
 
 pub trait SystemMemoryProbe: Send + Sync {

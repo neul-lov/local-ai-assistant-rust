@@ -20,6 +20,7 @@ use lai_agent::agent::{AgentService, StartOptions};
 use lai_agent::browser::{BrowserConfig, BrowserManager};
 use lai_agent::browser_tools::build_browser_tools;
 use lai_agent::tools::{build_default_tools, ToolContext, ToolRegistry};
+use lai_application::governor::{RecordedPressureSource, SystemGovernor};
 use lai_application::memory_manager::MemoryManager;
 use lai_application::permissions::PermissionService;
 use lai_application::tasks::TaskRegistry;
@@ -62,6 +63,8 @@ struct Fx {
     hosts: Hosts,
     uploads: std::path::PathBuf,
     closed: Arc<Mutex<Vec<(Uuid, String)>>>,
+    /// When set, the manager reads its settings through this Resource Governor (as in the core).
+    governor: Arc<Mutex<Option<SystemGovernor>>>,
     _dir: tempfile::TempDir,
 }
 
@@ -107,6 +110,8 @@ impl Fx {
         let hosts = Hosts::default();
         let factory_hosts = hosts.clone();
         let read = settings.clone();
+        let governor: Arc<Mutex<Option<SystemGovernor>>> = Arc::default();
+        let governing = governor.clone();
         let manager = BrowserManager::new(BrowserConfig {
             host_factory: Some(Arc::new(move || {
                 let host: Arc<dyn BrowserWorkerHost> = factory_hosts.make();
@@ -114,11 +119,16 @@ impl Fx {
             })),
             executable: Some("/fake/chromium".into()),
             setting: Arc::new(move |key| {
-                read.lock()
+                let raw = read
+                    .lock()
                     .unwrap()
                     .get(key)
                     .cloned()
-                    .unwrap_or(JsonValue::Null)
+                    .unwrap_or(JsonValue::Null);
+                match governing.lock().unwrap().as_ref() {
+                    Some(g) => g.governed(key, &raw),
+                    None => raw,
+                }
             }),
             audit: audit.clone(),
             uploads_dir: uploads.clone(),
@@ -151,6 +161,7 @@ impl Fx {
             hosts,
             uploads,
             closed,
+            governor,
             _dir: dir,
         }
     }
@@ -947,4 +958,60 @@ async fn availability_settings_and_health() {
         err.message,
         "no Chromium was found on this Mac (nothing is downloaded automatically)"
     );
+}
+
+#[tokio::test]
+async fn the_governor_sheds_idle_sessions_under_pressure() {
+    use lai_contracts::components::governor::{PressureSample, PressureSource, ThermalState};
+    let fx = Fx::new().await;
+    fx.set("browser.max_sessions", json!(4));
+    let trace = fx._dir.path().join("trace.jsonl");
+    let write = |thermal: ThermalState| {
+        let sample = PressureSample {
+            thermal_state: thermal,
+            ..PressureSample::calm()
+        };
+        std::fs::write(&trace, serde_json::to_string(&sample).unwrap()).unwrap();
+    };
+    write(ThermalState::Nominal);
+    let source = Arc::new(RecordedPressureSource::new(&trace));
+    let governor = SystemGovernor::new(
+        Some(source.clone() as Arc<dyn PressureSource>),
+        Arc::new(|| true),
+        Duration::from_secs(60),
+        None,
+    );
+    *fx.governor.lock().unwrap() = Some(governor.clone());
+
+    let mut ids = Vec::new();
+    for name in ["a", "b", "c"] {
+        ids.push(fx.manager.open_session(name, None, None).await.unwrap());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(fx.manager.sessions().len(), 3);
+
+    // CONSTRAINED (thermal serious, three samples): one session at most; housekeeping (what the
+    // core runs on a level change) closes the least recently used.
+    write(ThermalState::Serious);
+    for _ in 0..3 {
+        governor.sample_once().await.unwrap();
+    }
+    fx.manager.housekeeping().await;
+    let left: Vec<Uuid> = fx.manager.sessions().iter().map(|s| s.id).collect();
+    assert_eq!(left, vec![ids[2]]);
+    // A new session replaces the idle one rather than adding to it.
+    let d = fx.manager.open_session("d", None, None).await.unwrap();
+    let left: Vec<Uuid> = fx.manager.sessions().iter().map(|s| s.id).collect();
+    assert_eq!(left, vec![d]);
+    assert_eq!(fx.closed.lock().unwrap().len(), 3);
+
+    // Calm again (five samples): the user's 4 apply again.
+    write(ThermalState::Nominal);
+    for _ in 0..5 {
+        governor.sample_once().await.unwrap();
+    }
+    for name in ["e", "f", "g"] {
+        fx.manager.open_session(name, None, None).await.unwrap();
+    }
+    assert_eq!(fx.manager.sessions().len(), 4);
 }

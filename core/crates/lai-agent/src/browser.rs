@@ -467,22 +467,12 @@ impl BrowserManager {
         approved: Option<HashSet<String>>,
     ) -> LaiResult<Uuid> {
         let limit = as_int(&self.setting("browser.max_sessions"));
-        let sessions = self.all_sessions();
-        if sessions.len() as i64 >= limit {
-            let oldest = sessions
-                .iter()
-                .map(|s| {
-                    let s = lock(s);
-                    (s.busy, s.last_used_at, s.id)
-                })
-                .filter(|(busy, _, _)| *busy == 0)
-                .min_by_key(|(_, last_used, _)| *last_used);
-            let Some((_, _, oldest)) = oldest else {
-                return Err(LaiError::conflict(format!(
-                    "{limit} browser sessions are already in use"
-                )));
-            };
-            self.close_session(oldest, "session limit", "core").await;
+        // Make room: close idle sessions, least recently used first, until one more fits (the
+        // limit may have dropped below the open count, e.g. under system pressure).
+        if self.shed_sessions(limit - 1).await >= limit.max(1) {
+            return Err(LaiError::conflict(format!(
+                "{limit} browser sessions are already in use"
+            )));
         }
         let host = self.ensure_worker().await?;
         let session_id = Uuid::new_v4();
@@ -857,8 +847,34 @@ impl BrowserManager {
 
     // ------------------------------------------------------------------ housekeeping
 
-    /// Close idle sessions; enforce the memory limit (least recently used first).
+    /// Close idle sessions (least recently used first) until at most `keep` are open; busy
+    /// sessions are left to finish. Returns how many stay open.
+    pub async fn shed_sessions(&self, keep: i64) -> i64 {
+        loop {
+            let sessions = self.all_sessions();
+            if sessions.len() as i64 <= keep.max(0) {
+                return sessions.len() as i64;
+            }
+            let oldest = sessions
+                .iter()
+                .map(|s| {
+                    let s = lock(s);
+                    (s.busy, s.last_used_at, s.id)
+                })
+                .filter(|(busy, _, _)| *busy == 0)
+                .min_by_key(|(_, last_used, _)| *last_used);
+            let Some((_, _, oldest)) = oldest else {
+                return sessions.len() as i64;
+            };
+            self.close_session(oldest, "session limit", "core").await;
+        }
+    }
+
+    /// Close idle sessions; enforce the session limit (`browser.max_sessions`, which the Resource
+    /// Governor may lower) and the memory limit (least recently used first).
     pub async fn housekeeping(&self) {
+        let limit = as_int(&self.setting("browser.max_sessions"));
+        self.shed_sessions(limit).await;
         let idle_seconds = as_int(&self.setting("browser.idle_close_seconds")) as f64;
         let now = utc_now();
         for session in self.all_sessions() {

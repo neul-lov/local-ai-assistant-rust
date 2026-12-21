@@ -344,10 +344,106 @@ public struct ResourceSnapshot: WirePayload {
     public var systemTotalBytes: Int
     public var systemAvailableBytes: Int
     public var leases: [ResourceLease]
+    /// Phase 8 Resource Governor (absent from an older core).
+    public var governor: GovernorState?
     enum CodingKeys: String, CodingKey, CaseIterable {
         case budgetBytes = "budget_bytes", hardCapBytes = "hard_cap_bytes", reservedBytes = "reserved_bytes"
         case measuredModelBytes = "measured_model_bytes", systemTotalBytes = "system_total_bytes"
-        case systemAvailableBytes = "system_available_bytes", leases
+        case systemAvailableBytes = "system_available_bytes", leases, governor
+    }
+    public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
+}
+
+// MARK: - Phase 8: Resource Governor
+
+public enum PressureLevel: String, Codable, Sendable, CaseIterable, Comparable {
+    case nominal, reduced, constrained, critical
+    private var rank: Int { Self.allCases.firstIndex(of: self)! }
+    public static func < (a: Self, b: Self) -> Bool { a.rank < b.rank }
+}
+public enum MemoryPressureLevel: String, Codable, Sendable { case normal, warning, critical }
+public enum ThermalLevel: String, Codable, Sendable { case nominal, fair, serious, critical }
+public enum PowerSourceKind: String, Codable, Sendable { case ac, battery, unknown }
+
+/// One reading of the system's state (the helper's `system.pressure`).
+public struct PressureSignals: WirePayload {
+    public var memoryPressure: MemoryPressureLevel
+    public var memoryTotalBytes: Int
+    public var memoryAvailableBytes: Int
+    public var cpuLoad: Double
+    public var thermalState: ThermalLevel
+    public var powerSource: PowerSourceKind
+    public var batteryPercent: Int?
+    public var lowPowerMode: Bool
+    enum CodingKeys: String, CodingKey, CaseIterable {
+        case memoryPressure = "memory_pressure", memoryTotalBytes = "memory_total_bytes"
+        case memoryAvailableBytes = "memory_available_bytes", cpuLoad = "cpu_load"
+        case thermalState = "thermal_state", powerSource = "power_source"
+        case batteryPercent = "battery_percent", lowPowerMode = "low_power_mode"
+    }
+    public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
+}
+
+/// What a level allows (the core's `POLICY_TABLE` row).
+public struct GovernorPolicy: WirePayload {
+    public var level: PressureLevel
+    public var inferenceDelayMs: Int
+    public var maxResponseFraction: Double
+    public var contextBudgetFraction: Double
+    public var backgroundConsolidation: Bool
+    public var schedulerMaxConcurrent: Int
+    public var screenIntervalMultiplier: Int
+    public var browserMaxSessions: Int
+    public var browserMemoryFraction: Double
+    enum CodingKeys: String, CodingKey, CaseIterable {
+        case level, inferenceDelayMs = "inference_delay_ms", maxResponseFraction = "max_response_fraction"
+        case contextBudgetFraction = "context_budget_fraction", backgroundConsolidation = "background_consolidation"
+        case schedulerMaxConcurrent = "scheduler_max_concurrent", screenIntervalMultiplier = "screen_interval_multiplier"
+        case browserMaxSessions = "browser_max_sessions", browserMemoryFraction = "browser_memory_fraction"
+    }
+    public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
+}
+
+public struct GovernorTransition: WirePayload {
+    public var from: PressureLevel
+    public var to: PressureLevel
+    public var at: Date
+    public var reasons: [String]
+    enum CodingKeys: String, CodingKey, CaseIterable { case from, to, at, reasons }
+    public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
+}
+
+public struct GovernorPending: WirePayload {
+    public var toward: PressureLevel
+    public var samples: Int
+    public var needed: Int
+    enum CodingKeys: String, CodingKey, CaseIterable { case toward, samples, needed }
+    public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
+}
+
+/// The governor as `resources.snapshot` reports it.
+public struct GovernorState: WirePayload {
+    public var enabled: Bool
+    public var level: PressureLevel
+    public var since: Date
+    public var lastTransition: GovernorTransition?
+    public var sampledLevel: PressureLevel?
+    public var reasons: [String]
+    public var signals: PressureSignals?
+    public var sampledAt: Date?
+    public var pending: GovernorPending?
+    public var source: String
+    public var sampleIntervalMs: Int
+    public var samples: Int
+    public var failedSamples: Int
+    public var lastError: String?
+    public var helperPID: Int?
+    public var policy: GovernorPolicy
+    enum CodingKeys: String, CodingKey, CaseIterable {
+        case enabled, level, since, lastTransition = "last_transition", sampledLevel = "sampled_level"
+        case reasons, signals, sampledAt = "sampled_at", pending, source
+        case sampleIntervalMs = "sample_interval_ms", samples, failedSamples = "failed_samples"
+        case lastError = "last_error", helperPID = "helper_pid", policy
     }
     public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
 }

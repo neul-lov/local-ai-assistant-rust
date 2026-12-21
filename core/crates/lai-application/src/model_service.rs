@@ -46,6 +46,7 @@ use lai_contracts::components::model_runtime::{
     FinishReason, GenerationChunk, GenerationRequest, InferenceParams, MemoryEstimate,
     ModelCatalog, ModelDescriptor, ModelState, ModelStatus, SamplingOverrides,
 };
+use lai_contracts::components::governor::InferencePacing;
 use lai_contracts::config::ModelsConfig;
 use lai_contracts::errors::{ErrorKind, LaiError, LaiResult};
 use lai_contracts::lifecycle::{Component, HealthCheck};
@@ -59,6 +60,8 @@ use crate::util::round_to;
 pub const SYSTEM_ACTOR: &str = "core";
 
 pub type ParamsSource = Arc<dyn Fn() -> InferenceParams + Send + Sync>;
+/// Phase 8 inference pacing (the system Resource Governor's policy), read per generation.
+pub type PacingSource = Arc<dyn Fn() -> InferencePacing + Send + Sync>;
 pub type StartupModelSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 pub type StatusListener = Arc<dyn Fn(&ModelStatus) + Send + Sync>;
 
@@ -119,6 +122,7 @@ pub struct ModelService {
     generation_slot: Arc<Semaphore>,
     background: Mutex<Vec<JoinHandle<()>>>,
     listeners: Mutex<Vec<StatusListener>>,
+    pacing: std::sync::RwLock<Option<PacingSource>>,
 }
 
 impl ModelService {
@@ -160,12 +164,27 @@ impl ModelService {
             startup_model,
             background: Mutex::new(Vec::new()),
             listeners: Mutex::new(Vec::new()),
+            pacing: std::sync::RwLock::new(None),
         });
         let weak = Arc::downgrade(&service);
         governor.set_measured_source(Arc::new(move || {
             weak.upgrade().and_then(|svc| svc.measure_now())
         }));
         service
+    }
+
+    /// Pace generations by `source` (the Resource Governor): a delay before each one starts and a
+    /// smaller token limit under pressure. Never raises a limit.
+    pub fn set_pacing(&self, source: PacingSource) {
+        *self.pacing.write().expect("pacing lock") = Some(source);
+    }
+
+    fn current_pacing(&self) -> InferencePacing {
+        self.pacing
+            .read()
+            .expect("pacing lock")
+            .as_ref()
+            .map_or(InferencePacing::NONE, |p| p())
     }
 
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -933,6 +952,12 @@ impl ModelService {
                 .await
                 .map_err(|_| LaiError::shutting_down("the model service is stopping"))?
         };
+        // Pacing under system pressure: wait (holding the slot, so queued generations are spaced
+        // too) before the engine starts. A cancel during the wait ends the request below.
+        let pacing = self.current_pacing();
+        if pacing.delay_ms > 0 && !cancelled.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(pacing.delay_ms as u64)).await;
+        }
         let resident = {
             let inner = self.inner();
             if !same(&inner.resident, &resident_at_start) {
@@ -967,10 +992,11 @@ impl ModelService {
             temperature: o.temperature.unwrap_or(params.temperature),
             top_p: o.top_p.unwrap_or(params.top_p),
             top_k: o.top_k.unwrap_or(params.top_k),
-            max_tokens: o
-                .max_tokens
-                .unwrap_or(params.max_tokens)
-                .min(params.context_length - 1),
+            max_tokens: pacing.max_tokens(
+                o.max_tokens
+                    .unwrap_or(params.max_tokens)
+                    .min(params.context_length - 1),
+            ),
             json_schema,
         };
         resident.st().generations.insert(gen_id);

@@ -10,7 +10,8 @@
 //! ```
 //!
 //! Operations: `hello`, `permissions`, `request_permission`, `frontmost`, `capture`, `shutdown`,
-//! and (Phase 6, see [`keychain`]) `keychain_set`, `keychain_get`, `keychain_delete`.
+//! (Phase 6, see [`keychain`]) `keychain_set`, `keychain_get`, `keychain_delete`, and (Phase 8,
+//! see [`pressure`]) `system.pressure`.
 //! Images never cross this pipe: only text, hashes and sizes do.
 //!
 //! Stopping: `shutdown`, then close stdin, then `killpg(SIGKILL)` after a grace period. Dropping
@@ -18,9 +19,11 @@
 
 pub mod automation;
 pub mod keychain;
+pub mod pressure;
 
 pub use automation::NativeAutomation;
 pub use keychain::{HelperResolver, NativeKeychain};
+pub use pressure::NativePressure;
 
 use std::collections::HashMap;
 use std::ffi::OsString;

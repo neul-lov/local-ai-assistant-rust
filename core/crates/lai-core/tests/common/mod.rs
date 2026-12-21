@@ -76,6 +76,9 @@ pub fn try_settings(tmp: &Path, overrides: Value) -> lai_contracts::errors::LaiR
     let mut merged = json!({
         "base_dir": tmp.join("b").display().to_string(),
         "logging": {"stderr": false, "file": false},
+        // No pressure sampling (and so no extra helper process) unless a test asks for it: the
+        // Resource Governor has its own tests (e2e_governor.rs).
+        "governor": {"source": "none"},
     });
     for (k, v) in overrides.as_object().unwrap() {
         merged[k] = v.clone();

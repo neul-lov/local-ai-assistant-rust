@@ -196,6 +196,24 @@ All writes: MemoryManager (the only API) ─▶ SqliteMemoryStore (SQLite = sing
   `automation.status`, `automation.adapters`, `automation.request_permission`.
   See [PHASE7_REPORT.md](PHASE7_REPORT.md).
 
+## Resource Governor (Phase 8, Rust only)
+
+* **Sampling** (`lai-infra-screen` `pressure.rs`, `apps/macos` `LAINativeHelperKit/SystemPressure.swift`):
+  `NativePressure` asks its own on-demand `LAINativeHelper` process for `system.pressure` (memory pressure
+  level, available memory, load per core, `ProcessInfo.thermalState`, IOKit power source and battery, Low
+  Power Mode) every `[governor] sample_interval_ms` (5 s). `source = "recorded"` replays a JSON-lines trace
+  (`RecordedPressureSource`) instead; `"none"` samples nothing.
+* **Levels** (`lai-contracts` `components/governor.rs`): `classify` maps a sample to NOMINAL / REDUCED /
+  CONSTRAINED / CRITICAL (the worst signal wins); `Hysteresis` escalates after 3 consecutive samples above
+  the level and de-escalates after 5 below it. `POLICY_TABLE` gives each level's limits.
+* **Consumers** (`lai-application` `governor.rs`, wired in `lai-core` `app.rs`): the scheduler, Screen
+  Engine, browser manager, context manager and chat consolidation read their settings through
+  `SystemGovernor::govern` (values can only go down); `ModelService` paces generations (delay, shorter
+  replies); level listeners kick the scheduler, re-arm the screen loop and shed idle browser sessions. The
+  model memory budget (15 GB hard cap) is never governed. `resources.adaptive_throttling` off: NOMINAL,
+  no sampling, no helper. State in `resources.snapshot` / `dashboard.snapshot` (`governor`).
+  See [PHASE8_REPORT.md](PHASE8_REPORT.md).
+
 ## Data locations (`<base>` = `LAI_BASE_DIR` or `~/Library/Application Support/LocalAIAssistant`)
 
 | Path | Mode | Content |

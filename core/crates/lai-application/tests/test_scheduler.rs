@@ -15,6 +15,7 @@ use async_trait::async_trait;
 use serde_json::json;
 use uuid::Uuid;
 
+use lai_application::governor::{RecordedPressureSource, SystemGovernor};
 use lai_application::notifications::NotificationService;
 use lai_application::permissions::PermissionService;
 use lai_application::scheduler_service::{
@@ -273,6 +274,15 @@ struct Fx {
 
 impl Fx {
     async fn new(runner: Option<Arc<FakeRunner>>, backup: Option<Arc<FlakyBackup>>) -> Self {
+        Self::governed(runner, backup, None).await
+    }
+
+    /// With the scheduler's settings read through a Resource Governor (as the core wires it).
+    async fn governed(
+        runner: Option<Arc<FakeRunner>>,
+        backup: Option<Arc<FlakyBackup>>,
+        governor: Option<SystemGovernor>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(SqliteDatabase::new(
             dir.path().join("lai.sqlite3"),
@@ -299,13 +309,17 @@ impl Fx {
             Arc::new(|| 5),
         ));
         let s = settings.clone();
-        let setting = Arc::new(move |key: &str| {
+        let raw = move |key: &str| {
             s.lock()
                 .unwrap()
                 .get(key)
                 .cloned()
                 .unwrap_or(JsonValue::Null)
-        });
+        };
+        let setting: Arc<dyn Fn(&str) -> JsonValue + Send + Sync> = match governor {
+            Some(g) => Arc::new(g.govern(raw)),
+            None => Arc::new(raw),
+        };
         let notifications = NotificationService::new(outbox.clone(), permissions, setting.clone());
         let battery = Arc::new(AtomicBool::new(false));
         let b = battery.clone();
@@ -1496,4 +1510,66 @@ async fn update_can_clear_expires_at() {
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::ValidationFailed);
+}
+
+// --------------------------------------------------------------------------- resource governor
+
+/// Two agent tasks, `scheduler.max_concurrent_tasks` = 4, the governor at `level`: how many ran
+/// at the same time.
+async fn concurrency_under(level_sample: Option<&str>) -> usize {
+    use lai_contracts::components::governor::{PressureSample, PressureSource, ThermalState};
+    let dir = tempfile::tempdir().unwrap();
+    let trace = dir.path().join("trace.jsonl");
+    let sample = match level_sample {
+        Some("serious") => PressureSample {
+            thermal_state: ThermalState::Serious,
+            ..PressureSample::calm()
+        },
+        _ => PressureSample::calm(),
+    };
+    std::fs::write(&trace, serde_json::to_string(&sample).unwrap()).unwrap();
+    let governor = SystemGovernor::new(
+        Some(Arc::new(RecordedPressureSource::new(&trace)) as Arc<dyn PressureSource>),
+        Arc::new(|| true),
+        Duration::from_secs(60),
+        None,
+    );
+    for _ in 0..3 {
+        governor.sample_once().await.unwrap();
+    }
+    let runner = FakeRunner::new(Duration::from_millis(200));
+    let fx = Fx::governed(Some(runner.clone()), None, Some(governor)).await;
+    fx.set("scheduler.max_concurrent_tasks", json!(4));
+    let now = Timestamp::now();
+    let mut specs = Vec::new();
+    for i in 0..2 {
+        let mut spec = TaskSpec::new(
+            format!("에이전트 {i}"),
+            "agent_goal",
+            TaskTrigger {
+                run_at: Some(now.plus_seconds(0.1)),
+                ..TaskTrigger::default()
+            },
+        );
+        spec.arguments = json!({"goal": format!("목표 {i}")})
+            .as_object()
+            .unwrap()
+            .clone();
+        specs.push(fx.service.schedule(spec, "ui").await.unwrap());
+    }
+    fx.service.start().await.unwrap();
+    fx.service.kick();
+    for t in &specs {
+        fx.wait_run(t.id, TaskRunStatus::Succeeded).await;
+    }
+    fx.service.stop().await.unwrap();
+    runner.max_active.load(Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn the_governor_lowers_scheduler_concurrency_under_pressure() {
+    // NOMINAL: the user's 4 stands, both tasks run together.
+    assert_eq!(concurrency_under(None).await, 2);
+    // CONSTRAINED (thermal serious, three samples): one at a time, and both still finish.
+    assert_eq!(concurrency_under(Some("serious")).await, 1);
 }

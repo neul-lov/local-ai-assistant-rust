@@ -27,6 +27,7 @@ use lai_application::chat_service::ChatService;
 use lai_application::consolidation::ConsolidationService;
 use lai_application::context_manager::ContextManager;
 use lai_application::dispatcher::RequestRouter;
+use lai_application::governor::{RecordedPressureSource, SystemGovernor};
 use lai_application::handlers::SystemHandlers;
 use lai_application::lifecycle::{AuditLifecycleMarker, LifecycleManager};
 use lai_application::llm::RuntimeLanguageModel;
@@ -43,8 +44,10 @@ use lai_contracts::audit::AuditSink;
 use lai_contracts::components::automation::AutomationBackend;
 use lai_contracts::components::browser::BrowserWorkerHost;
 use lai_contracts::components::context::ContextStore;
+use lai_contracts::components::governor::{PressureLevel, PressureSource};
 use lai_contracts::components::model_runtime::{EngineHostFactory, ModelCatalog};
 use lai_contracts::components::screen::{ScreenContextSource, ScreenHelperLauncher};
+use lai_contracts::config::GovernorSourceKind;
 use lai_contracts::errors::{LaiError, LaiResult};
 use lai_contracts::lifecycle::Component;
 use lai_contracts::security::PeerVerifier;
@@ -60,7 +63,9 @@ use lai_infra_db::{
 };
 use lai_infra_ipc::UnixSocketIpcServer;
 use lai_infra_models::{EngineHostConfig, FilesystemModelCatalog, SubprocessEngineHostFactory};
-use lai_infra_screen::{HelperCommand, NativeAutomation, NativeKeychain, SubprocessHelperLauncher};
+use lai_infra_screen::{
+    HelperCommand, NativeAutomation, NativeKeychain, NativePressure, SubprocessHelperLauncher,
+};
 use lai_infrastructure::logging::{log_exception, ExceptionInfo};
 use lai_infrastructure::{log_event, AppSettings};
 use lai_platform::paths::ensure_private_dir;
@@ -122,8 +127,9 @@ fn log_error(event: &str, err: &LaiError) {
 
 /// Component graph (start order):
 ///
-/// instance_lock -> database -> audit_marker -> settings -> model_runtime -> browser -> screen ->
-/// keychain -> accounts -> notifications -> ipc_server
+/// instance_lock -> database -> audit_marker -> settings -> resource_governor -> model_runtime ->
+/// browser -> screen -> keychain -> accounts -> notifications -> scheduler -> automation ->
+/// ipc_server
 ///
 /// Stopped in reverse: the IPC server stops accepting work before the model is unloaded.
 ///
@@ -139,6 +145,8 @@ pub struct CoreApplication {
     pub tasks: TaskRegistry,
     pub settings_service: Arc<SettingsService>,
     pub governor: Arc<ModelMemoryGovernor>,
+    /// Phase 8: system pressure → throttling policy (never touches the model memory cap).
+    pub system_governor: SystemGovernor,
     pub catalog: Arc<dyn ModelCatalog>,
     pub model_service: Arc<ModelService>,
     pub permissions: Arc<PermissionService>,
@@ -249,6 +257,36 @@ impl CoreApplication {
                 move || truthy(&value(key))
             }
         };
+        // ---- Phase 8: system Resource Governor. Throttled components read their settings through
+        // `governed`, which only ever lowers what the user's settings allow; the model memory
+        // budget is not among them, so the 15 GB cap stays the ceiling at every pressure level.
+        let system_governor = SystemGovernor::new(
+            Self::pressure_source(&settings),
+            Arc::new(flag("resources.adaptive_throttling")),
+            Duration::from_millis(settings.governor.sample_interval_ms.max(20) as u64),
+            Some(audit.clone()),
+        );
+        governor.set_system_governor(system_governor.clone());
+        let g = system_governor.clone();
+        model_service.set_pacing(Arc::new(move || g.pacing()));
+        let governed = system_governor.govern(value.clone());
+        let governed_int = {
+            let governed = governed.clone();
+            move |key: &'static str| {
+                let governed = governed.clone();
+                move || governed(key).as_i64().unwrap_or_default()
+            }
+        };
+        let governed_flag = {
+            let governed = governed.clone();
+            move |key: &'static str| {
+                let governed = governed.clone();
+                move || truthy(&governed(key))
+            }
+        };
+        let sg = system_governor.clone();
+        settings_service.add_listener(Arc::new(move |keys| sg.settings_changed(keys)));
+
         let permissions = Arc::new(PermissionService::new(
             Arc::new(SqlitePermissionGrantStore::new(database.clone())),
             audit.clone(),
@@ -284,7 +322,7 @@ impl CoreApplication {
         let browser = BrowserManager::new(BrowserConfig {
             host_factory,
             executable: chromium.clone(),
-            setting: Arc::new(value.clone()),
+            setting: Arc::new(governed.clone()),
             audit: audit.clone(),
             uploads_dir: settings.uploads_dir(),
             max_upload_bytes: settings.browser.max_upload_bytes,
@@ -317,7 +355,7 @@ impl CoreApplication {
         // ---- Phase 5: Screen Engine (helper started only while capture is on)
         let screen = ScreenService::new(
             Some(Self::screen_launcher(&settings)),
-            Arc::new(value.clone()),
+            Arc::new(governed.clone()),
             audit.clone(),
         );
         let sc = screen.clone();
@@ -388,7 +426,7 @@ impl CoreApplication {
         let backup: Arc<dyn BackupService> = database.clone();
         let scheduler = SchedulerService::new(SchedulerDeps {
             store: Arc::new(SqliteSchedulerStore::new(database.clone())),
-            settings: Arc::new(value.clone()),
+            settings: Arc::new(governed.clone()),
             on_battery: Arc::new(on_battery),
             backup: Some(backup),
             notifications: Some(notifications.clone()),
@@ -398,6 +436,17 @@ impl CoreApplication {
         });
         let sc = scheduler.clone();
         settings_service.add_listener(Arc::new(move |keys| sc.settings_changed(keys)));
+        // A level change applies at once: the scheduler re-reads its concurrency, the screen loop
+        // its interval, and the browser sheds sessions over the (lower) limit.
+        {
+            let (sc, scr, br) = (scheduler.clone(), screen.clone(), browser.clone());
+            system_governor.add_listener(Arc::new(move |_from: PressureLevel, _to| {
+                sc.kick();
+                scr.settings_changed(&["screen.capture_interval_seconds".to_string()]);
+                let br = br.clone();
+                tokio::spawn(async move { br.housekeeping().await });
+            }));
+        }
 
         let context_store = Arc::new(SqliteContextStore::new(database.clone()));
         let context = Arc::new(
@@ -406,7 +455,7 @@ impl CoreApplication {
                 chat_store.clone(),
                 memory.clone(),
                 llm.clone(),
-                Arc::new(int("memory.context_token_budget")),
+                Arc::new(governed_int("memory.context_token_budget")),
             )
             .with_retrieval_max(Arc::new(int("memory.retrieval_max_items")))
             .with_screen(Arc::new(screen.clone()) as Arc<dyn ScreenContextSource>),
@@ -428,13 +477,14 @@ impl CoreApplication {
                 context.clone(),
                 consolidation.clone(),
             )
-            .with_auto_consolidate(Arc::new(flag("memory.auto_consolidate"))),
+            .with_auto_consolidate(Arc::new(governed_flag("memory.auto_consolidate"))),
         );
         let components: Vec<Arc<dyn Component>> = vec![
             instance_lock,
             database.clone(),
             Arc::new(AuditLifecycleMarker::new(audit.clone(), CORE_VERSION)),
             settings_service.clone(),
+            Arc::new(system_governor.clone()),
             model_service.clone(),
             Arc::new(browser.clone()),
             Arc::new(screen.clone()),
@@ -456,6 +506,7 @@ impl CoreApplication {
             tasks,
             settings_service,
             governor,
+            system_governor,
             catalog,
             model_service,
             permissions,
@@ -538,6 +589,24 @@ impl CoreApplication {
             Self::helper_resolver(),
             Some(settings.screen_helper_log_path()),
         ))
+    }
+
+    /// Where the Resource Governor reads pressure (`governor.source`).
+    fn pressure_source(settings: &AppSettings) -> Option<Arc<dyn PressureSource>> {
+        let interval = Duration::from_millis(settings.governor.sample_interval_ms.max(20) as u64);
+        match settings.governor.source {
+            GovernorSourceKind::Native => Some(Arc::new(NativePressure::with_resolver(
+                Self::helper_resolver(),
+                Some(settings.screen_helper_log_path()),
+                lai_infra_screen::pressure::PRESSURE_IDLE.max(interval * 3),
+            ))),
+            GovernorSourceKind::Recorded => settings
+                .governor
+                .recorded_trace
+                .as_ref()
+                .map(|path| Arc::new(RecordedPressureSource::new(expand_user(path))) as _),
+            GovernorSourceKind::Disabled => None,
+        }
     }
 
     /// The Keychain goes through its own helper process (started on use, stopped when idle).

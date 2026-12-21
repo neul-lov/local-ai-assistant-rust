@@ -17,6 +17,10 @@ Phase 7 script keys: ``idle_seconds`` (number or list used in order, last repeat
 ``automation_permissions`` ({"accessibility", "automation_targets"}), ``apps``, ``shortcuts``,
 ``error_on`` ({"<op>": {"code": ..., "message": ...}}), ``open_app_result``,
 ``create_note_result``, ``run_shortcut_result``.
+
+Phase 8: ``LAI_FAKE_HELPER_PRESSURE`` names a file of ``system.pressure`` answers, one JSON object
+per line, read again on every request: answered in order, the last one repeating, and lines
+appended later are answered next. Without it a calm machine on AC power is reported.
 """
 import json
 import os
@@ -77,7 +81,23 @@ apps = script.get("apps", [
 ])
 shortcuts = script.get("shortcuts", [{"name": "텍스트를 알림으로"}, {"name": "집중 모드"}])
 error_on = script.get("error_on", {})
-counters = {"frontmost": 0, "capture": 0, "idle": 0}
+counters = {"frontmost": 0, "capture": 0, "idle": 0, "pressure": 0}
+pressure_path = os.environ.get("LAI_FAKE_HELPER_PRESSURE")
+CALM = {"memory_pressure": "normal", "memory_total_bytes": 34359738368,
+        "memory_available_bytes": 21474836480, "cpu_load": 0.2, "thermal_state": "nominal",
+        "power_source": "ac", "battery_percent": None, "low_power_mode": False}
+
+
+def next_pressure():
+    if not pressure_path or not os.path.exists(pressure_path):
+        return CALM
+    with open(pressure_path) as f:
+        lines = [l for l in (x.strip() for x in f) if l and not l.startswith("#")]
+    if not lines:
+        return CALM
+    at = counters["pressure"]
+    counters["pressure"] = min(at + 1, len(lines))
+    return json.loads(lines[min(at, len(lines) - 1)])
 
 
 def next_of(items, key):
@@ -200,6 +220,8 @@ for line in sys.stdin:
                                                      "input_chars": len(args.get("input") or ""),
                                                      "timeout_seconds": args.get("timeout_seconds")})
         reply(rid, result)
+    elif op == "system.pressure":
+        reply(rid, next_pressure())
     elif op == "shutdown":
         if script.get("ignore_shutdown"):
             reply(rid, {})

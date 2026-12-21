@@ -90,4 +90,26 @@ struct HelperProcessTests {
         try helper.input.fileHandleForWriting.close()
         #expect(helper.waitForExit())
     }
+
+    @Test func systemPressureReportsThisMac() throws {
+        // Phase 8: the live reading the core's Resource Governor samples. Needs no permission.
+        let helper = try Running()
+        try helper.send(#"{"id":1,"op":"system.pressure","args":{}}"#)
+        let reply = try helper.receive()
+        let r = try #require(reply["result"] as? [String: Any], "\(reply)")
+        #expect(Set(r.keys) == ["memory_pressure", "memory_total_bytes", "memory_available_bytes", "cpu_load",
+                                "thermal_state", "power_source", "battery_percent", "low_power_mode"])
+        #expect(["normal", "warning", "critical"].contains(r["memory_pressure"] as? String ?? ""))
+        #expect(["nominal", "fair", "serious", "critical"].contains(r["thermal_state"] as? String ?? ""))
+        #expect(["ac", "battery", "unknown"].contains(r["power_source"] as? String ?? ""))
+        let total = try #require(r["memory_total_bytes"] as? Int64)
+        let available = try #require(r["memory_available_bytes"] as? Int64)
+        #expect(total == Int64(ProcessInfo.processInfo.physicalMemory))
+        #expect(available > 0 && available <= total)
+        #expect((r["cpu_load"] as? Double ?? -1) >= 0)
+        if let percent = r["battery_percent"] as? Int { #expect((0...100).contains(percent)) }
+        #expect(r["low_power_mode"] as? Bool == ProcessInfo.processInfo.isLowPowerModeEnabled)
+        try helper.input.fileHandleForWriting.close()
+        #expect(helper.waitForExit())
+    }
 }

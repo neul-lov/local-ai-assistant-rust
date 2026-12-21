@@ -555,6 +555,15 @@ struct ResourcesTab: View {
                 Text("Covers weights, KV cache, engine overhead and running generations together. It can be lowered but never raised above the 15 GB hard cap; a model that would not fit is refused before it loads, and an engine that grows past it is stopped.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("Adaptive throttling") {
+                SettingToggle(state: state, key: "resources.adaptive_throttling",
+                              title: "Slow down background work when the Mac is under pressure")
+                Text("Watches memory pressure, CPU load, temperature and battery. Under pressure the assistant paces replies, uses a smaller context, defers memory consolidation, runs fewer scheduled tasks and browser sessions, and captures the screen less often. It never raises a limit you set, and the model memory budget is never changed.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let governor = state.dashboard?.resources.governor {
+                    GovernorStatusRow(governor: governor)
+                }
+            }
             if let resources = state.dashboard?.resources {
                 Section("Now") {
                     MemoryCard(resources: resources, model: state.dashboard!.model)
@@ -562,6 +571,35 @@ struct ResourcesTab: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// The governor's level and why, as `resources.snapshot` reports it.
+struct GovernorStatusRow: View {
+    let governor: GovernorState
+
+    var body: some View {
+        LabeledContent("Pressure level") {
+            Text(governor.enabled ? governor.level.rawValue.capitalized : "Off")
+                .foregroundStyle(color)
+        }
+        if governor.enabled, !governor.reasons.isEmpty {
+            Text(governor.reasons.joined(separator: ", "))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if let error = governor.lastError {
+            Text("Last reading failed: \(error)").font(.caption).foregroundStyle(.orange)
+        }
+    }
+
+    private var color: Color {
+        guard governor.enabled else { return .secondary }
+        switch governor.level {
+        case .nominal: return .green
+        case .reduced: return .yellow
+        case .constrained: return .orange
+        case .critical: return .red
+        }
     }
 }
 

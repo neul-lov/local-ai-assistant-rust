@@ -14,6 +14,7 @@
 //! resident.
 
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use indexmap::IndexMap;
@@ -28,6 +29,8 @@ use lai_contracts::components::resources::{
 };
 use lai_contracts::config::ModelsConfig;
 use lai_contracts::errors::{LaiError, LaiResult};
+
+use crate::governor::SystemGovernor;
 
 pub const KV_BYTES_PER_ELEMENT: i64 = 2;
 pub const F32: i64 = 4;
@@ -161,6 +164,9 @@ pub struct ModelMemoryGovernor {
     /// Reservation is all-or-nothing under this lock (Python's `asyncio.Lock`; nothing is awaited
     /// while it is held, so a plain mutex keeps it race free).
     leases: Mutex<IndexMap<Uuid, ResourceLease>>,
+    /// Phase 8: the system Resource Governor reported in the snapshot. It never changes the
+    /// budget: `budget_bytes` stays `min(setting, 15 GB)` at every pressure level.
+    system: RwLock<Option<SystemGovernor>>,
 }
 
 impl ModelMemoryGovernor {
@@ -170,7 +176,12 @@ impl ModelMemoryGovernor {
             probe,
             measured: RwLock::new(Arc::new(|| None)),
             leases: Mutex::new(IndexMap::new()),
+            system: RwLock::new(None),
         }
+    }
+
+    pub fn set_system_governor(&self, governor: SystemGovernor) {
+        *self.system.write().expect("governor lock") = Some(governor);
     }
 
     pub fn with_measured(self, measured: MeasuredSource) -> Self {
@@ -240,15 +251,25 @@ impl ModelMemoryGovernor {
     }
 
     pub async fn snapshot(&self) -> ResourceSnapshot {
-        let system = self.probe.system_memory();
         let measured = self.measured.read().expect("governor lock").clone();
+        let system = self.system.read().expect("governor lock").clone();
+        let governor = match system {
+            Some(g) => g.state().await,
+            // No system governor wired (unit tests of this type): off, NOMINAL.
+            None => {
+                SystemGovernor::new(None, Arc::new(|| false), Duration::from_secs(5), None)
+                    .state()
+                    .await
+            }
+        };
+        let system_memory = self.probe.system_memory();
         ResourceSnapshot {
             budget_bytes: self.budget_bytes(),
             hard_cap_bytes: MODEL_MEMORY_HARD_CAP_BYTES,
             reserved_bytes: self.reserved_bytes(),
             measured_model_bytes: measured(),
-            system_total_bytes: system.total_bytes,
-            system_available_bytes: system.available_bytes,
+            system_total_bytes: system_memory.total_bytes,
+            system_available_bytes: system_memory.available_bytes,
             leases: self
                 .leases
                 .lock()
@@ -256,6 +277,7 @@ impl ModelMemoryGovernor {
                 .values()
                 .cloned()
                 .collect(),
+            governor,
         }
     }
 }
