@@ -234,6 +234,13 @@ pub struct FakeHost {
     state: Mutex<State>,
 }
 
+impl FakeHost {
+    /// Browser contexts (sessions) the worker still holds (Phase 9 leak audit).
+    pub fn open_contexts(&self) -> usize {
+        self.state.lock().unwrap().sessions.len()
+    }
+}
+
 fn op_error(reason: &str, message: impl Into<String>) -> LaiError {
     LaiError::browser_op(reason, message, JsonMap::new())
 }

@@ -11,7 +11,7 @@ use serde_json::json;
 use lai_contracts::audit::{AuditEvent, AuditOutcome, AuditSink};
 use lai_contracts::dispatch::HealthProvider;
 use lai_contracts::errors::{json_list, ErrorKind, LaiError, LaiResult};
-use lai_contracts::json_map;
+use lai_contracts::{json_map, JsonMap};
 use lai_contracts::lifecycle::{Component, ComponentHealth, ComponentState, HealthCheck};
 
 use crate::util::python_error_type;
@@ -203,7 +203,11 @@ pub struct AuditLifecycleMarker {
     audit: Arc<dyn AuditSink>,
     version: String,
     running: Mutex<bool>,
+    recovery: Option<RecoverySource>,
 }
+
+/// What the database did at startup to recover from corruption, if anything (`None`: nothing).
+pub type RecoverySource = Arc<dyn Fn() -> Option<JsonMap> + Send + Sync>;
 
 impl AuditLifecycleMarker {
     pub fn new(audit: Arc<dyn AuditSink>, version: impl Into<String>) -> Self {
@@ -211,7 +215,16 @@ impl AuditLifecycleMarker {
             audit,
             version: version.into(),
             running: Mutex::new(false),
+            recovery: None,
         }
+    }
+
+    /// Phase 9: also record `storage.recovered` when the database had to be restored from a
+    /// backup or reinitialized at startup. The audit log itself came back from the backup (or
+    /// was recreated), so without this event nothing in it would show that a recovery happened.
+    pub fn with_recovery(mut self, recovery: RecoverySource) -> Self {
+        self.recovery = Some(recovery);
+        self
     }
 }
 
@@ -228,6 +241,14 @@ impl Component for AuditLifecycleMarker {
                     .with_details(json_map! {"version" => json!(self.version)}),
             )
             .await?;
+        if let Some(details) = self.recovery.as_ref().and_then(|source| source()) {
+            self.audit
+                .record(
+                    AuditEvent::new("storage.recovered", "core", AuditOutcome::Failure)
+                        .with_details(details),
+                )
+                .await?;
+        }
         *self.running.lock().expect("marker lock") = true;
         Ok(())
     }

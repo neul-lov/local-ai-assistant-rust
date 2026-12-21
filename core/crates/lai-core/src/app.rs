@@ -53,6 +53,7 @@ use lai_contracts::components::model_runtime::{EngineHostFactory, ModelCatalog};
 use lai_contracts::components::screen::{ScreenContextSource, ScreenHelperLauncher};
 use lai_contracts::config::GovernorSourceKind;
 use lai_contracts::errors::{LaiError, LaiResult};
+use lai_contracts::storage::RecoveryAction;
 use lai_contracts::lifecycle::Component;
 use lai_contracts::security::PeerVerifier;
 use lai_contracts::storage::BackupService;
@@ -551,7 +552,35 @@ impl CoreApplication {
         let components: Vec<Arc<dyn Component>> = vec![
             instance_lock,
             database.clone(),
-            Arc::new(AuditLifecycleMarker::new(audit.clone(), CORE_VERSION)),
+            Arc::new(
+                AuditLifecycleMarker::new(audit.clone(), CORE_VERSION).with_recovery({
+                    let database = database.clone();
+                    Arc::new(move || {
+                        let report = database.startup_report()?;
+                        let recovery = report.recovery;
+                        if recovery.action == RecoveryAction::None {
+                            return None;
+                        }
+                        let names = |paths: &[std::path::PathBuf]| -> Vec<String> {
+                            paths
+                                .iter()
+                                .filter_map(|p| p.file_name())
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .collect()
+                        };
+                        Some(json_map! {
+                            "action" => recovery.action.as_str(),
+                            "reason" => recovery.reason.clone(),
+                            "restored_from" => recovery
+                                .restored_from
+                                .as_ref()
+                                .and_then(|p| p.file_name())
+                                .map(|n| n.to_string_lossy().into_owned()),
+                            "quarantined_files" => names(&recovery.quarantined_files),
+                        })
+                    })
+                }),
+            ),
             settings_service.clone(),
             Arc::new(system_governor.clone()),
             model_service.clone(),

@@ -1065,3 +1065,42 @@ async fn shedding_never_closes_a_running_tasks_session() {
         .await
         .unwrap();
 }
+
+/// Phase 9 leak audit: many tasks open, use and close their pages; no browser context, session
+/// or worker outlives them.
+#[tokio::test]
+async fn repeated_task_sessions_leave_no_browser_context_behind() {
+    let fx = Fx::new().await;
+    let rounds = std::env::var("LAI_SOAK_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(25usize);
+    for round in 0..rounds {
+        let task = Uuid::new_v4();
+        let id = fx.manager.open_session("agent", Some(task), None).await.unwrap();
+        fx.manager.navigate(id, &format!("{BASE}/")).await.unwrap();
+        fx.manager.snapshot(id, 300, 20_000).await.unwrap();
+        if round % 3 == 0 {
+            // A user-opened session, closed by hand.
+            let other = fx.manager.open_session("user", None, None).await.unwrap();
+            assert!(fx.manager.close_session(other, "test", "user").await);
+        }
+        fx.manager.close_for_task(task).await;
+        assert!(fx.manager.sessions().is_empty(), "round {round}");
+        assert_eq!(fx.hosts.last().open_contexts(), 0, "round {round}");
+        // With no session left the worker process is stopped, not kept around.
+        let alive = fx
+            .hosts
+            .made
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|h| h.alive.load(std::sync::atomic::Ordering::SeqCst))
+            .count();
+        assert_eq!(alive, 0, "round {round}: a browser worker outlived its sessions");
+    }
+    let opened = rounds + rounds.div_ceil(3);
+    assert_eq!(fx.closed.lock().unwrap().len(), opened);
+    fx.manager.stop().await.unwrap();
+    assert_eq!(fx.manager.status().worker_pid, None);
+}
