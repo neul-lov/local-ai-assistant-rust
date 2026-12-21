@@ -3,6 +3,7 @@ name = "lai-agent"
 description = "Application layer (part 2): agent loop, tools, browser service and phase 3-4 IPC handlers."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

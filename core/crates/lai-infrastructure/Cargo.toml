@@ -3,6 +3,7 @@ name = "lai-infrastructure"
 description = "Infrastructure layer base: config loading, structured logging, request correlation."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
