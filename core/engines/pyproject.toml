@@ -15,7 +15,7 @@ dependencies = []
 # CMAKE_ARGS="-DGGML_METAL=on" pip install llama-cpp-python==0.3.38
 mlx = ["mlx==0.32.5; sys_platform == 'darwin'", "mlx-lm==0.32.2; sys_platform == 'darwin'"]
 llama = ["llama-cpp-python==0.3.38"]
-dev = ["pytest==9.2.0"]
+dev = ["pytest==9.2.0", "mypy==2.3.1"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -24,3 +24,16 @@ where = ["src"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-ra --strict-markers"
+
+[tool.mypy]
+# `mypy` (run from core/engines) checks the worker and its tests with --strict.
+strict = true
+python_version = "3.12"
+files = ["src", "tests"]
+mypy_path = "src"
+warn_unreachable = true
+
+# The engines are optional, platform-specific and untyped; they are imported lazily on load.
+[[tool.mypy.overrides]]
+module = ["mlx", "mlx.*", "mlx_lm", "mlx_lm.*", "llama_cpp", "llama_cpp.*"]
+ignore_missing_imports = true

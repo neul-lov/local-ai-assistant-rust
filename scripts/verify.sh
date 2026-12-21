@@ -4,7 +4,7 @@
 #   scripts/verify.sh [--soak] [--real] [--app] [--no-swift] [--keep-going]
 #
 #   (default)     Rust: fmt (changed files only, warning), clippy (warning), all tests; IPC schema
-#                 check; Python engines: tests (pytest) and the leak audit; packaging files lint;
+#                 check; Python engines: tests (pytest), the leak audit and mypy --strict; packaging files lint;
 #                 shell scripts syntax; on macOS also `swift build` and `swift test`.
 #   --soak        sustained-workload leak audits with many rounds (LAI_SOAK_ROUNDS=40 for the
 #                 core, 2000 for the engine worker)
@@ -104,6 +104,14 @@ if [ -n "$python" ] && "$python" -c 'import pytest' >/dev/null 2>&1; then
     fi
 else
     skip "engines tests" "no Python with pytest; scripts/bootstrap.sh --dev"
+fi
+if [ -n "$python" ] && "$python" -m mypy --version >/dev/null 2>&1; then
+    mypy_engines() { (cd "$ROOT/core/engines" && "$python" -m mypy); }
+    step "mypy --strict (engines and their tests)" mypy_engines
+    step "mypy --strict (Python scripts)" "$python" -m mypy --strict --python-version 3.12 \
+        --ignore-missing-imports "$ROOT/scripts/gen_reference.py" "$ROOT/scripts/tiny_models.py"
+else
+    skip "mypy --strict" "no Python with mypy; scripts/bootstrap.sh --dev"
 fi
 
 # ---- packaging and scripts

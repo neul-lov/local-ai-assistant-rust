@@ -83,6 +83,7 @@ Models go in `~/Library/Application Support/LocalAIAssistant/models/` (a `.gguf`
 scripts/verify.sh                                           # everything this machine can check, one summary
 cd core && cargo test                                       # all crates (macOS-only tests are cfg'd or ignored elsewhere)
 cd core/engines && ../../.venv/bin/python -m pytest -q      # engine worker (install with --dev)
+cd core/engines && ../../.venv/bin/python -m mypy           # mypy --strict on the engines and their tests
 cd apps/macos && swift test                                 # app; end-to-end suites need the built core and .venv
 ```
 

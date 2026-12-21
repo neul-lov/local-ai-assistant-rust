@@ -18,6 +18,7 @@ import json
 import sqlite3
 import sys
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMAS = ROOT / "schemas/ipc/v1"
@@ -25,15 +26,15 @@ MIGRATIONS = ROOT / "core/crates/lai-infra-db/migrations"
 OUT = ROOT / "docs/REFERENCE.md"
 
 
-def resolve(defs: dict, node: dict) -> dict:
+def resolve(defs: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:
     while "$ref" in node:
         node = defs[node["$ref"].rsplit("/", 1)[-1]]
     return node
 
 
-def type_of(defs: dict, node: dict) -> str:
+def type_of(defs: dict[str, Any], node: dict[str, Any]) -> str:
     if "$ref" in node:
-        return node["$ref"].rsplit("/", 1)[-1]
+        return str(node["$ref"]).rsplit("/", 1)[-1]
     if "anyOf" in node:
         return " | ".join(type_of(defs, n) for n in node["anyOf"])
     if "const" in node:
@@ -44,8 +45,8 @@ def type_of(defs: dict, node: dict) -> str:
     if kind == "array":
         return f"[{type_of(defs, node.get('items', {}))}]"
     if isinstance(kind, list):
-        return " | ".join(kind)
-    return kind
+        return " | ".join(str(k) for k in kind)
+    return str(kind)
 
 
 def messages(schema_file: str) -> list[tuple[str, str, list[tuple[str, str, bool]]]]:

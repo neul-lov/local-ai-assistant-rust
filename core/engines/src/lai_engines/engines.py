@@ -215,7 +215,8 @@ class LlamaCppEngine:
         return [len(self._llm.tokenize(t.encode("utf-8"), add_bos=False, special=False)) for t in texts]
 
     def _format(self, messages: list[dict[str, str]]) -> Any:
-        return self._formatter(messages=messages)  # type: ignore[arg-type]
+        # arg-type: llama_cpp's own annotation of `messages`; unused where llama_cpp is not installed.
+        return self._formatter(messages=messages)  # type: ignore[arg-type, unused-ignore]
 
     def _count(self, messages: list[dict[str, str]]) -> int:
         prompt = self._format(messages).prompt
@@ -318,7 +319,7 @@ class LlamaCppEmbedder:
         self._eos = eos
 
     def _tokens(self, text: str) -> list[int]:
-        tokens = self._llm.tokenize(text.encode("utf-8"), add_bos=True, special=False)
+        tokens: list[int] = list(self._llm.tokenize(text.encode("utf-8"), add_bos=True, special=False))
         limit = self.context_length - 1
         tokens = tokens[:limit]
         if self._append_eos and (not tokens or tokens[-1] != self._eos):

@@ -17,6 +17,7 @@ Branch `phase9-integration`, based on `main` 8a91e7b (Phase 8–8.5 review fixes
 | Core soak, 40 rounds (model switch, chat, agent task, screen on/off, schedule) | pass: 20 descriptors, 3 SQLite handles, 1 subprocess every round from the first to the 40th; nothing left after stop |
 | Browser soak, 200 task sessions | pass: no browser context, session or worker left |
 | Python engines tests | 9 passed |
+| mypy --strict (engines, their tests, Python scripts) | added after Phase 9: no issues |
 | Engine worker leak audit, 2000 generations + 20 cancelled | pass: < 64 KiB Python memory growth, no cancel tokens, threads or descriptors left |
 | Packaging plists, shell scripts | pass |
 | App bundle layout (`build_app.sh`, no signing off macOS) | pass |
