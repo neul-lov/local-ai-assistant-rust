@@ -19,7 +19,8 @@ use lai_application::embedding_reindex::{EmbeddingReindexer, ReindexConfig};
 use lai_application::memory::ModelMemoryGovernor;
 use lai_application::memory_manager::MemoryManager;
 use lai_contracts::components::embeddings::{
-    EmbeddingIndexStore, EmbeddingModelInfo, EmbeddingWorkerState, ReindexJobStatus,
+    EmbeddingCoverage, EmbeddingIndexStore, EmbeddingModelInfo, EmbeddingReindexJob,
+    EmbeddingWork, EmbeddingWorkerState, ReindexJobStatus,
 };
 use lai_contracts::base::Timestamp;
 use lai_contracts::components::governor::PressureLevel;
@@ -1067,4 +1068,151 @@ async fn a_chat_reservation_racing_the_worker_start_keeps_the_budget() {
     fx.remember(KOREAN_SET[1]).await;
     assert_eq!(fx.service.status().state, EmbeddingWorkerState::Ready);
     fx.assert_within_budget();
+}
+
+// --------------------------------------------------------------------------- concurrent transitions
+
+/// Wraps the real store and pauses on job reads/saves, so that two callers entering `start`,
+/// `resume` or `catch_up` at the same time would both pass the "nothing is running" check if
+/// those transitions were not serialized.
+struct SlowJobStore {
+    inner: Arc<SqliteMemoryStore>,
+    delay: Duration,
+    saved: Mutex<Vec<(Uuid, ReindexJobStatus)>>,
+}
+
+#[async_trait]
+impl EmbeddingIndexStore for SlowJobStore {
+    async fn coverage(&self, model: &str, dim: i64) -> LaiResult<EmbeddingCoverage> {
+        self.inner.coverage(model, dim).await
+    }
+    async fn pending(
+        &self,
+        model: &str,
+        dim: i64,
+        after_id: i64,
+        limit: i64,
+        force: bool,
+    ) -> LaiResult<(Vec<EmbeddingWork>, Option<i64>)> {
+        self.inner
+            .pending(model, dim, after_id, limit, force)
+            .await
+    }
+    async fn put_vector(
+        &self,
+        memory_id: i64,
+        model: &str,
+        dim: i64,
+        vector: Vec<u8>,
+        content_sha256: &str,
+    ) -> LaiResult<bool> {
+        self.inner
+            .put_vector(memory_id, model, dim, vector, content_sha256)
+            .await
+    }
+    async fn purge_other_models(&self, keep_model: &str) -> LaiResult<i64> {
+        self.inner.purge_other_models(keep_model).await
+    }
+    async fn save_job(&self, job: &EmbeddingReindexJob, cursor: i64) -> LaiResult<()> {
+        tokio::time::sleep(self.delay).await;
+        self.saved.lock().unwrap().push((job.id, job.status));
+        self.inner.save_job(job, cursor).await
+    }
+    async fn latest_job(&self) -> LaiResult<Option<(EmbeddingReindexJob, i64)>> {
+        tokio::time::sleep(self.delay).await;
+        self.inner.latest_job().await
+    }
+}
+
+impl Fx {
+    /// A reindexer over a store that pauses on every job read/save (to widen the start window).
+    fn slow_reindexer(&self) -> (Arc<EmbeddingReindexer>, Arc<SlowJobStore>) {
+        let store = Arc::new(SlowJobStore {
+            inner: self.store.clone(),
+            delay: Duration::from_millis(25),
+            saved: Mutex::new(Vec::new()),
+        });
+        let (k5, k6) = (self.knobs.clone(), self.knobs.clone());
+        let reindexer = EmbeddingReindexer::new(
+            self.service.clone(),
+            store.clone(),
+            Arc::new(move || k5.generating.load(Ordering::SeqCst)),
+            Arc::new(move || *k6.pressure.lock().unwrap()),
+            ReindexConfig {
+                batch_size: 5,
+                pause_poll: Duration::from_millis(20),
+                max_failed_batches: 2,
+            },
+        );
+        (reindexer, store)
+    }
+}
+
+#[tokio::test]
+async fn concurrent_starts_share_one_job_and_never_clobber_the_run_slot() {
+    let fx = Fx::new().await;
+    seed_without_vectors(&fx, 12).await;
+    fx.engine.embed_delay_ms.store(15, Ordering::SeqCst);
+    let (rx, slow) = fx.slow_reindexer();
+
+    let (a, b, c, d) = tokio::join!(
+        rx.start(false),
+        rx.start(true),
+        rx.catch_up(),
+        rx.start(false),
+    );
+    let a = a.unwrap();
+    assert_eq!(b.unwrap().id, a.id, "a concurrent start replaced the running job");
+    assert_eq!(
+        c.unwrap().map(|job| job.id),
+        Some(a.id),
+        "catch_up spawned a second job"
+    );
+    assert_eq!(d.unwrap().id, a.id);
+    assert_eq!(rx.running_job_id(), Some(a.id));
+    rx.wait_idle().await;
+    assert!(!rx.running());
+    let done = rx.current().await.unwrap().unwrap();
+    assert_eq!((done.id, done.status), (a.id, ReindexJobStatus::Completed));
+    assert_eq!(fx.coverage().await, (12, 12, 0));
+
+    // Only one job was ever created: every persisted save belongs to the job we were handed.
+    let ids: std::collections::HashSet<Uuid> =
+        slow.saved.lock().unwrap().iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, std::collections::HashSet::from([a.id]));
+}
+
+#[tokio::test]
+async fn concurrent_catch_up_and_start_resume_the_paused_job_once() {
+    let fx = Fx::new().await;
+    seed_without_vectors(&fx, 12).await;
+    // A job persisted as paused (a chat generation was running), as after a core restart.
+    fx.knobs.generating.store(true, Ordering::SeqCst);
+    let job = fx.reindexer.start(false).await.unwrap();
+    eventually("paused for the generation", || {
+        fx.reindexer_paused_reason()
+            .is_some_and(|r| r.contains("generation"))
+    })
+    .await;
+    let fx = fx.restart().await; // a new core over the same database
+    fx.knobs.generating.store(false, Ordering::SeqCst);
+    fx.engine.embed_delay_ms.store(10, Ordering::SeqCst);
+
+    let (rx, slow) = fx.slow_reindexer();
+    let (a, b, c) = tokio::join!(rx.catch_up(), rx.catch_up(), rx.start(false));
+    let a = a.unwrap().unwrap();
+    assert_eq!(a.id, job.id, "the persisted job was resumed, not replaced");
+    assert_eq!(b.unwrap().map(|j| j.id), Some(job.id));
+    assert_eq!(c.unwrap().id, job.id);
+    assert_eq!(rx.running_job_id(), Some(job.id));
+    rx.wait_idle().await;
+    let finished = rx.current().await.unwrap().unwrap();
+    assert_eq!(
+        (finished.id, finished.status),
+        (job.id, ReindexJobStatus::Completed)
+    );
+    assert_eq!(fx.coverage().await, (12, 12, 0));
+    let ids: std::collections::HashSet<Uuid> =
+        slow.saved.lock().unwrap().iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, std::collections::HashSet::from([job.id]));
 }
