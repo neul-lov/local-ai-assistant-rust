@@ -766,7 +766,7 @@ mod tests {
             assert!(ServerMessage::TYPES.contains(t));
         }
         assert_eq!(ServerMessage::TYPES.len(), 64);
-        assert_eq!(ClientMessage::TYPES.len(), 77);
+        assert_eq!(ClientMessage::TYPES.len(), 78);
     }
 
     #[test]
