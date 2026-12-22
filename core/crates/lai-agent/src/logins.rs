@@ -86,6 +86,19 @@ fn cookie_host(cookie: &JsonValue) -> Option<&str> {
         .map(|d| d.trim_start_matches('.'))
 }
 
+/// Whether a cookie is of the sign-in page's own site. A fresh Chromium window holds cookies of
+/// its own for google.com, which say nothing about a sign-in elsewhere.
+fn of_site(cookie: &JsonValue, origin: &str) -> bool {
+    let Ok(origin) = parse_origin(origin) else {
+        return false;
+    };
+    let site = |host: &str| {
+        let labels: Vec<&str> = host.rsplit('.').take(2).collect();
+        labels.join(".")
+    };
+    cookie_host(cookie).is_some_and(|h| site(h) == site(&origin.host))
+}
+
 /// The cookies of `fresh` that belong to the sites `saved` came from.
 fn same_sites(saved: &[JsonValue], fresh: Vec<JsonValue>) -> Vec<JsonValue> {
     let under = |a: &str, b: &str| a == b || a.ends_with(&format!(".{b}"));
@@ -370,7 +383,7 @@ impl LoginService {
         };
         let on_form = flag(&result, "sign_in_form")
             && result.get("origin").and_then(JsonValue::as_str) == Some(login.origin.as_str());
-        if on_form || cookies.is_empty() {
+        if on_form || !cookies.iter().any(|c| of_site(c, &login.origin)) {
             return Err(LaiError::conflict(
                 "the window still shows the sign-in form; finish signing in first",
             )
@@ -549,5 +562,16 @@ mod tests {
         let kept = same_sites(&saved, fresh);
         let names: Vec<&str> = kept.iter().filter_map(|c| c["name"].as_str()).collect();
         assert_eq!(names, ["a", "b"]);
+    }
+
+    #[test]
+    fn only_the_sites_own_cookies_tell_of_a_sign_in() {
+        let of =
+            |domain: &str, origin: &str| of_site(&serde_json::json!({"domain": domain}), origin);
+        assert!(of(".github.com", "https://github.com"));
+        assert!(of(".naver.com", "https://nid.naver.com"));
+        assert!(of("127.0.0.1", "http://127.0.0.1:8080"));
+        assert!(!of(".google.com", "https://github.com"));
+        assert!(of(".google.com", "https://accounts.google.com"));
     }
 }

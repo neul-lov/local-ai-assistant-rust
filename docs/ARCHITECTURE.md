@@ -337,6 +337,7 @@ window (`lai-core browser-login-worker`), one at a time, in an off-the-record br
 - An agent task calls `browser_use_login`; after a confirmed approval for that task the site's
   cookies are placed in the task's own headless context. The model sees the account's name, never
   the password or the cookies.
+- `browser_use_login` is offered to agent tasks; plain chat does not have it.
 - No detection is evaded: a site may refuse a controlled browser (Google often does). For Gmail and
   Calendar the OAuth link of Phase 6 is the reliable way.
 
