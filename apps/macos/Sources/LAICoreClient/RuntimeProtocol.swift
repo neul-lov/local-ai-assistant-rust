@@ -126,7 +126,7 @@ public enum CoreRequests {
         TaskCancel.self, ApprovalsList.self, ApprovalDecide.self, PermissionsList.self,
         PermissionRevoke.self, ResourcesSnapshot.self, DashboardSnapshot.self, MemoryStatsGet.self,
         MemoryClear.self, Power.self,
-    ] + Phase3Requests.all + Phase4Requests.all + Phase5Requests.all + Phase6Requests.all + Phase7Requests.all + Phase85Requests.all + ToolsRequests.all + LoginsRequests.all
+    ] + Phase3Requests.all + Phase4Requests.all + Phase5Requests.all + Phase6Requests.all + Phase7Requests.all + Phase85Requests.all + ToolsRequests.all + LoginsRequests.all + RoutingRequests.all
 }
 
 /// Server events. `chat.delta` belongs to its request and comes before its response. Agent events
@@ -548,8 +548,11 @@ public struct ChatSessionInfo: WirePayload, Identifiable {
     public var createdAt: Date
     public var updatedAt: Date
     public var messageCount: Int
+    /// Never sent to a cloud model: marked by the user, or something private came into it. One way.
+    public var localOnly: Bool
     enum CodingKeys: String, CodingKey, CaseIterable {
         case id, title, createdAt = "created_at", updatedAt = "updated_at", messageCount = "message_count"
+        case localOnly = "local_only"
     }
     public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
 }
@@ -652,13 +655,18 @@ public struct ChatSendPayload: WirePayload {
     public var overrides: SamplingOverrides?
     /// nil: the `chat.tools_enabled` setting decides; false: never use tools for this message.
     public var useTools: Bool?
-    enum CodingKeys: String, CodingKey, CaseIterable { case sessionID = "session_id", text, overrides, useTools = "use_tools" }
+    /// true: this message, and from now on its conversation, stays on this Mac.
+    public var localOnly: Bool?
+    enum CodingKeys: String, CodingKey, CaseIterable {
+        case sessionID = "session_id", text, overrides, useTools = "use_tools", localOnly = "local_only"
+    }
     public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
-    public init(sessionID: UUID? = nil, text: String, overrides: SamplingOverrides? = nil, useTools: Bool? = nil) {
+    public init(sessionID: UUID? = nil, text: String, overrides: SamplingOverrides? = nil, useTools: Bool? = nil, localOnly: Bool? = nil) {
         self.sessionID = sessionID
         self.text = text
         self.overrides = overrides
         self.useTools = useTools
+        self.localOnly = localOnly
     }
 }
 
@@ -683,10 +691,12 @@ public struct ChatReplyPayload: WirePayload {
     public var durationMs: Double
     /// The agent task that ran tools for this reply.
     public var toolTaskID: UUID?
+    /// The model that answered (nil: the app knew the reply itself).
+    public var route: RouteTaken?
     enum CodingKeys: String, CodingKey, CaseIterable {
         case sessionID = "session_id", messageID = "message_id", text, finishReason = "finish_reason"
         case promptTokens = "prompt_tokens", completionTokens = "completion_tokens", modelID = "model_id"
-        case durationMs = "duration_ms", toolTaskID = "tool_task_id"
+        case durationMs = "duration_ms", toolTaskID = "tool_task_id", route
     }
     public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
 }
@@ -841,8 +851,9 @@ public struct DashboardSnapshotPayload: WirePayload {
     public var health: OverallHealth
     public var suspended: Bool
     public var generatedAt: Date
+    public var routing: RoutingStatus?
     enum CodingKeys: String, CodingKey, CaseIterable {
-        case model, resources, tasks, approvals, health, suspended, generatedAt = "generated_at"
+        case model, resources, tasks, approvals, health, suspended, generatedAt = "generated_at", routing
     }
     public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
 }

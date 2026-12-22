@@ -554,7 +554,7 @@ impl HybridRouter {
         match stay {
             Some(reason) if reason != "local_only_mode" => LaiError::model_not_loaded(
                 "this request is private and stays on this Mac, but no local model is set up; \
-                 choose one in Settings › Models",
+                 choose one in Settings › Model",
             )
             .detail("reason", "private_needs_local_model")
             .detail("private", reason),

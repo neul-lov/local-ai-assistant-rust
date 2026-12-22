@@ -242,10 +242,12 @@ impl ChatService {
     }
 
     /// Nothing in it yet: no saved message, no turn kept only in memory, no request in flight,
-    /// no title the user gave it, and nothing else (agent task, archived event, memory) about it.
+    /// no title the user gave it, not kept on this Mac by them, and nothing else (agent task,
+    /// archived event, memory) about it.
     async fn is_blank(&self, session: &ChatSessionInfo) -> LaiResult<bool> {
         let cheap = session.message_count == 0
             && session.title.is_none()
+            && !session.local_only
             && !self
                 .unsaved
                 .lock()

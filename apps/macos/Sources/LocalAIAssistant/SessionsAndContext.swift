@@ -84,6 +84,10 @@ struct SessionList: View {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark").opacity(session.id == state.sessionID ? 1 : 0)
                         Text(SessionMenu.title(session)).lineLimit(1)
+                        if session.localOnly {
+                            Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary)
+                                .help(L("Stays on this Mac")).accessibilityLabel(L("Stays on this Mac"))
+                        }
                         Spacer(minLength: 0)
                     }
                     .contentShape(Rectangle())

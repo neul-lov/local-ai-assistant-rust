@@ -20,6 +20,8 @@ Phase 9 (integration and production hardening: launch modes, app bundle and DMG,
 recovery audits, `scripts/verify.sh`) is described in [docs/PHASE9_REPORT.md](docs/PHASE9_REPORT.md).
 Later improvements (inference pacing between steps, screen context for agents, browser downloads, GPU
 monitoring, seeds) are in [docs/IMPROVEMENTS_REPORT.md](docs/IMPROVEMENTS_REPORT.md).
+Answers come from a free cloud model by default, private work and fallbacks from local models that are
+loaded only when needed: [docs/ROUTING_REPORT.md](docs/ROUTING_REPORT.md).
 Differences from the Python core are listed in [docs/PORTING.md](docs/PORTING.md).
 
 ## Layout
@@ -105,6 +107,7 @@ The Swift end-to-end suites are skipped (with a recorded reason) when `lai-core`
 * Phase 8 (this repository only): [Resource Governor](docs/PHASE8_REPORT.md)
 * Phase 8.5 (this repository only): [Korean embeddings and hybrid retrieval](docs/PHASE8_5_REPORT.md)
 * Phase 9 (this repository only): [Integration and production hardening](docs/PHASE9_REPORT.md)
+* Hybrid model routing (this repository only): [Cloud first, private work local](docs/ROUTING_REPORT.md)
 * Setup (development and packaged mode): [docs/SETUP.md](docs/SETUP.md)
 * Troubleshooting: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
 * IPC messages and database tables: [docs/REFERENCE.md](docs/REFERENCE.md)

@@ -11,6 +11,7 @@ extension AppState {
             try await connection.call(CoreRequests.ChatSessions.self, ChatSessionsPayload(limit: 100))
         }) else { return }
         sessions = result.sessions
+        for session in result.sessions { note(session) }
     }
 
     /// Renames a conversation (an empty title clears it).

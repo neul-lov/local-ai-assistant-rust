@@ -16,6 +16,7 @@ struct ChatView: View {
         VStack(spacing: 0) {
             ChatHeader(state: state, openDashboard: openDashboard, openSettings: openSettings,
                        openAgents: openAgents, openMemory: openMemory)
+            if state.phase.isConnected, state.engineEnabled { RouteBar(state: state) }
             ContextGauge(state: state)
             Divider()
             if state.phase.isConnected, !state.engineEnabled {
@@ -82,9 +83,7 @@ struct ChatView: View {
         }
     }
 
-    private var canSend: Bool {
-        state.phase.isConnected && state.engineEnabled && (state.modelStatus?.state == .ready || state.modelStatus?.state == .generating)
-    }
+    private var canSend: Bool { state.canAnswer }
 
     private var input: some View {
         HStack(alignment: .bottom, spacing: 8) {
@@ -122,7 +121,7 @@ struct ChatView: View {
     private var placeholder: String {
         if !state.phase.isConnected { return L("Waiting for the core…") }
         if !state.engineEnabled { return L("The AI engine is off") }
-        if state.modelStatus?.model == nil { return L("Load a model to start chatting") }
+        if !state.canAnswer { return L("Set up a cloud or local model in Settings to start chatting") }
         return L("Message the assistant")
     }
 
@@ -266,7 +265,7 @@ struct StatusDot: View {
         case .ready: return .green
         case .generating, .loading, .unloading: return .blue
         case .crashed, .failed: return .orange
-        default: return .caution
+        default: return state.canAnswer ? .green : .caution
         }
     }
 
@@ -329,7 +328,8 @@ struct ModelMenu: View {
             default: return model.displayName
             }
         }
-        return L("No model loaded")
+        if state.routing?.cloud.state == .ready, let cloud = state.routing?.cloud.modelID { return L("Cloud: \(cloud)") }
+        return state.canAnswer ? L("Loads when needed") : L("No model loaded")
     }
 }
 
@@ -353,6 +353,7 @@ struct ChatBubble: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if line.role == .assistant, !line.streaming, let footer {
                         Text(footer).font(.caption).foregroundStyle(.secondary)
+                            .help(line.route.map { RouteLabel.detail($0) } ?? "")
                     }
                 }
                 .padding(.horizontal, 11)
@@ -368,6 +369,7 @@ struct ChatBubble: View {
 
     private var footer: String? {
         var parts: [String] = []
+        if let route = line.route { parts.append(RouteLabel.text(route)) }
         if line.finishReason == .cancelled { parts.append(L("stopped")) }
         if line.finishReason == .length { parts.append(L("length limit")) }
         if let tokens = line.completionTokens, let ms = line.durationMs, ms > 0 {
@@ -383,11 +385,13 @@ struct EmptyChatHint: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Local AI Assistant").font(.headline)
-            Text(L("Everything runs on this Mac. Models stay loaded in the background when this window closes."))
+            Text(state.routingMode == .localOnly || !state.cloudUsable
+                 ? L("Everything runs on this Mac. Models are loaded when they are needed and leave the memory afterwards.")
+                 : L("A cloud model answers, so nothing large is loaded here. Anything about your screen, accounts or passwords stays on this Mac."))
                 .font(.callout).foregroundStyle(.secondary)
-            if state.phase.isConnected, state.modelStatus?.model == nil {
+            if state.phase.isConnected, !state.canAnswer {
                 Text(state.models.contains(where: \.available)
-                     ? L("Pick a model from the menu above.")
+                     ? L("Pick a model from the menu above, or set up a cloud model in Settings › Model.")
                      : L("No model found. Put a GGUF file or MLX model folder in \(state.modelsDir ?? L("the models folder")), or add one in Settings › Model."))
                     .font(.callout)
             }

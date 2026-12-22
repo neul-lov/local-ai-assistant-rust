@@ -179,7 +179,7 @@ struct AgentTaskDetailView: View {
                 }
                 if task.status == .interrupted {
                     Button(L("Resume")) { Task { await state.resumeAgent(task.id) } }
-                        .disabled(state.modelStatus?.model == nil)
+                        .disabled(!state.canAnswer)
                 }
             }
             Text(task.goal).font(.headline).textSelection(.enabled)
