@@ -6,8 +6,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-// Part of macOS (`man 3 iconv`).
-#[link(name = "iconv")]
+// Part of macOS (`man 3 iconv`). On Linux it is part of libc, where there is no library to link.
+#[cfg_attr(target_os = "macos", link(name = "iconv"))]
 extern "C" {
     fn iconv_open(to: *const c_char, from: *const c_char) -> *mut c_void;
     fn iconv(
