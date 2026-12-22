@@ -16,6 +16,7 @@ pub mod agent_store;
 pub mod connection;
 pub mod context_store;
 pub mod database;
+pub mod login_store;
 pub mod maintenance;
 pub mod memory_store;
 pub mod migrations_runner;
@@ -29,6 +30,7 @@ pub mod sql;
 pub mod stores;
 
 pub use account_store::SqliteAccountStore;
+pub use login_store::SqliteSiteLoginStore;
 pub use agent_store::SqliteAgentStore;
 pub use connection::{detect_capabilities, open_connection, read_pragmas, SqliteCapabilities};
 pub use context_store::SqliteContextStore;

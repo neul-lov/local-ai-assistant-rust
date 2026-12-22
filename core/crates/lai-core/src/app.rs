@@ -12,7 +12,9 @@ use lai_agent::account_tools::build_account_tools;
 use lai_agent::agent::AgentService;
 use lai_agent::automation_tools::build_automation_tools;
 use lai_agent::browser::{BrowserConfig, BrowserManager, HostFactory};
-use lai_agent::browser_tools::build_browser_tools;
+use lai_agent::browser_tools::{build_browser_tools, build_login_tools};
+use lai_agent::login_handlers::LoginHandlers;
+use lai_agent::logins::{LoginService, LoginServiceDeps};
 use lai_agent::phase3_handlers::Phase3Handlers;
 use lai_agent::phase4_handlers::Phase4Handlers;
 use lai_agent::phase5_handlers::Phase5Handlers;
@@ -65,9 +67,9 @@ use lai_contracts::storage::BackupService;
 use lai_contracts::version::CORE_VERSION;
 use lai_contracts::{json_map, JsonValue};
 use lai_infra_accounts::{GoogleOAuth, GoogleRest, TcpLoopbackListener};
-use lai_infra_browser::{find_chromium, SubprocessBrowserHost, WorkerCommand};
+use lai_infra_browser::{find_chromium, find_window_chromium, SubprocessBrowserHost, WorkerCommand};
 use lai_infra_db::{
-    SqliteAccountStore, SqliteAgentStore, SqliteAuditLog, SqliteChatStore, SqliteContextStore,
+    SqliteAccountStore, SqliteSiteLoginStore, SqliteAgentStore, SqliteAuditLog, SqliteChatStore, SqliteContextStore,
     SqliteDatabase, SqliteMemoryStore, SqliteModelRegistry, SqliteNotificationOutbox,
     SqlitePermissionGrantStore, SqliteSchedulerStore, SqliteSettingsStore,
 };
@@ -177,6 +179,7 @@ pub struct CoreApplication {
     pub keychain: Arc<NativeKeychain>,
     pub web: Arc<WebService>,
     pub accounts: AccountService,
+    pub logins: LoginService,
     pub scheduler: SchedulerService,
     pub automation: AutomationService,
     pub agent_store: Arc<SqliteAgentStore>,
@@ -505,6 +508,28 @@ impl CoreApplication {
             clock: Arc::new(lai_contracts::base::Timestamp::now),
         });
         build_account_tools(&tools, accounts.clone())?;
+        // Website sign-ins: a visible window of its own for the user, saved sessions for tasks.
+        let window_chromium = if settings.browser.enabled {
+            find_window_chromium()
+        } else {
+            None
+        };
+        let logins = LoginService::new(LoginServiceDeps {
+            store: Arc::new(SqliteSiteLoginStore::new(database.clone())),
+            secrets: keychain.clone(),
+            window_factory: match window_chromium {
+                Some(executable) => Some(Self::browser_factory(
+                    &settings,
+                    executable,
+                    "browser-login-worker",
+                    settings.run_dir().join("sign-in"),
+                )?),
+                None => None,
+            },
+            audit: audit.clone(),
+        });
+        build_login_tools(&tools, browser.clone(), logins.clone())?;
+        browser.set_login_sink(Arc::new(logins.clone()));
         // Web search and page reading (keyless Wikipedia by default; a Brave key in the Keychain).
         let web = Arc::new(WebService::new(
             {
@@ -700,6 +725,7 @@ impl CoreApplication {
             Arc::new(screen.clone()),
             Arc::new(KeychainComponent(keychain.clone())),
             Arc::new(accounts.clone()),
+            Arc::new(logins.clone()),
             notifications.clone(),
             Arc::new(scheduler.clone()),
             Arc::new(automation.clone()),
@@ -732,6 +758,7 @@ impl CoreApplication {
             keychain,
             web,
             accounts,
+            logins,
             scheduler,
             automation,
             agent_store,
@@ -839,11 +866,21 @@ impl CoreApplication {
     }
 
     fn browser_host_factory(settings: &AppSettings, executable: String) -> LaiResult<HostFactory> {
-        let worker = WorkerCommand::current_exe().map_err(|e| {
+        Self::browser_factory(settings, executable, "browser-worker", settings.run_dir())
+    }
+
+    /// Hosts for one of this binary's browser worker commands.
+    fn browser_factory(
+        settings: &AppSettings,
+        executable: String,
+        command: &str,
+        run_dir: PathBuf,
+    ) -> LaiResult<HostFactory> {
+        let current = std::env::current_exe().map_err(|e| {
             LaiError::config("could not locate the core executable for the browser worker")
                 .detail("error", e.to_string())
         })?;
-        let run_dir = settings.run_dir();
+        let worker = WorkerCommand::new(current, [command]);
         let log_path = settings.browser_log_path();
         Ok(Arc::new(move || -> Arc<dyn BrowserWorkerHost> {
             Arc::new(SubprocessBrowserHost::new(
@@ -900,6 +937,7 @@ impl CoreApplication {
         ));
         let p85 = Arc::new(EmbeddingHandlers::new(self.reindexer.clone()));
         let web = Arc::new(WebHandlers::new(self.web.clone()));
+        let logins = Arc::new(LoginHandlers::new(self.logins.clone()));
         h.register_plain(&self.router)?;
         p3.register_plain(&self.router)?;
         p4.register(&self.router)?;
@@ -908,6 +946,7 @@ impl CoreApplication {
         p7.register(&self.router)?;
         p85.register(&self.router)?;
         web.register(&self.router)?;
+        logins.register(&self.router)?;
         h.register_streaming(&self.router)?;
         p3.register_streaming(&self.router)?;
         Ok(())

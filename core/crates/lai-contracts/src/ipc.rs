@@ -262,6 +262,17 @@ message_enum! {
         WebStatus(EmptyPayload) = "web.status",
         /// Save (or with `key` null remove) the Brave Search API key in the Keychain.
         WebSetKey(WebSetKeyPayload) = "web.set_key",
+        // Website sign-ins (password and session only in the Keychain)
+        LoginsList(EmptyPayload) = "logins.list",
+        /// Add or change a website sign-in; the password goes to the Keychain only.
+        LoginsSave(LoginsSavePayload) = "logins.save",
+        LoginsDelete(LoginRefPayload) = "logins.delete",
+        /// Open the visible sign-in window and fill in the saved user name and password.
+        LoginsSignIn(LoginRefPayload) = "logins.sign_in",
+        /// Keep the window's session in the Keychain, or cancel.
+        LoginsFinish(LoginsFinishPayload) = "logins.finish",
+        /// Forget the saved session (the password stays).
+        LoginsSignOut(LoginRefPayload) = "logins.sign_out",
     }
 }
 
@@ -354,6 +365,7 @@ message_enum! {
         // Phase 8.5
         MemoryEmbeddingsStatusResult(MemoryEmbeddingsStatusPayload) = "memory.embeddings_status_result",
         WebStatusResult(WebStatusPayload) = "web.status_result",
+        LoginsListResult(LoginsListResultPayload) = "logins.list_result",
     }
 }
 
@@ -440,6 +452,12 @@ pub const RESPONSE_TYPE_FOR_REQUEST: &[(&str, &str)] = &[
     ("memory.reindex_embeddings", "memory.embeddings_status_result"),
     ("web.status", "web.status_result"),
     ("web.set_key", "web.status_result"),
+    ("logins.list", "logins.list_result"),
+    ("logins.save", "logins.list_result"),
+    ("logins.delete", "logins.list_result"),
+    ("logins.sign_in", "logins.list_result"),
+    ("logins.finish", "logins.list_result"),
+    ("logins.sign_out", "logins.list_result"),
 ];
 
 /// Look up [`RESPONSE_TYPE_FOR_REQUEST`].

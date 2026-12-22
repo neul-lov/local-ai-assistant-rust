@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use serde_json::json;
 use uuid::Uuid;
 
-const EXPECTED_TABLES: [&str; 11] = [
+const EXPECTED_TABLES: [&str; 12] = [
     "schema_migrations",
     "settings",
     "audit_log",
@@ -25,6 +25,7 @@ const EXPECTED_TABLES: [&str; 11] = [
     "accounts",
     "scheduled_tasks",
     "scheduled_task_runs",
+    "site_logins",
 ];
 
 fn conn(dir: &Path) -> Connection {
@@ -68,7 +69,8 @@ fn migration_files_are_contiguous() {
             "accounts",
             "scheduled_tasks",
             "scheduler_agent_link",
-            "embedding_reindex"
+            "embedding_reindex",
+            "site_logins"
         ]
     );
     assert!(migrations.iter().all(|m| m.checksum().len() == 64));
@@ -105,12 +107,12 @@ fn fresh_database_applies_all() {
     let tmp = tempfile::tempdir().unwrap();
     let conn = conn(tmp.path());
     let runner = runner();
-    assert_eq!(runner.migrate(&conn).unwrap(), vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(runner.migrate(&conn).unwrap(), vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     let tables = names(&conn, "table");
     for t in EXPECTED_TABLES {
         assert!(tables.contains(t), "missing table {t}");
     }
-    assert_eq!(runner.schema_version(&conn).unwrap(), 9);
+    assert_eq!(runner.schema_version(&conn).unwrap(), 10);
     let mut stmt = conn
         .prepare("SELECT version, name, length(checksum) FROM schema_migrations")
         .unwrap();
@@ -131,6 +133,7 @@ fn fresh_database_applies_all() {
             (7, "scheduled_tasks".to_string(), 64),
             (8, "scheduler_agent_link".to_string(), 64),
             (9, "embedding_reindex".to_string(), 64),
+            (10, "site_logins".to_string(), 64),
         ]
     );
     let indexes = names(&conn, "index");

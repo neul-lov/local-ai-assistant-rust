@@ -8,6 +8,8 @@ pub mod chat_tools;
 pub mod automation_tools;
 pub mod browser;
 pub mod browser_tools;
+pub mod login_handlers;
+pub mod logins;
 pub mod embedding_handlers;
 mod handler_util;
 pub mod phase3_handlers;

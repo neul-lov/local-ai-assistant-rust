@@ -63,6 +63,9 @@ fn router_prompt(tools: &[String]) -> String {
     if tools.iter().any(|t| t == "open_app") {
         can.push("open apps and create notes in Notes");
     }
+    if tools.iter().any(|t| t == "browser_use_login") {
+        can.push("open a website in the user's own signed-in account (GitHub, Google and others the user has set up)");
+    }
     if tools.iter().any(|t| t == "ui_snapshot") {
         can.push("read and control the windows of apps on the screen (click, type, press keys)");
     }

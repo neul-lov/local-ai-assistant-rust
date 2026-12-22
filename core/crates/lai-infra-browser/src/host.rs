@@ -117,6 +117,53 @@ pub fn find_chromium_in(configured: Option<&str>, home: &Path) -> Option<String>
         .map(|c| c.display().to_string())
 }
 
+/// A Chromium that can show a window (for signing in): a cached full build, then
+/// Chromium.app / Google Chrome.app. A headless shell cannot. Nothing is downloaded.
+pub fn find_window_chromium() -> Option<String> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    find_window_chromium_in(&home, Path::new("/Applications"))
+}
+
+/// [`find_window_chromium`] with explicit home and applications folders.
+pub fn find_window_chromium_in(home: &Path, applications: &Path) -> Option<String> {
+    let cache = home.join("Library").join("Caches").join("ms-playwright");
+    let mut builds: Vec<PathBuf> = std::fs::read_dir(&cache)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("chromium-"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    builds.sort_by_key(|p| std::cmp::Reverse(build_number(p)));
+    let mut candidates = Vec::new();
+    for build in builds {
+        for arch in ["chrome-mac-arm64", "chrome-mac-x64", "chrome-mac"] {
+            for app in ["Google Chrome for Testing", "Chromium"] {
+                candidates.push(
+                    build
+                        .join(arch)
+                        .join(format!("{app}.app/Contents/MacOS/{app}")),
+                );
+            }
+        }
+    }
+    for app in ["Chromium", "Google Chrome"] {
+        candidates.push(applications.join(format!("{app}.app/Contents/MacOS/{app}")));
+    }
+    candidates
+        .into_iter()
+        .find(|c| is_executable_file(c))
+        .map(|c| c.display().to_string())
+}
+
 fn expand_user(path: &str, home: &Path) -> PathBuf {
     if path == "~" {
         home.to_path_buf()
@@ -677,6 +724,27 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn a_window_needs_a_full_chromium() {
+        let home = tempfile::tempdir().unwrap();
+        let apps = home.path().join("Applications");
+        let cache = home.path().join("Library/Caches/ms-playwright");
+        exe(&cache
+            .join("chromium_headless_shell-1200")
+            .join(HEADLESS_SHELL));
+        assert_eq!(find_window_chromium_in(home.path(), &apps), None);
+        exe(&apps.join("Google Chrome.app/Contents/MacOS/Google Chrome"));
+        assert!(find_window_chromium_in(home.path(), &apps)
+            .unwrap()
+            .ends_with("Google Chrome"));
+        exe(&cache.join(
+            "chromium-1243/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+        ));
+        assert!(find_window_chromium_in(home.path(), &apps)
+            .unwrap()
+            .contains("chromium-1243"));
     }
 
     #[test]

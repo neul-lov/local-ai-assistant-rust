@@ -22,6 +22,7 @@ use crate::components::agent_core::{
 use crate::components::browser::BrowserStatus;
 use crate::components::context::{ConsolidationReport, ContextStatus};
 use crate::components::embeddings::EmbeddingsStatus;
+use crate::components::logins::SiteLogin;
 use crate::components::memory::{
     ErasureReport, MemoryDetail, MemoryHit, MemoryProposal, MemoryQuery, MemoryWriteResult,
 };
@@ -909,4 +910,70 @@ pub struct WebStatusPayload {
     pub brave_key_saved: bool,
     #[serde(default)]
     pub searxng_url: Option<String>,
+}
+
+// --------------------------------------------------------------------------- website sign-ins
+
+/// `logins.save`: add a website sign-in, or change the one with this `id`.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginsSavePayload {
+    #[serde(default)]
+    pub id: Option<Uuid>,
+    pub name: String,
+    pub login_url: String,
+    pub username: String,
+    /// Goes to the Keychain only. Null keeps the saved password.
+    #[serde(default)]
+    pub password: Option<String>,
+    pub agent_access: bool,
+}
+
+impl std::fmt::Debug for LoginsSavePayload {
+    /// Never shows the password or the user name.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginsSavePayload")
+            .field("id", &self.id)
+            .field("login_url", &self.login_url)
+            .field("password", &self.password.as_ref().map(|_| "***"))
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginRefPayload {
+    pub id: Uuid,
+}
+
+/// `logins.finish`: keep the session of the open sign-in window, or (`cancel`) close it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginsFinishPayload {
+    #[serde(default)]
+    pub cancel: bool,
+}
+
+/// The open sign-in window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginWindowPayload {
+    pub login_id: Uuid,
+    pub page_origin: Option<String>,
+    /// The page shows a sign-in form.
+    pub sign_in_form: bool,
+    pub filled_username: bool,
+    pub filled_password: bool,
+}
+
+/// The answer to every `logins.*` request. Never holds a password or a cookie.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginsListResultPayload {
+    /// A Chromium that can show the sign-in window was found.
+    pub available: bool,
+    pub logins: Vec<SiteLogin>,
+    pub window: Option<LoginWindowPayload>,
+    /// Why a sign-in window just closed without keeping a session.
+    pub note: Option<String>,
 }
