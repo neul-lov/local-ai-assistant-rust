@@ -112,6 +112,8 @@ final class Harness {
         let state = app()
         state.start()
         try await waitFor("connection", timeout: 60) { state.phase.isConnected && !state.models.isEmpty && state.dashboard != nil }
+        // The tiny test models answer nonsense: keep them from deciding to run tools in chat.
+        await state.updateSettings(["chat.tools_enabled": .bool(false)])
         return state
     }
 

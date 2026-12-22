@@ -257,6 +257,11 @@ message_enum! {
         MemoryEmbeddingsStatus(EmptyPayload) = "memory.embeddings_status",
         /// Start (`force`: re-embed everything) or cancel the batch reindex.
         MemoryReindexEmbeddings(MemoryReindexEmbeddingsPayload) = "memory.reindex_embeddings",
+        // Tools in chat: web search provider and its API key (kept in the Keychain)
+        /// Whether web search is on, which provider answers, whether a Brave key is saved.
+        WebStatus(EmptyPayload) = "web.status",
+        /// Save (or with `key` null remove) the Brave Search API key in the Keychain.
+        WebSetKey(WebSetKeyPayload) = "web.set_key",
     }
 }
 
@@ -348,6 +353,7 @@ message_enum! {
         AutomationPermissionResult(AutomationPermissionResultPayload) = "automation.permission_result",
         // Phase 8.5
         MemoryEmbeddingsStatusResult(MemoryEmbeddingsStatusPayload) = "memory.embeddings_status_result",
+        WebStatusResult(WebStatusPayload) = "web.status_result",
     }
 }
 
@@ -432,6 +438,8 @@ pub const RESPONSE_TYPE_FOR_REQUEST: &[(&str, &str)] = &[
     ("automation.request_permission", "automation.permission_result"),
     ("memory.embeddings_status", "memory.embeddings_status_result"),
     ("memory.reindex_embeddings", "memory.embeddings_status_result"),
+    ("web.status", "web.status_result"),
+    ("web.set_key", "web.status_result"),
 ];
 
 /// Look up [`RESPONSE_TYPE_FOR_REQUEST`].
@@ -726,8 +734,8 @@ mod tests {
         for t in EVENT_TYPES {
             assert!(ServerMessage::TYPES.contains(t));
         }
-        assert_eq!(ServerMessage::TYPES.len(), 62);
-        assert_eq!(ClientMessage::TYPES.len(), 69);
+        assert_eq!(ServerMessage::TYPES.len(), 63);
+        assert_eq!(ClientMessage::TYPES.len(), 71);
     }
 
     #[test]

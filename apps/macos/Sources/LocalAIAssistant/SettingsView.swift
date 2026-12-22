@@ -15,6 +15,7 @@ struct SettingsView: View {
         TabView {
             AppearanceTab(state: state).tabItem { Label("Appearance", systemImage: "circle.lefthalf.filled") }
             ModelSettingsTab(state: state).disabled(offline).tabItem { Label("Model", systemImage: "cpu") }
+            ToolsTab(state: state).disabled(offline).tabItem { Label("Tools", systemImage: "wrench.and.screwdriver") }
             ScreenPrivacyTab(state: state).disabled(offline).tabItem { Label("Screen privacy", systemImage: "eye.slash") }
             AccountsTab(state: state).disabled(offline).tabItem { Label("Accounts", systemImage: "person.crop.circle") }
             PermissionsTab(state: state).disabled(offline).tabItem { Label("Permissions", systemImage: "hand.raised") }
@@ -24,7 +25,7 @@ struct SettingsView: View {
             AutomationTab(state: state).disabled(offline).tabItem { Label("Automation", systemImage: "gearshape.2") }
             StartupTab(state: state).disabled(offline).tabItem { Label("Startup", systemImage: "power") }
         }
-        .frame(width: 620, height: 520)
+        .frame(width: 720, height: 540)
         .overlay(alignment: .bottom) {
             if let error = state.lastError {
                 ErrorBanner(message: error) { state.clearError() }
@@ -130,6 +131,119 @@ struct SettingChoice: View {
 }
 
 // MARK: - tabs
+
+/// What the assistant may use while chatting: web search, apps, and (off by default) control of
+/// other apps' windows through Accessibility.
+struct ToolsTab: View {
+    @Bindable var state: AppState
+    @State private var braveKey = ""
+
+    var body: some View {
+        Form {
+            Section("Tools in chat") {
+                SettingToggle(state: state, key: "chat.tools_enabled", title: "Let the assistant use tools when a question needs them")
+                SettingInt(state: state, key: "chat.tools_max_steps", title: "Tool steps per reply", range: 1...20, unit: "")
+                Text("Each step is shown in the chat. Anything that changes something on this Mac asks you first, in the chat.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Web search") {
+                SettingToggle(state: state, key: "web.search_enabled", title: "Search the web and read pages")
+                Label("Search words and the pages read leave this Mac and go to the search provider and those sites.",
+                      systemImage: "network")
+                    .font(.caption).foregroundStyle(.secondary)
+                SettingChoice(state: state, key: "web.search_provider", title: "Provider", options: [
+                    ("auto", "Automatic (Brave if a key is saved, else Wikipedia)"),
+                    ("wikipedia", "Wikipedia (no key needed)"),
+                    ("brave", "Brave Search (your API key)"),
+                    ("searxng", "SearXNG (your own instance)"),
+                ])
+                SettingChoice(state: state, key: "web.wikipedia_language", title: "Wikipedia language", options: [
+                    ("ko", "한국어"), ("en", "English"), ("ja", "日本語"), ("zh", "中文"), ("de", "Deutsch"), ("fr", "Français"), ("es", "Español"),
+                ])
+                braveKeyRow
+                SearxngField(state: state)
+                if let status = state.webStatus {
+                    LabeledContent("Searching with", value: providerName(status.provider) + (status.enabled ? "" : " (off)"))
+                }
+            }
+            Section("Computer control") {
+                SettingToggle(state: state, key: "automation.ui_control_enabled",
+                              title: "Let the assistant read and operate app windows")
+                Text("Off by default. The assistant can then read a window's buttons and fields, click, type, press keys and scroll — only in the app you approve, each time it asks. Sending, deleting, buying or submitting always asks again. It never touches password fields, Terminal, System Settings, Keychain or password managers, or this app.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                let granted = state.automationStatus?.permissionState.accessibility ?? false
+                HStack {
+                    Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle")
+                        .foregroundStyle(granted ? Color.green : Color.caution)
+                    Text(granted ? "Accessibility is allowed for the helper" : "Needs Accessibility permission for the helper")
+                    Spacer()
+                    if !granted {
+                        Button("Request…") { Task { _ = await state.requestAutomationPermission("accessibility") } }
+                    }
+                }
+                .font(.callout)
+            }
+        }
+        .formStyle(.grouped)
+        .task {
+            await state.refreshWebStatus()
+            await state.refreshAutomation()
+        }
+        .onChange(of: state.setting("web.search_provider")) { Task { await state.refreshWebStatus() } }
+        .onChange(of: state.setting("web.search_enabled")) { Task { await state.refreshWebStatus() } }
+    }
+
+    private var braveKeyRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                SecureField("Brave Search API key", text: $braveKey)
+                    .textContentType(.password)
+                    .accessibilityIdentifier("web.braveKey")
+                Button("Save") {
+                    let key = braveKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Task { if await state.setBraveKey(key) { braveKey = "" } }
+                }
+                .disabled(braveKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if state.webStatus?.braveKeySaved == true {
+                    Button("Remove", role: .destructive) { Task { await state.setBraveKey(nil) } }
+                }
+            }
+            Text(state.webStatus?.braveKeySaved == true
+                 ? "A key is saved in your Keychain."
+                 : "Optional. Kept only in your Keychain, never shown again.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func providerName(_ id: String) -> String {
+        switch id {
+        case "brave": "Brave Search"
+        case "searxng": "SearXNG"
+        default: "Wikipedia"
+        }
+    }
+}
+
+private struct SearxngField: View {
+    @Bindable var state: AppState
+    @State private var draft: String?
+
+    var body: some View {
+        TextField("SearXNG URL (e.g. http://localhost:8888)", text: Binding(
+            get: { draft ?? state.setting("web.searxng_url")?.stringValue ?? "" },
+            set: { draft = $0 }
+        ))
+        .onSubmit {
+            guard let value = draft else { return }
+            Task {
+                await state.updateSettings(["web.searxng_url": .string(value.trimmingCharacters(in: .whitespaces))])
+                draft = nil
+                await state.refreshWebStatus()
+            }
+        }
+    }
+}
 
 struct ModelSettingsTab: View {
     @Bindable var state: AppState

@@ -81,10 +81,10 @@ struct MemoryView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 if let stats = state.memoryStats {
-                    Text("\(stats.sessions) chats · \(stats.messages) messages").font(.caption2).foregroundStyle(.secondary)
+                    Text("\(stats.sessions) chats · \(stats.messages) messages").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Toggle("Include sensitive", isOn: $exportSensitive).toggleStyle(.checkbox).font(.caption2)
+                Toggle("Include sensitive", isOn: $exportSensitive).toggleStyle(.checkbox).font(.caption)
                 Button("Export…") {
                     Task { await state.exportMemories(includeArchive: true, includeSensitive: exportSensitive) }
                 }
@@ -92,12 +92,12 @@ struct MemoryView: View {
             }
             if let export = state.lastExport {
                 HStack {
-                    Text("Exported \(export.memories) memories, \(export.events) events").font(.caption2)
+                    Text("Exported \(export.memories) memories, \(export.events) events").font(.caption)
                     Spacer()
                     Button("Show in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: export.directory)])
                     }
-                    .buttonStyle(.borderless).font(.caption2)
+                    .buttonStyle(.borderless).font(.caption)
                 }
             }
         }
@@ -124,7 +124,7 @@ struct MemoryRow: View {
                 Text(VerificationLabel.text(memory.verification))
                 if memory.sensitivity == .sensitive { Image(systemName: "lock.fill").help("Sensitive") }
             }
-            .font(.caption2)
+            .font(.caption)
             .foregroundStyle(.secondary)
         }
         .padding(.vertical, 2)
@@ -189,7 +189,7 @@ struct MemoryDetailView: View {
                             ForEach(Array(memory.sources.enumerated()), id: \.offset) { _, source in
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text("“\(source.excerpt)”").font(.caption).textSelection(.enabled)
-                                    Text("\(source.trust.rawValue) · \(source.addedBy)").font(.caption2).foregroundStyle(.secondary)
+                                    Text("\(source.trust.rawValue) · \(source.addedBy)").font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                         }
@@ -202,7 +202,7 @@ struct MemoryDetailView: View {
                             ForEach(detail.versions.reversed(), id: \.version) { version in
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text("v\(version.version) · \(version.status.rawValue) · \(version.changeReason)")
-                                        .font(.caption2).foregroundStyle(.secondary)
+                                        .font(.caption).foregroundStyle(.secondary)
                                     Text(version.content).font(.caption)
                                 }
                             }

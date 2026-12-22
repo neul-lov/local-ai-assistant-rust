@@ -22,6 +22,10 @@ use lai_agent::phase7_handlers::Phase7Handlers;
 use lai_agent::runtime_handlers::{RuntimeHandlers, RuntimeHandlersConfig};
 use lai_agent::scheduler_runner::AgentSchedulerRunner;
 use lai_agent::screen_tools::build_screen_tools;
+use lai_agent::ui_tools::build_ui_tools;
+use lai_agent::web::WebService;
+use lai_agent::web_handlers::WebHandlers;
+use lai_agent::web_tools::build_web_tools;
 use lai_agent::tools::{build_default_tools, ToolRegistry};
 use lai_application::account_service::{AccountGrants, AccountService, AccountServiceDeps};
 use lai_application::automation_service::{AutomationParams, AutomationService};
@@ -171,6 +175,7 @@ pub struct CoreApplication {
     pub notifications: Arc<NotificationService>,
     pub screen: ScreenService,
     pub keychain: Arc<NativeKeychain>,
+    pub web: Arc<WebService>,
     pub accounts: AccountService,
     pub scheduler: SchedulerService,
     pub automation: AutomationService,
@@ -319,7 +324,11 @@ impl CoreApplication {
         // 15 GB budget: a chat model reservation evicts it, and it never evicts anything itself.
         let embeddings_dir = settings.models_dir().join(EMBEDDINGS_DIR);
         let embeddings = {
-            let enabled = flag("memory.embeddings_enabled");
+            // Off with the AI engine too: the worker stops and indexing waits.
+            let enabled = {
+                let (wanted, engine) = (flag("memory.embeddings_enabled"), flag("engine.enabled"));
+                move || wanted() && engine()
+            };
             let model_id = {
                 let value = value.clone();
                 move || {
@@ -377,7 +386,9 @@ impl CoreApplication {
             let (svc, rx) = (embeddings.clone(), reindexer.clone());
             settings_service.add_listener(Arc::new(move |keys| {
                 if keys.iter().any(|k| {
-                    k == "memory.embeddings_enabled" || k == "memory.embedding_model_id"
+                    k == "memory.embeddings_enabled"
+                        || k == "memory.embedding_model_id"
+                        || k == "engine.enabled"
                 }) {
                     let (svc, rx) = (svc.clone(), rx.clone());
                     tokio::spawn(async move {
@@ -479,6 +490,15 @@ impl CoreApplication {
             clock: Arc::new(lai_contracts::base::Timestamp::now),
         });
         build_account_tools(&tools, accounts.clone())?;
+        // Web search and page reading (keyless Wikipedia by default; a Brave key in the Keychain).
+        let web = Arc::new(WebService::new(
+            {
+                let value = value.clone();
+                Arc::new(move |key: &str| value(key))
+            },
+            Some(keychain.clone() as Arc<dyn lai_contracts::components::accounts::SecretStore>),
+        ));
+        build_web_tools(&tools, web.clone())?;
         let agent_store = Arc::new(SqliteAgentStore::new(database.clone()));
         let agent = AgentService::with_limits(
             agent_store.clone(),
@@ -519,6 +539,12 @@ impl CoreApplication {
             audit.clone(),
         );
         build_automation_tools(&tools, automation.clone())?;
+        // UI-level computer control: off until the user turns it on (Settings › Tools).
+        build_ui_tools(
+            &tools,
+            automation.clone(),
+            Arc::new(flag("automation.ui_control_enabled")),
+        )?;
         let backup: Arc<dyn BackupService> = database.clone();
         let scheduler = SchedulerService::new(SchedulerDeps {
             store: Arc::new(SqliteSchedulerStore::new(database.clone())),
@@ -532,6 +558,47 @@ impl CoreApplication {
         });
         let sc = scheduler.clone();
         settings_service.add_listener(Arc::new(move |keys| sc.settings_changed(keys)));
+        // ---- AI engine power (`engine.enabled`): off stops the models, cancels replies and agent
+        // tasks, and holds scheduled AI runs; on loads the model that was loaded before.
+        {
+            let engine_on = Arc::new(flag("engine.enabled"));
+            // Read when each starts, after the settings are loaded: "off" survives restarts.
+            model_service.set_engine_source(engine_on.clone());
+            scheduler.set_ai_gate(engine_on.clone());
+            let (ms, ag, sc) = (model_service.clone(), agent.clone(), scheduler.clone());
+            let default_model = {
+                let value = value.clone();
+                move || {
+                    value("model.default_id")
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_string)
+                }
+            };
+            settings_service.add_listener(Arc::new(move |keys| {
+                if !keys.iter().any(|k| k == "engine.enabled") {
+                    return;
+                }
+                let on = engine_on();
+                let (ms, ag, sc) = (ms.clone(), ag.clone(), sc.clone());
+                let fallback = default_model();
+                tokio::spawn(async move {
+                    if on {
+                        ms.set_engine_enabled(true, fallback, "user").await;
+                        sc.set_ai_paused(false);
+                        return;
+                    }
+                    sc.set_ai_paused(true);
+                    for task_id in ag.running_ids() {
+                        if let Err(err) = ag.cancel(task_id, "engine-off").await {
+                            log_error("engine.agent_cancel_failed", &err);
+                        }
+                    }
+                    let cancelled = ms.set_engine_enabled(false, None, "user").await;
+                    log::info!("engine.off cancelled_generations={cancelled}");
+                });
+            }));
+        }
         // A level change applies at once: the scheduler re-reads its concurrency, the screen loop
         // its interval, and the browser sheds sessions over the (lower) limit.
         {
@@ -648,6 +715,7 @@ impl CoreApplication {
             notifications,
             screen,
             keychain,
+            web,
             accounts,
             scheduler,
             automation,
@@ -816,6 +884,7 @@ impl CoreApplication {
             self.automation.clone(),
         ));
         let p85 = Arc::new(EmbeddingHandlers::new(self.reindexer.clone()));
+        let web = Arc::new(WebHandlers::new(self.web.clone()));
         h.register_plain(&self.router)?;
         p3.register_plain(&self.router)?;
         p4.register(&self.router)?;
@@ -823,6 +892,7 @@ impl CoreApplication {
         p6.register(&self.router)?;
         p7.register(&self.router)?;
         p85.register(&self.router)?;
+        web.register(&self.router)?;
         h.register_streaming(&self.router)?;
         p3.register_streaming(&self.router)?;
         Ok(())

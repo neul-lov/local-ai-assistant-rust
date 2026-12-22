@@ -453,6 +453,8 @@ impl ToolRegistry {
                 "arguments must be a JSON object",
             ));
         };
+        let normalized = unwrap_echoed_name(name, raw);
+        let raw = normalized.as_ref().unwrap_or(raw);
         let args = match spec.args_model.validate(raw) {
             Ok(args) => args,
             Err(errors) => return Ok(fail(ToolErrorCode::InvalidArguments, &summarize(&errors))),
@@ -1546,6 +1548,25 @@ pub fn build_default_tools(registry: &ToolRegistry, memory: Arc<MemoryManager>) 
     Ok(())
 }
 
+/// Small models sometimes echo the tool's name inside its arguments: `{"tool": "list_apps"}` or
+/// `{"list_apps": {...}}`. Strip only that echo (never any other key), so the strict argument
+/// check still rejects real unknown fields.
+fn unwrap_echoed_name(name: &str, raw: &JsonMap) -> Option<JsonMap> {
+    if raw.len() == 1 {
+        if let Some(JsonValue::Object(inner)) = raw.get(name) {
+            return Some(inner.clone());
+        }
+    }
+    match raw.get("tool") {
+        Some(JsonValue::String(tool)) if tool == name => {
+            let mut out = raw.clone();
+            out.remove("tool");
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1625,5 +1646,20 @@ mod tests {
         assert_eq!(fmt_g(30.0), "30");
         assert_eq!(fmt_g(0.123456789), "0.123457");
         assert_eq!(fmt_g(1234567.0), "1.23457e+06");
+    }
+
+    #[test]
+    fn echoed_tool_name_is_stripped_but_other_keys_are_kept() {
+        let obj = |v: serde_json::Value| v.as_object().unwrap().clone();
+        assert_eq!(
+            super::unwrap_echoed_name("list_apps", &obj(serde_json::json!({"tool": "list_apps"}))),
+            Some(obj(serde_json::json!({})))
+        );
+        assert_eq!(
+            super::unwrap_echoed_name("x", &obj(serde_json::json!({"x": {"a": 1}}))),
+            Some(obj(serde_json::json!({"a": 1})))
+        );
+        assert_eq!(super::unwrap_echoed_name("x", &obj(serde_json::json!({"tool": "y", "a": 1}))), None);
+        assert_eq!(super::unwrap_echoed_name("x", &obj(serde_json::json!({"x": 1}))), None);
     }
 }

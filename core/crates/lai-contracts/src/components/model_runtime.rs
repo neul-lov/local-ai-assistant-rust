@@ -114,7 +114,7 @@ fn d_top_k() -> i64 {
     40
 }
 fn d_context_length() -> i64 {
-    8192
+    16384
 }
 fn d_max_tokens() -> i64 {
     1024

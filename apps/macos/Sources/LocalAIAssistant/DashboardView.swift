@@ -12,7 +12,7 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 16) {
                 connectionRow
                 if let snapshot = state.dashboard {
-                    ModelStatusCard(status: snapshot.model, suspended: snapshot.suspended)
+                    ModelStatusCard(status: snapshot.model, suspended: snapshot.suspended, engineOn: state.engineEnabled)
                     MemoryCard(resources: snapshot.resources, model: snapshot.model)
                     TasksCard(tasks: snapshot.tasks) { id in Task { await state.cancelTask(id) } }
                     ApprovalsCard(approvals: snapshot.approvals) { approval, allow, scope, confirm in
@@ -25,7 +25,7 @@ struct DashboardView: View {
                         NotificationsCard(notifications: state.notifications) { state.clearNotifications() }
                     }
                     Text("Updated \(snapshot.generatedAt.formatted(date: .omitted, time: .standard))")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.secondary)
                 } else {
                     ProgressView().frame(maxWidth: .infinity)
                 }
@@ -62,11 +62,17 @@ struct Card<Content: View>: View {
 
     var body: some View {
         GroupBox {
-            VStack(alignment: .leading, spacing: 8) { content }
+            VStack(alignment: .leading, spacing: 10) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(4)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 6)
         } label: {
-            Label(title, systemImage: systemImage).font(.headline)
+            Label {
+                Text(title).font(.headline)
+            } icon: {
+                Image(systemName: systemImage).foregroundStyle(.tint)
+            }
+            .padding(.bottom, 2)
         }
     }
 }
@@ -74,9 +80,15 @@ struct Card<Content: View>: View {
 struct ModelStatusCard: View {
     let status: ModelStatus
     let suspended: Bool
+    var engineOn = true
 
     var body: some View {
         Card(title: "Model", systemImage: "cpu") {
+            HStack(spacing: 6) {
+                StateBadge(text: engineOn ? status.state.rawValue.capitalized : "AI engine off",
+                           color: !engineOn ? .gray : [.ready, .generating].contains(status.state) ? .green : [.crashed, .failed].contains(status.state) ? .red : status.state == .unloaded ? .gray : .orange)
+                if suspended { StateBadge(text: "System asleep", color: .gray) }
+            }
             if let model = status.model {
                 LabeledContent("Name", value: model.displayName)
                 LabeledContent("Engine / format", value: "\(model.engine == .mlx ? "MLX" : "llama.cpp") · \(model.format.rawValue.uppercased())\(model.quantization.map { " · \($0)" } ?? "")")
@@ -86,7 +98,6 @@ struct ModelStatusCard: View {
             } else {
                 Text("No model loaded").foregroundStyle(.secondary)
             }
-            LabeledContent("State", value: suspended ? "\(status.state.rawValue) (system asleep)" : status.state.rawValue)
             if let params = status.params {
                 LabeledContent("Inference", value: String(format: "temp %.2f · top-p %.2f · top-k %d · ctx %d · max %d",
                                                          params.temperature, params.topP, params.topK, params.contextLength, params.maxTokens))
@@ -181,7 +192,7 @@ struct TasksCard: View {
                         Text(task.title)
                         Text("\(task.kind.rawValue.replacingOccurrences(of: "_", with: " ")) · \(task.state.rawValue) · started \(task.startedAt.formatted(date: .omitted, time: .standard))\(task.clientName.map { " · \($0)" } ?? "")")
                             .font(.caption).foregroundStyle(.secondary)
-                        if let detail = task.detail { Text(detail).font(.caption2).foregroundStyle(.secondary) }
+                        if let detail = task.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
                     }
                     Spacer()
                     Button("Cancel", role: .destructive) { cancel(task.id) }
@@ -240,10 +251,10 @@ struct ApprovalRow: View {
                 Text(resource).font(.caption).textSelection(.enabled)
             }
             if let task = approval.taskID {
-                Text("Task \(task.uuidString.prefix(8))").font(.caption2).foregroundStyle(.secondary)
+                Text("Task \(task.uuidString.prefix(8))").font(.caption).foregroundStyle(.secondary)
             }
             Text("Denied automatically at \(approval.expiresAt.formatted(date: .omitted, time: .standard))")
-                .font(.caption2).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(.secondary)
             if approval.confirm {
                 Label("This cannot be undone. It can only be allowed once.", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange)
@@ -300,7 +311,7 @@ struct BrowserCard: View {
                         Text(session.url).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
                             .textSelection(.enabled)
                         Text("\(session.owner) · \(session.state.rawValue) · last used \(session.lastUsedAt.formatted(date: .omitted, time: .standard))")
-                            .font(.caption2).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button("Close", role: .destructive) { close(session.id) }
@@ -339,5 +350,20 @@ struct NotificationsCard: View {
         case .browser: "globe"
         case .system: "info.circle"
         }
+    }
+}
+
+/// A small colored capsule for a state word, so it reads at a glance.
+struct StateBadge: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .foregroundStyle(color)
+            .background(color.opacity(0.15), in: Capsule())
     }
 }

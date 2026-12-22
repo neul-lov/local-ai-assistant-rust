@@ -358,6 +358,9 @@ pub struct StartOptions {
     /// Set when a scheduled `agent_goal` run starts this task; stored atomically with the task
     /// row so a crash before the run row is updated can still find and resume this task.
     pub scheduler_run_id: Option<Uuid>,
+    /// Background for the model that is not the user's request (e.g. the chat's earlier turns
+    /// and how to finish): shown before the task, never archived as the user's words.
+    pub context: Option<String>,
 }
 
 impl StartOptions {
@@ -403,6 +406,8 @@ struct Inner {
     observers: Arc<Mutex<Vec<TaskCallback>>>,
     /// Called with the task id when a task's run ends (any outcome), e.g. to close its browser.
     on_finished: Mutex<Vec<FinishedHook>>,
+    /// `StartOptions::context` of tasks that have not started running yet.
+    contexts: Mutex<HashMap<Uuid, String>>,
 }
 
 /// Cancels a task when the waiting caller goes away (`run` / `resume`: cancelling the caller
@@ -469,6 +474,7 @@ impl AgentService {
                 stopping: AtomicBool::new(false),
                 observers: Arc::new(Mutex::new(Vec::new())),
                 on_finished: Mutex::new(Vec::new()),
+                contexts: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -499,6 +505,11 @@ impl AgentService {
 
     pub fn tool_infos(&self) -> Vec<ToolInfo> {
         self.inner.tools.infos(None)
+    }
+
+    /// The language model the tasks use (the chat's tool router asks it too).
+    pub fn llm(&self) -> Arc<dyn LanguageModel> {
+        self.inner.llm.clone()
     }
 
     pub fn running_ids(&self) -> Vec<Uuid> {
@@ -599,6 +610,13 @@ impl AgentService {
             });
         event.session_id = options.session_id;
         inner.audit.record(event).await?;
+        if let Some(context) = options.context.filter(|c| !c.trim().is_empty()) {
+            inner
+                .contexts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(record.id, truncate_chars(&context, 12_000));
+        }
         let listeners = self.listeners(options.on_step, options.on_task);
         self.spawn(
             record.clone(),
@@ -1012,13 +1030,22 @@ impl Inner {
             .map(to_json)
             .collect();
         let tools = py_dumps(&JsonValue::Array(infos), false);
-        let messages = vec![
-            ChatMessage::system(format!("{SYSTEM_PROMPT}\nTools:\n{tools}")),
-            ChatMessage::user(format!(
-                "Task (event_id {goal_event}, the user's own words):\n{}",
-                record.goal
-            )),
-        ];
+        let mut messages = vec![ChatMessage::system(format!(
+            "{SYSTEM_PROMPT}\nTools:\n{tools}"
+        ))];
+        let context = self
+            .contexts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&record.id);
+        let task = format!(
+            "Task (event_id {goal_event}, the user's own words):\n{}",
+            record.goal
+        );
+        messages.push(ChatMessage::user(match context {
+            Some(context) => format!("{context}\n\n{task}"),
+            None => task,
+        }));
         let mut run = Run {
             record: record.clone(),
             ctx,

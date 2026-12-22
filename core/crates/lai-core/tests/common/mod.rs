@@ -87,6 +87,17 @@ pub fn try_settings(tmp: &Path, overrides: Value) -> lai_contracts::errors::LaiR
 }
 
 pub async fn start(settings: AppSettings) -> Arc<CoreApplication> {
+    let app = start_with_tools(settings).await;
+    // Tools in chat ask the model first whether a message needs tools, which would take one of
+    // the scripted replies; only the tests of that feature (e2e_chat_tools.rs) turn it on.
+    let mut off = serde_json::Map::new();
+    off.insert("chat.tools_enabled".into(), json!(false));
+    app.settings_service.update(off, "test").await.unwrap();
+    app
+}
+
+/// A started core with the user settings as they are (tools in chat on by default).
+pub async fn start_with_tools(settings: AppSettings) -> Arc<CoreApplication> {
     fake_engine_env();
     let app = Arc::new(CoreApplication::new(settings, None, None).unwrap());
     app.start().await.unwrap();

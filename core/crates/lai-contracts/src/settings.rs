@@ -412,7 +412,7 @@ fn registry() -> Vec<RegisteredSetting> {
             min: 256,
             max: 262_144,
         },
-        json!(8192),
+        json!(16384),
         "Context window (tokens) allocated when a model is loaded.",
     );
     register(
@@ -637,6 +637,61 @@ fn registry() -> Vec<RegisteredSetting> {
         json!(crate::components::embeddings::DEFAULT_EMBEDDING_MODEL_ID),
         "Embedding model under models/embeddings/ (file name or its prefix).",
     );
+    // --- AI engine power and chat tools
+    register(
+        "engine.enabled",
+        T::Bool,
+        json!(true),
+        "AI engine power. Off stops the chat and embedding models, cancels running replies and \
+         agent tasks, and keeps every AI feature off (scheduled AI tasks wait) until it is turned \
+         back on.",
+    );
+    register(
+        "chat.tools_enabled",
+        T::Bool,
+        json!(true),
+        "Let the chat use tools (memory, web search, browser, apps, screen, accounts) when a \
+         request needs them. Side effects still need your approval.",
+    );
+    register(
+        "chat.tools_max_steps",
+        T::Int { min: 1, max: 20 },
+        json!(6),
+        "Planning steps the chat may use for tools before it answers.",
+    );
+    register(
+        "web.search_enabled",
+        T::Bool,
+        json!(true),
+        "Let the assistant search the web. Search queries leave this Mac and go to the provider.",
+    );
+    register(
+        "web.search_provider",
+        T::Choice(&["auto", "wikipedia", "brave", "searxng"]),
+        json!("auto"),
+        "Web search provider. auto: Brave Search when an API key is saved, else SearXNG when an \
+         instance URL is set, else Wikipedia.",
+    );
+    register(
+        "web.searxng_url",
+        T::Str,
+        json!(""),
+        "Base URL of a SearXNG instance you trust (its JSON API must be enabled).",
+    );
+    register(
+        "web.wikipedia_language",
+        T::Choice(&["ko", "en", "ja", "zh", "de", "fr", "es"]),
+        json!("ko"),
+        "Wikipedia language used by web search without an API key.",
+    );
+    register(
+        "automation.ui_control_enabled",
+        T::Bool,
+        json!(false),
+        "Let agent tasks and the chat read and operate other apps' windows (click, type, keys, \
+         scroll) through Accessibility. Each app needs your approval; sending, deleting, buying \
+         and submitting need a fresh confirmation every time.",
+    );
     // --- agent
     register(
         "agent.max_steps",
@@ -820,7 +875,7 @@ mod tests {
             .iter()
             .map(|d| d.key.as_str())
             .collect();
-        assert_eq!(keys.len(), 60);
+        assert_eq!(keys.len(), 68);
         assert_eq!(keys[0], "ui.launch_at_login");
         assert_eq!(keys[keys.len() - 1], "ui.approval_disconnect_grace_seconds");
         for d in setting_definitions() {

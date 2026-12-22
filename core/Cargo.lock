@@ -835,10 +835,12 @@ dependencies = [
  "lai-contracts",
  "log",
  "regex",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "url",
  "uuid",
 ]
 

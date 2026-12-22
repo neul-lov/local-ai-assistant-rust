@@ -53,12 +53,12 @@ struct AgentView: View {
                             HStack(spacing: 4) {
                                 Text(tool.name).font(.callout.monospaced())
                                 if tool.irreversible {
-                                    Text("cannot be undone").font(.caption2).foregroundStyle(.orange)
+                                    Text("cannot be undone").font(.caption).foregroundStyle(.orange)
                                 } else if tool.sideEffect {
-                                    Text("writes").font(.caption2).foregroundStyle(.secondary)
+                                    Text("writes").font(.caption).foregroundStyle(.secondary)
                                 }
                             }
-                            Text(tool.description).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                            Text(tool.description).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                         }
                     }
                     .toggleStyle(.checkbox)
@@ -122,7 +122,7 @@ struct AgentTaskRow: View {
                 Spacer()
                 Text(task.updatedAt.formatted(date: .omitted, time: .shortened))
             }
-            .font(.caption2)
+            .font(.caption)
             .foregroundStyle(.secondary)
         }
         .padding(.vertical, 2)
@@ -170,7 +170,7 @@ struct AgentTaskDetailView: View {
                 AgentStatusBadge(status: task.status)
                 if task.tainted {
                     Label("read untrusted content", systemImage: "exclamationmark.shield")
-                        .font(.caption2).foregroundStyle(.orange)
+                        .font(.caption).foregroundStyle(.orange)
                         .help("Writes now need your approval")
                 }
                 Spacer()
@@ -222,7 +222,7 @@ struct AgentStepRow: View {
             HStack(spacing: 6) {
                 Text("#\(step.seq)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                 Text(step.phase.rawValue).font(.caption.bold())
-                Text(step.status.rawValue).font(.caption2).foregroundStyle(step.status == .failed ? .red : .secondary)
+                Text(step.status.rawValue).font(.caption).foregroundStyle(step.status == .failed ? .red : .secondary)
                 if let tool = step.detail.tool { Text(tool).font(.caption.monospaced()) }
                 if step.detail.untrusted == true {
                     Image(systemName: "exclamationmark.shield").foregroundStyle(.orange).help("Untrusted content")
@@ -235,10 +235,10 @@ struct AgentStepRow: View {
                 Text(Self.render(arguments)).font(.caption2.monospaced()).lineLimit(4).textSelection(.enabled)
             }
             if let error = step.detail.error {
-                Text("\(step.detail.errorCode ?? "error"): \(error)").font(.caption2).foregroundStyle(.red).lineLimit(3)
+                Text("\(step.detail.errorCode ?? "error"): \(error)").font(.caption).foregroundStyle(.red).lineLimit(3)
             }
             if let reason = step.detail.reason {
-                Text(reason).font(.caption2).foregroundStyle(.secondary)
+                Text(reason).font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -257,9 +257,9 @@ struct AgentStoredStepRow: View {
         HStack(spacing: 6) {
             Text("#\(step.seq)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
             Text(step.phase.rawValue).font(.caption.bold())
-            Text(step.status.rawValue).font(.caption2).foregroundStyle(step.status == .failed ? .red : .secondary)
+            Text(step.status.rawValue).font(.caption).foregroundStyle(step.status == .failed ? .red : .secondary)
             if let tool = step.tool { Text(tool).font(.caption.monospaced()) }
-            if let code = step.errorCode { Text(code).font(.caption2).foregroundStyle(.red) }
+            if let code = step.errorCode { Text(code).font(.caption).foregroundStyle(.red) }
         }
     }
 }

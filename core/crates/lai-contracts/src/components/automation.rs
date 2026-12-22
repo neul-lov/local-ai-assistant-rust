@@ -405,6 +405,14 @@ pub trait AutomationBackend: Send + Sync {
         input: Option<&str>,
         timeout_seconds: f64,
     ) -> LaiResult<JsonValue>;
+    /// UI-level control (`ui.snapshot`, `ui.click`, `ui.type`, `ui.key`, `ui.scroll`): the helper
+    /// enforces its fixed boundaries (refused apps, no password fields, no global input).
+    async fn ui(&self, op: &str, args: JsonValue) -> LaiResult<JsonValue> {
+        let _ = (op, args);
+        Err(crate::errors::LaiError::automation_unavailable(
+            "UI control is not available from this automation backend",
+        ))
+    }
     /// Ask the helper to exit; afterwards no helper process is left.
     async fn stop(&self);
 }

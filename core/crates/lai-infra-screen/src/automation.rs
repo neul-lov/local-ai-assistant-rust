@@ -207,6 +207,13 @@ impl AutomationBackend for NativeAutomation {
         Ok(reply.shortcuts)
     }
 
+    async fn ui(&self, op: &str, args: Value) -> LaiResult<Value> {
+        if !matches!(op, "snapshot" | "click" | "type" | "key" | "scroll") {
+            return Err(LaiError::validation(format!("unknown UI operation {op}")));
+        }
+        self.call(&format!("ui.{op}"), args, ACTION_TIMEOUT).await
+    }
+
     async fn open_app(&self, bundle_id: &str) -> LaiResult<Value> {
         self.call(
             "automation.open_app",

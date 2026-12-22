@@ -257,6 +257,13 @@ async fn chat_agent_context_and_erasure() {
         "list_shortcuts",
         "open_app",
         "run_shortcut",
+        "web_search",
+        "web_read",
+        "ui_snapshot",
+        "ui_click",
+        "ui_type",
+        "ui_key",
+        "ui_scroll",
     ];
     expected.sort();
     assert_eq!(tools, expected);

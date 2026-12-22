@@ -126,7 +126,7 @@ public enum CoreRequests {
         TaskCancel.self, ApprovalsList.self, ApprovalDecide.self, PermissionsList.self,
         PermissionRevoke.self, ResourcesSnapshot.self, DashboardSnapshot.self, MemoryStatsGet.self,
         MemoryClear.self, Power.self,
-    ] + Phase3Requests.all + Phase4Requests.all + Phase5Requests.all + Phase6Requests.all + Phase7Requests.all + Phase85Requests.all
+    ] + Phase3Requests.all + Phase4Requests.all + Phase5Requests.all + Phase6Requests.all + Phase7Requests.all + Phase85Requests.all + ToolsRequests.all
 }
 
 /// Server events. `chat.delta` belongs to its request and comes before its response. Agent events
@@ -650,12 +650,15 @@ public struct ChatSendPayload: WirePayload {
     public var sessionID: UUID?
     public var text: String
     public var overrides: SamplingOverrides?
-    enum CodingKeys: String, CodingKey, CaseIterable { case sessionID = "session_id", text, overrides }
+    /// nil: the `chat.tools_enabled` setting decides; false: never use tools for this message.
+    public var useTools: Bool?
+    enum CodingKeys: String, CodingKey, CaseIterable { case sessionID = "session_id", text, overrides, useTools = "use_tools" }
     public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
-    public init(sessionID: UUID? = nil, text: String, overrides: SamplingOverrides? = nil) {
+    public init(sessionID: UUID? = nil, text: String, overrides: SamplingOverrides? = nil, useTools: Bool? = nil) {
         self.sessionID = sessionID
         self.text = text
         self.overrides = overrides
+        self.useTools = useTools
     }
 }
 
@@ -678,10 +681,12 @@ public struct ChatReplyPayload: WirePayload {
     public var completionTokens: Int
     public var modelID: String
     public var durationMs: Double
+    /// The agent task that ran tools for this reply.
+    public var toolTaskID: UUID?
     enum CodingKeys: String, CodingKey, CaseIterable {
         case sessionID = "session_id", messageID = "message_id", text, finishReason = "finish_reason"
         case promptTokens = "prompt_tokens", completionTokens = "completion_tokens", modelID = "model_id"
-        case durationMs = "duration_ms"
+        case durationMs = "duration_ms", toolTaskID = "tool_task_id"
     }
     public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
 }

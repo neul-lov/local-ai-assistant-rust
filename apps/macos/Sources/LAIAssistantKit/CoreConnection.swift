@@ -351,10 +351,11 @@ public actor CoreConnection {
 
     public func chat(
         _ payload: ChatSendPayload, requestID: UUID = UUID(),
+        onAgent: (@Sendable (AgentEvent) -> Void)? = nil,
         onDelta: @escaping @Sendable (ChatDeltaPayload) -> Void
     ) async throws -> ChatReplyPayload {
         let client = try await connectedClient()
-        return try await client.chat(payload, requestID: requestID, onDelta: onDelta)
+        return try await client.chat(payload, requestID: requestID, onAgent: onAgent, onDelta: onDelta)
     }
 }
 

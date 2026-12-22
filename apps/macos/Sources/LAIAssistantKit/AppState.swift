@@ -13,6 +13,8 @@ public struct ChatLine: Identifiable, Equatable, Sendable {
     public var finishReason: FinishReason?
     public var completionTokens: Int?
     public var durationMs: Double?
+    /// The agent task that ran tools (web search, apps, ...) for this reply; its steps are in `agentSteps`.
+    public var toolTaskID: UUID?
 
     public init(
         id: UUID = UUID(), role: Role, text: String, streaming: Bool = false, finishReason: FinishReason? = nil,
@@ -70,6 +72,7 @@ public final class AppState {
     public internal(set) var agentTools: [ToolInfo] = []
     /// Live steps per task, as broadcast by the core (most recent last, capped per task).
     public internal(set) var agentSteps: [UUID: [AgentStepEventPayload]] = [:]
+    public internal(set) var webStatus: WebStatusPayload?
     public internal(set) var agentDetail: AgentTaskDetail?
     public internal(set) var memoryHits: [MemoryHit] = []
     public internal(set) var memoryDetail: MemoryDetail?
@@ -474,11 +477,24 @@ public final class AppState {
                 }
             }
         }
+        let (agentEvents, agentSink) = AsyncStream<AgentEvent>.makeStream()
+        let agentConsumer = Task { @MainActor [weak self] in
+            for await event in agentEvents {
+                guard let self else { return }
+                self.apply(event)
+                if self.transcript.last(where: { $0.id == replyID })?.toolTaskID == nil {
+                    self.updateLine(replyID) { $0.toolTaskID = event.taskID }
+                }
+            }
+        }
+        defer { agentSink.finish() }
         let payload = ChatSendPayload(sessionID: sessionID, text: text, overrides: overrides)
         do {
-            let reply = try await connection.chat(payload) { sink.yield($0) }
+            let reply = try await connection.chat(payload, onAgent: { agentSink.yield($0) }) { sink.yield($0) }
             sink.finish()
+            agentSink.finish()
             await consumer.value
+            await agentConsumer.value
             // A newer session/clear (or a new reply) took ownership; leave its state alone.
             guard generationToken == token else { return }
             let newSession = sessionID != reply.sessionID
@@ -493,10 +509,13 @@ public final class AppState {
                 $0.finishReason = reply.finishReason
                 $0.completionTokens = reply.completionTokens
                 $0.durationMs = reply.durationMs
+                if let task = reply.toolTaskID { $0.toolTaskID = task }
             }
         } catch {
             sink.finish()
+            agentSink.finish()
             await consumer.value
+            await agentConsumer.value
             guard generationToken == token else { return }
             let cancelled = Task.isCancelled || (error as? CoreClientError).map {
                 if case .remote(let p) = $0 { p.code == .cancelled } else { false }

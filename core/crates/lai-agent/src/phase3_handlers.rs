@@ -106,7 +106,7 @@ impl Phase3Handlers {
 
     /// Agent progress goes to every connected client (`publish`), not just this request: the
     /// task outlives the request that started it, and a UI that reconnects keeps receiving it.
-    fn publishers(request_id: Uuid, events: Arc<dyn EventSink>) -> (StepCallback, TaskCallback) {
+    pub(crate) fn publishers(request_id: Uuid, events: Arc<dyn EventSink>) -> (StepCallback, TaskCallback) {
         let step_events = events.clone();
         let on_step: StepCallback = Arc::new(move |payload: AgentStepEventPayload| {
             let events = step_events.clone();
@@ -156,6 +156,7 @@ impl Phase3Handlers {
                     on_step: Some(on_step),
                     on_task: Some(on_task),
                     scheduler_run_id: None,
+                    context: None,
                 },
             )
             .await?;

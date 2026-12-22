@@ -131,6 +131,10 @@ pub struct ChatSendPayload {
     pub text: String,
     #[serde(default)]
     pub overrides: Option<SamplingOverrides>,
+    /// Let the assistant use tools (web search, apps, ...) for this message when it needs them.
+    /// Omitted: the `chat.tools_enabled` setting decides; `false` never uses tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_tools: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -152,6 +156,10 @@ pub struct ChatReplyPayload {
     pub completion_tokens: i64,
     pub model_id: String,
     pub duration_ms: f64,
+    /// The agent task that ran tools for this reply (its steps were sent as `agent.step` events
+    /// with this request's id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_task_id: Option<Uuid>,
 }
 
 fn d_history_limit() -> i64 {
@@ -879,4 +887,26 @@ impl Default for MemoryReindexEmbeddingsPayload {
 #[serde(deny_unknown_fields)]
 pub struct MemoryEmbeddingsStatusPayload {
     pub status: EmbeddingsStatus,
+}
+
+/// `web.set_key`: the Brave Search API key (`key` null removes it). Stored only in the Keychain.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebSetKeyPayload {
+    /// Only `brave`.
+    pub provider: String,
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+/// `web.status` / `web.set_key` result. Never contains the key itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebStatusPayload {
+    pub enabled: bool,
+    /// The provider searches go to now: `wikipedia`, `brave` or `searxng`.
+    pub provider: String,
+    pub brave_key_saved: bool,
+    #[serde(default)]
+    pub searxng_url: Option<String>,
 }

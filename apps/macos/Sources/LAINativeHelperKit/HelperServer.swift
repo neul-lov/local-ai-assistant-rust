@@ -9,6 +9,7 @@ public final class HelperServer: @unchecked Sendable {
     public let engine: CaptureEngine
     public let keychain: SecretVault
     public let automation: AutomationEngine
+    public let ui = UIControlEngine()
     public let version: String
     private let writeLock = NSLock()
 
@@ -105,6 +106,22 @@ public final class HelperServer: @unchecked Sendable {
                 let reply = try automation.runShortcut(name: args.name, input: args.input,
                                                        timeout: AutomationEngine.shortcutRunTimeout(args.timeoutSeconds))
                 return (try encodeOK(header.id, reply), false)
+            // UI-level computer control (opt-in; boundaries in UIControl.swift).
+            case "ui.snapshot":
+                let args = try decoder.decode(WithArgs<UITargetArgs>.self, from: line).args
+                return (try encodeOK(header.id, try ui.snapshot(args)), false)
+            case "ui.click":
+                let args = try decoder.decode(WithArgs<UIElementArgs>.self, from: line).args
+                return (try encodeOK(header.id, try ui.click(args)), false)
+            case "ui.type":
+                let args = try decoder.decode(WithArgs<UITypeArgs>.self, from: line).args
+                return (try encodeOK(header.id, try ui.type(args)), false)
+            case "ui.key":
+                let args = try decoder.decode(WithArgs<UIKeyArgs>.self, from: line).args
+                return (try encodeOK(header.id, try ui.key(args)), false)
+            case "ui.scroll":
+                let args = try decoder.decode(WithArgs<UIScrollArgs>.self, from: line).args
+                return (try encodeOK(header.id, try ui.scroll(args)), false)
             // Phase 8: Resource Governor sampling.
             case "system.pressure":
                 let args = (try? decoder.decode(WithArgs<PressureArgs>.self, from: line))?.args

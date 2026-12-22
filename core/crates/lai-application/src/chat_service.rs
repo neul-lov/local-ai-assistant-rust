@@ -410,12 +410,38 @@ impl ChatService {
         overrides: Option<SamplingOverrides>,
         actor: &str,
         request_id: Option<Uuid>,
+        on_delta: F,
+    ) -> LaiResult<ChatReplyPayload>
+    where
+        F: FnMut(Uuid, i64, String) -> Fut + Send,
+        Fut: Future<Output = LaiResult<()>> + Send,
+    {
+        self.send_with_results(session_id, text, None, overrides, actor, request_id, on_delta)
+            .await
+    }
+
+    /// `send`, with `tool_results` (what tools found for this message, untrusted) shown to the
+    /// model after the user's text. Only the user's text is stored as their message; the results
+    /// count against the context budget of this reply.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_with_results<F, Fut>(
+        &self,
+        session_id: Option<Uuid>,
+        text: &str,
+        tool_results: Option<&str>,
+        overrides: Option<SamplingOverrides>,
+        actor: &str,
+        request_id: Option<Uuid>,
         mut on_delta: F,
     ) -> LaiResult<ChatReplyPayload>
     where
         F: FnMut(Uuid, i64, String) -> Fut + Send,
         Fut: Future<Output = LaiResult<()>> + Send,
     {
+        let model_text = match tool_results {
+            Some(results) if !results.trim().is_empty() => format!("{text}\n\n{results}"),
+            _ => text.to_string(),
+        };
         let session = self.session(session_id).await?;
         let persist = (self.persist)();
         // The generation reserve is this request's max_tokens when it sets one.
@@ -429,7 +455,7 @@ impl ChatService {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&session.id);
-            let made = self.plan(session.id, text, reserve).await?;
+            let made = self.plan(session.id, &model_text, reserve).await?;
             let messages = made.messages.clone();
             plan = Some(made);
             let user_tokens = self
@@ -461,7 +487,7 @@ impl ChatService {
                     .cloned()
                     .unwrap_or_default(),
             );
-            self.fit_unsaved(earlier, text, reserve).await?
+            self.fit_unsaved(earlier, &model_text, reserve).await?
         };
         let model_id = self.models.status_model_id();
         let started = Instant::now();
@@ -560,6 +586,7 @@ impl ChatService {
             completion_tokens,
             model_id: model_id.unwrap_or_default(),
             duration_ms: round_to(started.elapsed().as_secs_f64() * 1000.0, 3),
+            tool_task_id: None,
         })
     }
 }

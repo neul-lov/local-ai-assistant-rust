@@ -90,7 +90,7 @@ struct ContextGauge: View {
                 } else {
                     Button("Consolidate") { Task { await state.consolidateContext() } }
                         .buttonStyle(.borderless)
-                        .font(.caption2)
+                        .font(.caption)
                         .disabled(state.isGenerating || status.liveMessages < 2)
                         .help("Summarize older turns and keep what matters as long-term memory")
                 }
