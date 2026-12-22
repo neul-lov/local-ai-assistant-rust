@@ -39,6 +39,19 @@ struct AppearanceTab: View {
             } footer: {
                 Text("Also in the menu bar popover, next to Quit.").font(.caption).foregroundStyle(.secondary)
             }
+            Section {
+                Picker(L("App language"), selection: Binding(
+                    get: { Localization.shared.setting },
+                    set: { Localization.shared.setting = $0 }
+                )) {
+                    ForEach(LanguageSetting.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                .accessibilityIdentifier("appearance.language")
+                Text(L("Changes the app at once. The assistant answers in the language you write in."))
+                    .font(.caption).foregroundStyle(.secondary)
+            } header: {
+                Text(L("Language"))
+            }
         }
         .formStyle(.grouped)
     }

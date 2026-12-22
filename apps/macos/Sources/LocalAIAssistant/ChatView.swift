@@ -134,6 +134,7 @@ struct ChatHeader: View {
             MemoryFigure(state: state).layoutPriority(1)
             HStack(spacing: 2) {
                 EnginePowerButton(state: state)
+                EffortMenu(state: state)
                 SessionMenu(state: state)
                 headerButton("square.and.pencil", "New chat") { Task { await state.newSession() } }
                     .disabled(state.isStartingNewChat)

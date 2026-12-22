@@ -77,6 +77,8 @@ public final class AppState {
     /// Live steps per task, as broadcast by the core (most recent last, capped per task).
     public internal(set) var agentSteps: [UUID: [AgentStepEventPayload]] = [:]
     public internal(set) var webStatus: WebStatusPayload?
+    /// Website sign-ins (actions in AppState+Logins.swift).
+    public internal(set) var logins: LoginsListResultPayload?
     public internal(set) var agentDetail: AgentTaskDetail?
     public internal(set) var memoryHits: [MemoryHit] = []
     public internal(set) var memoryDetail: MemoryDetail?
@@ -225,6 +227,7 @@ public final class AppState {
         await refreshBrowser()
         await refreshScreen()
         await refreshAccounts()
+        await refreshLogins()
         await refreshScheduler()
         await refreshAutomation()
     }

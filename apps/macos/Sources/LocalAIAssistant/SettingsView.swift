@@ -275,6 +275,10 @@ struct ModelSettingsTab: View {
                     }
                 }
             }
+            Section(L("Effort")) {
+                SettingChoice(state: state, key: "inference.effort", title: L("How hard the model works"),
+                              options: EffortLevel.allCases.map { ($0.rawValue, $0.label) })
+            }
             Section("Inference (context length applies on the next load; sampling applies to the next reply)") {
                 SettingDouble(state: state, key: "inference.temperature", title: "Temperature", range: 0...2, step: 0.05)
                 SettingDouble(state: state, key: "inference.top_p", title: "Top-p", range: 0.05...1, step: 0.05)
@@ -580,6 +584,7 @@ struct AccountsTab: View {
                 Text("Always on: every send or new event needs your confirmation for that one action. An earlier approval never covers the next one.")
                     .font(.caption).foregroundStyle(.secondary)
             } header: { Text("What agent tasks may do") }
+            WebsiteLoginsSection(state: state)
         }
         .formStyle(.grouped)
         .task { await state.refreshAccounts() }
