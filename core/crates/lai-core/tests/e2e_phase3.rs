@@ -235,6 +235,7 @@ async fn chat_agent_context_and_erasure() {
         "working_memory_set",
         "working_memory_get",
         "current_time",
+        "account_sign_in_help",
         "calculator",
         "browser_open",
         "browser_snapshot",

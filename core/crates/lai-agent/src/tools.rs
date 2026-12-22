@@ -623,6 +623,16 @@ pub const MEMORY_REMEMBER_SCHEMA: &str = r##"{"$defs": {"Evidence": {"additional
 pub const CONVERSATION_SEARCH_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"query": {"maxLength": 500, "minLength": 1, "title": "Query", "type": "string"}, "limit": {"default": 5, "maximum": 10, "minimum": 1, "title": "Limit", "type": "integer"}}, "required": ["query"], "title": "ConversationSearchArgs", "type": "object"}"##;
 pub const WORKING_SET_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"key": {"pattern": "^[a-z][a-z0-9_]{0,39}$", "title": "Key", "type": "string"}, "value": {"maxLength": 1000, "minLength": 1, "title": "Value", "type": "string"}}, "required": ["key", "value"], "title": "WorkingSetArgs", "type": "object"}"##;
 pub const WORKING_GET_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"key": {"anyOf": [{"pattern": "^[a-z][a-z0-9_]{0,39}$", "type": "string"}, {"type": "null"}], "default": null, "title": "Key"}}, "title": "WorkingGetArgs", "type": "object"}"##;
+const NO_ARGS_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {}, "title": "NoArgs", "type": "object"}"##;
+/// The labels are the app's own, in both languages.
+const SIGN_IN_HELP: &str = "The assistant cannot connect or sign in to an account; the user does it in this app \
+(not in macOS System Settings, and not in a browser they open themselves). Tell the user these steps, with the \
+labels in the user's language: 1. Open this app's Settings › Accounts › Website sign-ins (Chromium) (Korean: \
+설정 › 계정 › 웹사이트 로그인 (Chromium)). 2. Press \u{201c}Add a website…\u{201d} (웹사이트 추가…), choose GitHub, Google \
+or another site, and save. 3. Press \u{201c}Sign in…\u{201d} (로그인…): a Chromium window opens. 4. Sign in there \
+yourself, then press \u{201c}I'm signed in\u{201d} (로그인했습니다) in the app. The password and the session are kept \
+encrypted in the macOS Keychain and the assistant never sees them; never type a password in the chat. Google may \
+refuse to sign in in this window.";
 pub const CURRENT_TIME_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"timezone": {"default": "Asia/Seoul", "maxLength": 64, "pattern": "^[A-Za-z_]+(/[A-Za-z_+\\-0-9]+){0,2}$", "title": "Timezone", "type": "string"}}, "title": "CurrentTimeArgs", "type": "object"}"##;
 pub const CALCULATOR_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"expression": {"maxLength": 200, "minLength": 1, "title": "Expression", "type": "string"}}, "required": ["expression"], "title": "CalculatorArgs", "type": "object"}"##;
 
@@ -724,6 +734,15 @@ pub struct WorkingNote {
 #[derive(Debug, Serialize)]
 pub struct WorkingGetResult {
     pub notes: Vec<WorkingNote>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoArgs {}
+
+#[derive(Debug, Serialize)]
+struct SignInHelp {
+    text: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1498,6 +1517,15 @@ pub fn build_default_tools(registry: &ToolRegistry, memory: Arc<MemoryManager>) 
         ))
     };
 
+    let account_sign_in_help = |_args: NoArgs, _ctx: ToolContext| async move {
+        Ok((
+            SignInHelp {
+                text: SIGN_IN_HELP.to_string(),
+            },
+            false,
+        ))
+    };
+
     let calculator = |args: CalculatorArgs, _ctx: ToolContext| async move {
         let value = safe_eval(&args.expression)?;
         Ok((CalculatorResult { value }, false))
@@ -1554,6 +1582,13 @@ pub fn build_default_tools(registry: &ToolRegistry, memory: Arc<MemoryManager>) 
         current_time,
     ))?;
     registry.register(ToolSpec::new(
+        "account_sign_in_help",
+        "How the user connects or signs in to an account (GitHub, Google, Gmail, any website) in this app. Call it \
+         whenever the user asks to connect, link, log in or sign in to an account: no tool can do that for them.",
+        ArgsModel::new(NO_ARGS_SCHEMA, &[]),
+        account_sign_in_help,
+    ))?;
+    registry.register(ToolSpec::new(
         "calculator",
         "Evaluate an arithmetic expression (numbers, + - * / // % ** and parentheses).",
         ArgsModel::new(CALCULATOR_SCHEMA, &["expression"]),
@@ -1584,7 +1619,7 @@ fn drop_duplicates(schema: &JsonMap, raw: &JsonMap) -> Option<JsonMap> {
 }
 
 /// Small models sometimes echo the tool's name inside its arguments: `{"tool": "list_apps"}` or
-/// `{"list_apps": {...}}`. Strip only that echo (never any other key), so the strict argument
+/// `{"list_apps": {...}}` or the whole call, `{"tool": "list_apps", "arguments": {...}}`. Strip only that echo (never any other key), so the strict argument
 /// check still rejects real unknown fields.
 fn unwrap_echoed_name(name: &str, raw: &JsonMap) -> Option<JsonMap> {
     if raw.len() == 1 {
@@ -1594,6 +1629,9 @@ fn unwrap_echoed_name(name: &str, raw: &JsonMap) -> Option<JsonMap> {
     }
     match raw.get("tool") {
         Some(JsonValue::String(tool)) if tool == name => {
+            if let (2, Some(JsonValue::Object(inner))) = (raw.len(), raw.get("arguments")) {
+                return Some(inner.clone());
+            }
             let mut out = raw.clone();
             out.remove("tool");
             Some(out)
@@ -1696,6 +1734,10 @@ mod tests {
         );
         assert_eq!(super::unwrap_echoed_name("x", &obj(serde_json::json!({"tool": "y", "a": 1}))), None);
         assert_eq!(super::unwrap_echoed_name("x", &obj(serde_json::json!({"x": 1}))), None);
+        assert_eq!(
+            super::unwrap_echoed_name("x", &obj(serde_json::json!({"tool": "x", "arguments": {"a": 1}}))),
+            Some(obj(serde_json::json!({"a": 1})))
+        );
         let schema = obj(serde_json::json!({"properties": {"bundle_id": {}}}));
         assert_eq!(
             super::drop_duplicates(&schema, &obj(serde_json::json!({"app": "a.b", "bundle_id": "a.b"}))),

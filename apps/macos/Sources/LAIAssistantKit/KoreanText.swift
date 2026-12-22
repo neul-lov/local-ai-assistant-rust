@@ -77,6 +77,8 @@ enum KoreanText {
         "Searched the web for “{1}”": "웹에서 “{1}” 검색",
         "Read a page on {1}": "{1}의 페이지 읽음",
         "Checked the time": "시간 확인",
+        "Looked up how to sign in": "로그인 방법 확인",
+        "account": "계정",
         "Calculated {1}": "{1} 계산",
         "Searched long-term memory for “{1}”": "장기 기억에서 “{1}” 검색",
         "Listed apps": "앱 목록 확인",
@@ -961,5 +963,6 @@ enum KoreanText {
         "working_memory_set": "이 작업의 임시 메모를 저장합니다.",
         "calculator": "산술식을 계산합니다.",
         "current_time": "현재 날짜와 시간을 확인합니다.",
+        "account_sign_in_help": "이 앱에서 계정에 로그인하는 방법을 알려 줍니다.",
     ]
 }
