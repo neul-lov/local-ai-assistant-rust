@@ -54,7 +54,7 @@ tasks become resumable), or run `launchctl bootout gui/$(id -u)/com.localaiassis
 | Permission | Needed for | Asked by |
 |---|---|---|
 | Screen Recording | screen capture (Settings › Screen privacy, off by default) | `LAINativeHelper`, the first capture |
-| Accessibility | blacking out password fields in captures; idle detection for automation | `LAINativeHelper` |
+| Accessibility (macOS 27.3 and later: System & App Protection Override) | blacking out password fields in captures; operating app windows; idle detection for automation | `LAINativeHelper` |
 | Automation (Apple Events) | `create_note` in Notes; `open_app` | per target app, on first use |
 | Keychain | linked Google accounts (tokens live only in the Keychain) | `LAINativeHelper` |
 | Login Items | packaged mode: the core's LaunchAgent | the app, on first start |

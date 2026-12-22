@@ -177,12 +177,18 @@ struct ToolsTab: View {
                     Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle")
                         .foregroundStyle(granted ? Color.green : Color.caution)
                     Text(granted ? L("Accessibility is allowed for the helper") : L("Needs Accessibility permission for the helper"))
+                        .help(accessibilityName)
                     Spacer()
                     if !granted {
                         Button(L("Request…")) { Task { _ = await state.requestAutomationPermission("accessibility") } }
                     }
                 }
                 .font(.callout)
+                if NativePermission.accessibilityMoved {
+                    Text(L("macOS lists this as System & App Protection Override and lets you choose single apps. The assistant can only operate the apps you chose there."))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .formStyle(.grouped)
@@ -402,9 +408,11 @@ struct ScreenPrivacyTab: View {
                 ScreenStatusRows(state: state)
                 PermissionRow(state: state, permission: .screenRecording, title: L("Screen Recording"),
                               detail: L("Needed to read the screen."))
-                PermissionRow(state: state, permission: .accessibility, title: L("Accessibility"),
+                PermissionRow(state: state, permission: .accessibility, title: accessibilityName,
                               detail: L("Needed to find password fields and black them out."))
-                Text(L("""
+                Text(NativePermission.accessibilityMoved
+                     ? L("Screen Recording: turn on LocalAIAssistant under System Settings → Privacy & Security, then quit and reopen it. System & App Protection Override: press Ask macOS here, then add the app there with + (Recently Requested), pick Choose Apps, and set only the apps you need to Always. Apps you did not choose are neither captured nor operated.")
+                     : L("""
                 macOS asks once. If you said no, or nothing appears, open System Settings → Privacy & Security, \
                 turn on the app that runs the assistant (LocalAIAssistant, or Terminal when you started it from a terminal) \
                 under Screen Recording and Accessibility, then quit and reopen it.
@@ -497,6 +505,11 @@ struct ScreenStatusRows: View {
             }
         }
     }
+}
+
+/// What System Settings calls the permission on this macOS.
+@MainActor var accessibilityName: String {
+    NativePermission.accessibilityMoved ? L("System & App Protection Override") : L("Accessibility")
 }
 
 struct PermissionRow: View {

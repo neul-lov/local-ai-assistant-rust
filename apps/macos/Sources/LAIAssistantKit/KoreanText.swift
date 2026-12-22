@@ -525,6 +525,11 @@ enum KoreanText {
         "Screen Recording": "화면 기록",
         "Needed to read the screen.": "화면을 읽는 데 필요합니다.",
         "Accessibility": "손쉬운 사용",
+        "System & App Protection Override": "시스템 및 앱 보호 기능 오버라이드",
+        "Screen Recording: turn on LocalAIAssistant under System Settings → Privacy & Security, then quit and reopen it. System & App Protection Override: press Ask macOS here, then add the app there with + (Recently Requested), pick Choose Apps, and set only the apps you need to Always. Apps you did not choose are neither captured nor operated.":
+            "화면 기록: 시스템 설정 → 개인정보 보호 및 보안에서 LocalAIAssistant를 켠 뒤 종료했다가 다시 여세요. 시스템 및 앱 보호 기능 오버라이드: 여기서 macOS에 요청을 누른 뒤, 그 화면의 +(최근 요청)로 앱을 추가하고 ‘앱 선택’을 골라 필요한 앱만 ‘항상’으로 두세요. 고르지 않은 앱은 캡처하지도 조작하지도 않습니다.",
+        "macOS lists this as System & App Protection Override and lets you choose single apps. The assistant can only operate the apps you chose there.":
+            "macOS에서는 이 권한이 ‘시스템 및 앱 보호 기능 오버라이드’로 표시되며 앱을 하나씩 고를 수 있습니다. 어시스턴트는 거기서 고른 앱만 조작할 수 있습니다.",
         "Needed to find password fields and black them out.": "비밀번호 입력란을 찾아 가리는 데 필요합니다.",
         "macOS asks once. If you said no, or nothing appears, open System Settings → Privacy & Security, turn on the app that runs the assistant (LocalAIAssistant, or Terminal when you started it from a terminal) under Screen Recording and Accessibility, then quit and reopen it.":
             "macOS는 한 번만 물어봅니다. 거부했거나 아무것도 나타나지 않으면 시스템 설정 → 개인정보 보호 및 보안의 화면 기록과 손쉬운 사용에서 어시스턴트를 실행하는 앱(LocalAIAssistant, 터미널에서 시작했다면 터미널)을 켠 뒤 종료했다가 다시 여세요.",
@@ -665,6 +670,9 @@ enum KoreanText {
 
     /// Text the core writes in English (`coreText`): exact, or a pattern with `{1}` places.
     static let core: [String: String] = [
+        "Accessibility permission is needed to black out password fields (or turn off screen.redact_secure_fields)":
+            "비밀번호 입력란을 가리려면 손쉬운 사용 권한이 필요합니다. macOS 27.3부터는 ‘시스템 및 앱 보호 기능 오버라이드’에 있습니다.",
+        "Screen Recording permission is not granted to the screen helper": "화면 도우미에 화면 기록 권한이 없습니다.",
         "Approval needed": "승인이 필요합니다",
         "Confirmation needed": "확인이 필요합니다",
         "Approved": "승인됨",

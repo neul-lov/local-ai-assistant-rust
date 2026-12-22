@@ -77,6 +77,9 @@ final class Calls: @unchecked Sendable {
 
 struct FakePermissions: PermissionChecking {
     var granted: NativePermissions
+    /// Apps the user did not allow (macOS 27.3 "Choose Apps").
+    var denied: Set<String> = []
+    func mayAccess(bundleID: String?) -> Bool { bundleID.map { !denied.contains($0) } ?? false }
     func current() -> NativePermissions { granted }
     func request(_ permission: NativePermission) -> Bool { true }
 }
@@ -85,7 +88,11 @@ final class FakeFrontmost: FrontmostProviding, @unchecked Sendable {
     private let lock = NSLock()
     private var apps: [FrontmostApp]
     let calls: Calls
-    init(_ apps: [FrontmostApp], calls: Calls) { self.apps = apps; self.calls = calls }
+    private let background: [FrontmostApp]
+    init(_ apps: [FrontmostApp], background: [FrontmostApp] = [], calls: Calls) {
+        self.apps = apps; self.background = background; self.calls = calls
+    }
+    func visibleApps() -> [FrontmostApp] { lock.withLock { [apps[0]] + background } }
     func frontmost() -> FrontmostApp {
         calls.add("frontmost")
         return lock.withLock { apps.count > 1 ? apps.removeFirst() : apps[0] }
@@ -95,17 +102,21 @@ final class FakeFrontmost: FrontmostProviding, @unchecked Sendable {
 
 struct FakeSecureFields: SecureFieldLocating {
     var frames: [CGRect]
-    func secureFieldFrames(pid: Int) -> [CGRect] { frames }
+    /// Processes that do not answer.
+    var silent: Set<Int> = []
+    func secureFieldFrames(pid: Int) -> [CGRect]? { silent.contains(pid) ? nil : frames }
 }
 
 final class FakeFrames: FrameSource, @unchecked Sendable {
     let calls: Calls
     let image: CGImage
     private(set) var lastExcluded: [String] = []
+    private(set) var lastOnlyPIDs: Set<Int>?
     init(image: CGImage, calls: Calls) { self.image = image; self.calls = calls }
-    func capture(excludingBundleIDs: [String], preferredFrames: [CGRect]) async throws -> CapturedFrame {
+    func capture(excludingBundleIDs: [String], onlyPIDs: Set<Int>?, preferredFrames: [CGRect]) async throws -> CapturedFrame {
         calls.add("capture")
         lastExcluded = excludingBundleIDs
+        lastOnlyPIDs = onlyPIDs
         return CapturedFrame(image: image, displayID: 1,
                              displayFrame: CGRect(x: 0, y: 0, width: image.width / 2, height: image.height / 2))
     }

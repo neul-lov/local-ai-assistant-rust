@@ -95,6 +95,37 @@ struct CaptureEngineTests {
         #expect(result.outcome == .captured)
     }
 
+    @Test func appsTheUserDidNotAllowAreNeverInTheFrame() async throws {
+        let calls = Calls()
+        let safari = app("com.apple.Safari", pid: 1), mail = app("com.apple.Mail", pid: 2)
+        let notes = app("com.apple.Notes", pid: 3), stuck = app("com.example.stuck", pid: 4)
+        let nameless = FrontmostApp(bundleID: nil, name: "tool", pid: 5), excluded = app("com.apple.Passwords", pid: 6)
+        let request = CaptureRequest(excludedBundleIDs: ["com.apple.Passwords"], redactSecureFields: true)
+        func engine(front: FrontmostApp) -> (CaptureEngine, FakeFrames) {
+            let frames = FakeFrames(image: renderText(["Hello"]), calls: calls)
+            return (CaptureEngine(
+                permissions: FakePermissions(granted: all, denied: ["com.apple.Mail"]),
+                frontmost: FakeFrontmost([front], background: [mail, notes, stuck, nameless, excluded], calls: calls),
+                secureFields: FakeSecureFields(frames: [CGRect(x: 10, y: 10, width: 50, height: 20)], silent: [4]),
+                frames: frames, recognizer: FakeRecognizer(calls: calls)), frames)
+        }
+        // In front: nothing is captured of an app that is not allowed, does not answer, or has no id.
+        for front in [mail, stuck, nameless] {
+            let result = try await engine(front: front).0.capture(request)
+            #expect(result.outcome == .excluded && result.text == nil)
+        }
+        #expect(calls.count("capture") == 0)
+        // In the background: left out, and the password fields of the others are blacked out too.
+        let (allowed, frames) = engine(front: safari)
+        let result = try await allowed.capture(request)
+        #expect(result.outcome == .captured)
+        #expect(frames.lastOnlyPIDs == [1, 3])
+        #expect(result.redactedFields == 2)
+        // Redaction knowingly off: the whole screen, as before.
+        _ = try await allowed.capture(CaptureRequest(excludedBundleIDs: [], redactSecureFields: false))
+        #expect(frames.lastOnlyPIDs == nil)
+    }
+
     @Test func unchangedFramesSkipOCR() async throws {
         let calls = Calls()
         let image = renderText(["Inbox (3)"])

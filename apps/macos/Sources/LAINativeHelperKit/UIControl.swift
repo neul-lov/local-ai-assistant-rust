@@ -174,7 +174,8 @@ public struct UIControlEngine: Sendable {
     private func requireTrusted() throws {
         guard AXIsProcessTrusted() else {
             throw HelperError("permission_denied",
-                              "Accessibility is not granted (System Settings › Privacy & Security › Accessibility)")
+                              "Accessibility is not granted (System Settings › Privacy & Security › Accessibility; "
+                                  + "since macOS 27.3: System & App Protection Override)")
         }
     }
 
@@ -192,6 +193,11 @@ public struct UIControlEngine: Sendable {
         }
         if let reason = UIRules.refusedReason(bundleID: app.bundleIdentifier, pid: app.processIdentifier) {
             throw HelperError("refused", reason)
+        }
+        guard AppAccess.allowed(bundleID: app.bundleIdentifier) else {
+            throw HelperError("permission_denied",
+                              "macOS does not allow controlling \(app.localizedName ?? wanted); the user can add it in "
+                                  + "System Settings › Privacy & Security › System & App Protection Override")
         }
         return app
     }
