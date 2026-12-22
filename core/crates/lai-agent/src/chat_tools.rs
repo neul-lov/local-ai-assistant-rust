@@ -22,6 +22,7 @@ use lai_contracts::components::agent_core::{
 };
 use lai_contracts::components::llm::{CompleteOptions, LanguageModel};
 use lai_contracts::components::model_runtime::ChatMessage;
+use lai_contracts::components::routing::{RouteHint, WorkHold};
 use lai_contracts::errors::LaiResult;
 use lai_contracts::{json_map, JsonMap, JsonValue};
 
@@ -219,8 +220,14 @@ impl ChatTools {
             .collect()
     }
 
-    /// Does this message need tools? (One short constrained generation.)
-    pub async fn route(&self, history: &[ChatRecord], text: &str, actor: &str) -> LaiResult<bool> {
+    /// Does this message need tools? (One short constrained generation, routed by `hint`.)
+    pub async fn route(
+        &self,
+        history: &[ChatRecord],
+        text: &str,
+        actor: &str,
+        hint: RouteHint,
+    ) -> LaiResult<bool> {
         let tools = self.tool_names();
         if tools.is_empty() {
             return Ok(false);
@@ -250,6 +257,7 @@ impl ChatTools {
                     json_schema: Some(ROUTER_SCHEMA.to_string()),
                     max_tokens: Some(24),
                     temperature: Some(0.0),
+                    route: hint,
                 },
             )
             .await?;
@@ -264,11 +272,13 @@ impl ChatTools {
     #[allow(clippy::too_many_arguments)]
     pub async fn run(
         &self,
-        session_id: Option<Uuid>,
+        session_id: Uuid,
         history: &[ChatRecord],
         text: &str,
         actor: &str,
         request_id: Uuid,
+        hint: RouteHint,
+        work: WorkHold,
         on_step: StepCallback,
         on_task: TaskCallback,
     ) -> LaiResult<ToolRun> {
@@ -312,7 +322,7 @@ impl ChatTools {
             .start(
                 text,
                 StartOptions {
-                    session_id,
+                    session_id: Some(session_id),
                     actor: actor.to_string(),
                     allowed_tools: Some(tools),
                     max_steps: Some(steps),
@@ -322,6 +332,9 @@ impl ChatTools {
                     scheduler_run_id: None,
                     context: Some(context),
                     decided,
+                    local_only: hint.is_private(),
+                    judged: true,
+                    work: Some(work),
                 },
             )
             .await?;

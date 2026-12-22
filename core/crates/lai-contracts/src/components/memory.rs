@@ -472,6 +472,17 @@ pub struct MemoryRecord {
     pub last_accessed_at: Option<Timestamp>,
     pub access_count: i64,
     pub sources: Vec<MemorySource>,
+    /// Came (also) from a local-only conversation or task: never part of a cloud prompt.
+    /// Internal, not part of the IPC record.
+    #[serde(default, skip_serializing)]
+    pub local_only: bool,
+}
+
+impl MemoryRecord {
+    /// May be shown to a cloud model: nothing personal, and not from a local-only conversation.
+    pub fn cloud_safe(&self) -> bool {
+        !self.local_only && self.sensitivity == Sensitivity::Normal
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -839,6 +850,11 @@ pub trait MemoryStore: Send + Sync {
         kinds: Option<Vec<ArchiveKind>>,
         limit: i64,
     ) -> LaiResult<Vec<(ArchiveEvent, f64)>>;
+    /// Whether any of these events belongs to a local-only conversation or task. A store that
+    /// cannot tell says yes, so nothing leaves the Mac by mistake.
+    async fn any_local_only(&self, _event_ids: Vec<i64>) -> LaiResult<bool> {
+        Ok(true)
+    }
     async fn get(&self, uid: Uuid) -> LaiResult<Option<MemoryRecord>>;
     async fn detail(&self, uid: Uuid) -> LaiResult<Option<MemoryDetail>>;
     async fn search_fts(&self, q: MemoryQuery, limit: i64) -> LaiResult<Vec<StoredFtsHit>>;

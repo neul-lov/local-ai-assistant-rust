@@ -1036,9 +1036,6 @@ struct FailThenReplyModels {
 
 #[async_trait]
 impl lai_application::chat_service::ChatModels for FailThenReplyModels {
-    fn status_model_id(&self) -> Option<String> {
-        None
-    }
     async fn generate(
         &self,
         _messages: Vec<lai_contracts::components::model_runtime::ChatMessage>,
@@ -1046,7 +1043,9 @@ impl lai_application::chat_service::ChatModels for FailThenReplyModels {
         _actor: &str,
         _request_id: Option<uuid::Uuid>,
         _title: &str,
-    ) -> LaiResult<lai_contracts::components::model_runtime::ChunkStream> {
+        hint: lai_contracts::components::routing::RouteHint,
+    ) -> LaiResult<lai_application::chat_service::ChatGeneration> {
+        assert!(hint.is_private(), "screen text is in this prompt");
         use futures::stream::{self, StreamExt};
         use lai_contracts::components::model_runtime::{
             FinishReason, GenerationChunk,
@@ -1073,7 +1072,16 @@ impl lai_application::chat_service::ChatModels for FailThenReplyModels {
                 completion_tokens: Some(1),
             }),
         ];
-        Ok(stream::iter(chunks).boxed())
+        let route = lai_contracts::components::routing::RouteTaken {
+            tier: lai_contracts::components::routing::RouteTier::HeavyLocal,
+            model_id: "fake".into(),
+            fell_back: false,
+            reason: "test".into(),
+        };
+        Ok(lai_application::chat_service::ChatGeneration {
+            stream: stream::iter(chunks).boxed(),
+            route: Arc::new(std::sync::Mutex::new(route)),
+        })
     }
 }
 

@@ -95,6 +95,7 @@ final class WindowManager {
                 guard self.state.accountRequest != nil, self.state.boxSignIn != nil,
                       let step = self.state.logins?.window?.step, step != "working" else { return }
                 self.panel?.orderFrontRegardless()
+                self.chatShown(true)
             }
         }
     }
@@ -147,6 +148,7 @@ final class WindowManager {
     func toggleChat(under icon: NSRect? = nil) {
         if let panel, panel.isVisible, panel.isKeyWindow {
             panel.orderOut(nil)
+            chatShown(false)
             return
         }
         let panel = self.panel ?? makePanel()
@@ -162,6 +164,12 @@ final class WindowManager {
         }
         NSApp.activate()
         panel.makeKeyAndOrderFront(nil)
+        chatShown(true)
+    }
+
+    /// The core keeps its tiny model warm only while the chat is open.
+    private func chatShown(_ open: Bool) {
+        Task { [state] in await state.setChatOpen(open) }
     }
 
     private func makePanel() -> NSPanel {
@@ -177,6 +185,9 @@ final class WindowManager {
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.contentViewController = NSHostingController(rootView: ChatPanelContent(state: state, windows: self))
         panel.setContentSize(NSSize(width: 420, height: 580))
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: panel, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.chatShown(false) }
+        }
         return panel
     }
 

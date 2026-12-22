@@ -262,6 +262,15 @@ message_enum! {
         WebStatus(EmptyPayload) = "web.status",
         /// Save (or with `key` null remove) the Brave Search API key in the Keychain.
         WebSetKey(WebSetKeyPayload) = "web.set_key",
+        // Hybrid model routing: cloud first, private requests on this Mac
+        /// Routing mode, the model answering now, the cloud provider's state and both local slots.
+        RoutingStatus(EmptyPayload) = "routing.status",
+        /// Save (or with `key` null remove) a cloud provider's API key in the Keychain.
+        RoutingSetKey(RoutingSetKeyPayload) = "routing.set_key",
+        /// A chat window opened (warm the tiny model up) or closed (free it).
+        ChatPresence(ChatPresencePayload) = "chat.presence",
+        /// Keep a conversation on this Mac from now on.
+        ChatSetLocalOnly(ChatSessionRefPayload) = "chat.set_local_only",
         // Website sign-ins (password and session only in the Keychain)
         LoginsList(EmptyPayload) = "logins.list",
         /// Add or change a website sign-in; the password goes to the Keychain only.
@@ -368,6 +377,7 @@ message_enum! {
         // Phase 8.5
         MemoryEmbeddingsStatusResult(MemoryEmbeddingsStatusPayload) = "memory.embeddings_status_result",
         WebStatusResult(WebStatusPayload) = "web.status_result",
+        RoutingStatusResult(RoutingStatusPayload) = "routing.status_result",
         LoginsListResult(LoginsListResultPayload) = "logins.list_result",
     }
 }
@@ -464,6 +474,10 @@ pub const RESPONSE_TYPE_FOR_REQUEST: &[(&str, &str)] = &[
     ),
     ("web.status", "web.status_result"),
     ("web.set_key", "web.status_result"),
+    ("routing.status", "routing.status_result"),
+    ("routing.set_key", "routing.status_result"),
+    ("chat.presence", "routing.status_result"),
+    ("chat.set_local_only", "chat.session"),
     ("logins.list", "logins.list_result"),
     ("logins.save", "logins.list_result"),
     ("logins.delete", "logins.list_result"),
@@ -765,8 +779,8 @@ mod tests {
         for t in EVENT_TYPES {
             assert!(ServerMessage::TYPES.contains(t));
         }
-        assert_eq!(ServerMessage::TYPES.len(), 64);
-        assert_eq!(ClientMessage::TYPES.len(), 78);
+        assert_eq!(ServerMessage::TYPES.len(), 65);
+        assert_eq!(ClientMessage::TYPES.len(), 82);
     }
 
     #[test]

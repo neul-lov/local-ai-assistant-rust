@@ -3,6 +3,7 @@
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -209,6 +210,7 @@ impl MemoryTx for Tx {
                 last_accessed_at: None,
                 access_count: 0,
                 sources: Vec::new(),
+                local_only: false,
             },
             content_norm: new.content_norm,
             versions: Vec::new(),
@@ -322,6 +324,8 @@ impl MemoryTx for Tx {
 pub struct MemStore {
     state: Mutex<State>,
     pub hooks: StoreHooks,
+    /// Every archived event counts as part of a local-only conversation.
+    pub local_only: AtomicBool,
 }
 
 /// Test hooks (Python's monkeypatching of `MemoryManager.archive` / `remember`).
@@ -361,6 +365,10 @@ fn term_hits(text: &str, query: &str) -> usize {
 
 #[async_trait]
 impl MemoryStore for MemStore {
+    async fn any_local_only(&self, event_ids: Vec<i64>) -> LaiResult<bool> {
+        Ok(!event_ids.is_empty() && self.local_only.load(Ordering::SeqCst))
+    }
+
     async fn transact_boxed(&self, f: TxFn) -> LaiResult<Box<dyn Any + Send>> {
         if self
             .hooks

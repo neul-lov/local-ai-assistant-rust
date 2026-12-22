@@ -212,6 +212,7 @@ async fn language_model_adapter_completes_over_the_runtime() {
                 json_schema: None,
                 max_tokens: Some(3),
                 temperature: None,
+                ..CompleteOptions::default()
             },
         )
         .await

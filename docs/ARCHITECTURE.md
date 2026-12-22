@@ -22,7 +22,7 @@ the listening socket family).
 |---|---|---|---|
 | `contracts` | `lai-contracts` | serde models, traits, error taxonomy, IPC message schema, config schema, component interfaces | no workspace crate |
 | `application` | `lai-application`, `lai-agent` | lifecycle manager, request router, request handlers (use cases); agent, tools, browser manager, screen service, account service and phase 3–6 handlers | `lai-contracts` (`lai-agent` also `lai-application`) |
-| `infrastructure` | `lai-infrastructure`, `lai-infra-ipc`, `lai-infra-db`, `lai-infra-models`, `lai-infra-browser`, `lai-infra-screen`, `lai-infra-accounts` | settings loading, JSON logging, SQLite (connection, migrations, backup/recovery, repositories), IPC server/client/codec/framing/token, engine host, browser worker, native helper host (`lai-infra-screen`: screen helper process and Keychain helper client), Google OAuth / Gmail / Calendar REST and loopback redirect (`lai-infra-accounts`) | `lai-contracts` (see [core/CONVENTIONS.md](../core/CONVENTIONS.md)) |
+| `infrastructure` | `lai-infrastructure`, `lai-infra-ipc`, `lai-infra-db`, `lai-infra-models`, `lai-infra-browser`, `lai-infra-screen`, `lai-infra-accounts`, `lai-infra-cloud` | settings loading, JSON logging, SQLite (connection, migrations, backup/recovery, repositories), IPC server/client/codec/framing/token, engine host, browser worker, native helper host (`lai-infra-screen`: screen helper process and Keychain helper client), Google OAuth / Gmail / Calendar REST and loopback redirect (`lai-infra-accounts`), OpenAI-compatible cloud chat models (`lai-infra-cloud`) | `lai-contracts` (see [core/CONVENTIONS.md](../core/CONVENTIONS.md)) |
 | `platform` | `lai-platform` | macOS specifics: `getpeereid`/`LOCAL_PEERPID`, private directories, `flock` instance lock | `lai-contracts` |
 | `bootstrap` | `lai-core` (binary) | composition root: builds components, wires handlers, CLI, schema export | everything |
 
@@ -76,7 +76,8 @@ AppState ──IPC──▶ ModelService ──▶ EngineHost ──stdin JSON /
                       └─ monitor task: measured > budget → kill ─────────────────┘ every 500 ms
 ```
 
-* One resident model. Loads and switches are serialized; a switch is checked against the budget before the current
+* Two slots (`ModelSlot`): a tiny router model and a large worker, both loaded on demand and unloaded when idle
+  (see Hybrid model routing). In each slot loads and switches are serialized; a switch is checked against the budget before the current
   model is unloaded, and rolls back to it if the new one fails.
 * Hard cap 15 GB (`MODEL_MEMORY_HARD_CAP_BYTES`) covers weights + KV cache + engine overhead + concurrent inference;
   the budget setting can only lower it.
@@ -90,10 +91,26 @@ AppState ──IPC──▶ ModelService ──▶ EngineHost ──stdin JSON /
     `seed`. With a seed the sampler is re-seeded before each reply, so the same prompt gives the same reply.
   * They apply on the next load. The memory estimate and the 15 GB cap do not depend on them.
 
+## Hybrid model routing
+
+```
+chat, agent, consolidation ─▶ HybridRouter ─ private? ─ yes ─▶ worker slot (large local model)
+   (each call: RouteHint)          │                              ▲
+                                   ├─ small talk ─▶ router slot   │ offline, 429, 5xx, timeout, broken stream:
+                                   └─ else ───────▶ cloud model ──┘ same messages, answer continued
+```
+
+* `RouteHint` defaults to private: a caller has to say that a call may leave this Mac.
+* Fixed rules (`privacy.rs`) decide what is private. The tiny model's JSON classification can only add to
+  them, and the finished prompt is checked again right before a cloud call.
+* `local_only` on conversations, agent tasks and memories is one-way and carried along by database triggers.
+* API keys are in the Keychain only (`cloud_account.rs`).
+* Details, limits and what is unverified: [ROUTING_REPORT.md](ROUTING_REPORT.md).
+
 ## Agent Core, long-term memory and context lifecycle (Phase 3)
 
 ```
-chat.send ─▶ ChatService ─▶ ContextManager.build ── measures with the loaded model's tokenizer ──▶ level
+chat.send ─▶ ChatService ─▶ ContextManager.build ── measures with the loaded model's tokenizer (else an estimate) ──▶ level
                  │             (system + summary + handoff + recalled memories + live messages + reserve)
                  │                                   │ prepare (70–75 %) → background consolidation
                  │                                   │ urgent (85–90 %)  → consolidate before replying
@@ -381,6 +398,6 @@ English, and a test fails when an `L` text has none.
 | `<base>/logs/screen-helper.log` | 0600 | screen helper stderr (no screen content) |
 | `LocalAIAssistant.app/Contents/Library/LaunchAgents/com.localaiassistant.core.plist` | – | packaged mode: the core's LaunchAgent |
 
-OAuth refresh tokens are kept only in the macOS Keychain (generic passwords, this device only,
+OAuth refresh tokens and cloud model keys are kept only in the macOS Keychain (generic passwords, this device only,
 service names under `com.localaiassistant.accounts.`, reached through `LAINativeHelper`), never in
 these files or in SQLite.

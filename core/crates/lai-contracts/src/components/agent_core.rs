@@ -251,6 +251,10 @@ pub struct AgentTaskRecord {
     /// Internal recovery link: not part of the IPC record (the wire format is unchanged).
     #[serde(default, skip_serializing)]
     pub scheduler_run_id: Option<Uuid>,
+    /// Private content (screen, accounts) is part of the task: its model calls stay on this Mac.
+    /// Internal, like `scheduler_run_id`.
+    #[serde(default, skip_serializing)]
+    pub local_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -300,6 +304,8 @@ pub trait AgentStore: Send + Sync {
         change: StatusChange,
     ) -> LaiResult<AgentTaskRecord>;
     async fn mark_tainted(&self, task_id: Uuid) -> LaiResult<()>;
+    /// Keep the task, and the conversation it belongs to, on this Mac from now on (one way).
+    async fn mark_local_only(&self, task_id: Uuid) -> LaiResult<()>;
     /// Write-ahead: the step row exists (status `started`) before the step runs. Returns `seq`.
     async fn begin_step(
         &self,

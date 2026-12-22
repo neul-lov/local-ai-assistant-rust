@@ -179,6 +179,14 @@ impl MemoryManager {
             .await
     }
 
+    /// Whether any of these archived events belongs to a local-only conversation or task.
+    pub async fn any_local_only(&self, event_ids: Vec<i64>) -> LaiResult<bool> {
+        if event_ids.is_empty() {
+            return Ok(false);
+        }
+        self.store.any_local_only(event_ids).await
+    }
+
     // ================================================================== validation
 
     fn resolve(

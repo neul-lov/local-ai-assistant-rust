@@ -128,6 +128,11 @@ pub struct World {
     pub resident_bytes: AtomicI64,
     pub load_delay_ms: AtomicU64,
     pub broken_paths: Mutex<HashSet<String>>,
+    /// What a model says, by a part of its path (else "t0 t1 ...").
+    pub replies: Mutex<Vec<(String, ReplyFn)>>,
+    /// Every generation: the model's path and the request.
+    pub requests: Mutex<Vec<(String, GenerationRequest)>>,
+    pub loads: Mutex<Vec<EngineLoadSpec>>,
     pub hosts: Mutex<Vec<Arc<FakeEngine>>>,
 }
 
@@ -138,8 +143,43 @@ impl World {
             resident_bytes: AtomicI64::new(50_000_000),
             load_delay_ms: AtomicU64::new(0),
             broken_paths: Mutex::new(HashSet::new()),
+            replies: Mutex::new(Vec::new()),
+            requests: Mutex::new(Vec::new()),
+            loads: Mutex::new(Vec::new()),
             hosts: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Let the model whose path contains `name` answer with `reply`.
+    pub fn reply(&self, name: &str, reply: &str) {
+        let reply = reply.to_string();
+        self.reply_with(name, move |_| reply.clone());
+    }
+
+    pub fn reply_with(
+        &self,
+        name: &str,
+        reply: impl Fn(&GenerationRequest) -> String + Send + Sync + 'static,
+    ) {
+        let mut replies = self.replies.lock().unwrap();
+        replies.retain(|(n, _)| n != name);
+        replies.push((name.to_string(), Arc::new(reply)));
+    }
+
+    /// Prompts given to the model whose path contains `name`.
+    pub fn prompts(&self, name: &str) -> Vec<Vec<ChatMessage>> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(path, _)| path.contains(name))
+            .map(|(_, r)| r.messages.clone())
+            .collect()
+    }
+
+    pub fn loads_of(&self, name: &str) -> usize {
+        let loads = self.loads.lock().unwrap();
+        loads.iter().filter(|s| s.path.contains(name)).count()
     }
 
     pub fn host_with_pid(&self, pid: i64) -> Arc<FakeEngine> {
@@ -161,6 +201,8 @@ impl World {
             .count()
     }
 }
+
+pub type ReplyFn = Arc<dyn Fn(&GenerationRequest) -> String + Send + Sync>;
 
 pub struct FakeEngine {
     me: Weak<FakeEngine>,
@@ -224,6 +266,7 @@ impl EngineHost for FakeEngine {
         }
         self.alive.store(true, Ordering::SeqCst);
         *self.path.lock().unwrap() = spec.path.clone();
+        self.world.loads.lock().unwrap().push(spec.clone());
         let delay = self.world.load_delay_ms.load(Ordering::SeqCst);
         if delay > 0 {
             tokio::time::sleep(Duration::from_millis(delay)).await;
@@ -254,7 +297,39 @@ impl EngineHost for FakeEngine {
             ));
         }
         let engine = self.me.upgrade().expect("engine");
-        let endless = self.path.lock().unwrap().contains("endless");
+        let path = self.path.lock().unwrap().clone();
+        let endless = path.contains("endless");
+        self.world
+            .requests
+            .lock()
+            .unwrap()
+            .push((path.clone(), request.clone()));
+        let reply = self
+            .world
+            .replies
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(name, _)| path.contains(name))
+            .map(|(_, reply)| reply(&request));
+        if let Some(reply) = reply {
+            let id = request.id;
+            let chunk = move |text: String, finished: bool| GenerationChunk {
+                id,
+                text,
+                finished,
+                finish_reason: finished.then_some(FinishReason::Stop),
+                prompt_tokens: finished.then_some(9),
+                completion_tokens: finished.then_some(9),
+            };
+            let chars: Vec<char> = reply.chars().collect();
+            let mut chunks: Vec<LaiResult<GenerationChunk>> = chars
+                .chunks(5)
+                .map(|c| Ok(chunk(c.iter().collect(), false)))
+                .collect();
+            chunks.push(Ok(chunk(String::new(), true)));
+            return Ok(stream::iter(chunks).boxed());
+        }
         let prompt_tokens: i64 = request
             .messages
             .iter()

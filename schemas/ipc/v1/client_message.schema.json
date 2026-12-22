@@ -570,6 +570,19 @@
           "title": "Goal",
           "type": "string"
         },
+        "local_only": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "true keeps the task's model calls on this Mac.",
+          "title": "Local Only"
+        },
         "max_steps": {
           "anyOf": [
             {
@@ -1462,6 +1475,72 @@
       "title": "ChatNewSessionRequest",
       "type": "object"
     },
+    "ChatPresencePayload": {
+      "additionalProperties": false,
+      "properties": {
+        "open": {
+          "title": "Open",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "open"
+      ],
+      "title": "ChatPresencePayload",
+      "type": "object"
+    },
+    "ChatPresenceRequest": {
+      "additionalProperties": false,
+      "description": "``chat.presence``: a chat window opened (the tiny model is warmed up) or closed (its memory is freed).",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ChatPresencePayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "chat.presence",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ChatPresenceRequest",
+      "type": "object"
+    },
     "ChatRenameSessionPayload": {
       "additionalProperties": false,
       "properties": {
@@ -1545,6 +1624,19 @@
     "ChatSendPayload": {
       "additionalProperties": false,
       "properties": {
+        "local_only": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "true keeps this message, and from now on its conversation, on this Mac.",
+          "title": "Local Only"
+        },
         "overrides": {
           "anyOf": [
             {
@@ -1646,6 +1738,21 @@
       "title": "ChatSendRequest",
       "type": "object"
     },
+    "ChatSessionRefPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "ChatSessionRefPayload",
+      "type": "object"
+    },
     "ChatSessionsPayload": {
       "additionalProperties": false,
       "properties": {
@@ -1709,6 +1816,58 @@
         "payload"
       ],
       "title": "ChatSessionsRequest",
+      "type": "object"
+    },
+    "ChatSetLocalOnlyRequest": {
+      "additionalProperties": false,
+      "description": "``chat.set_local_only``: keep a conversation on this Mac from now on (one way).",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/ChatSessionRefPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "chat.set_local_only",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "ChatSetLocalOnlyRequest",
       "type": "object"
     },
     "ContextConsolidateRequest": {
@@ -4424,6 +4583,144 @@
       "title": "RetryPolicy",
       "type": "object"
     },
+    "RoutingSetKeyPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key"
+        },
+        "provider": {
+          "enum": [
+            "groq",
+            "openrouter",
+            "gemini",
+            "custom"
+          ],
+          "title": "Provider",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider"
+      ],
+      "title": "RoutingSetKeyPayload",
+      "type": "object"
+    },
+    "RoutingSetKeyRequest": {
+      "additionalProperties": false,
+      "description": "``routing.set_key``: save (or with key null remove) a cloud provider's API key in the Keychain.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/RoutingSetKeyPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "routing.set_key",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "RoutingSetKeyRequest",
+      "type": "object"
+    },
+    "RoutingStatusRequest": {
+      "additionalProperties": false,
+      "description": "``routing.status``: routing mode, the model answering now, the cloud provider and both local slots.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/EmptyPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "routing.status",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "RoutingStatusRequest",
+      "type": "object"
+    },
     "SamplingOverrides": {
       "additionalProperties": false,
       "description": "Per-request overrides of the loaded model's sampling parameters.",
@@ -5883,9 +6180,11 @@
       "browser.sessions": "#/$defs/BrowserSessionsRequest",
       "chat.history": "#/$defs/ChatHistoryRequest",
       "chat.new_session": "#/$defs/ChatNewSessionRequest",
+      "chat.presence": "#/$defs/ChatPresenceRequest",
       "chat.rename_session": "#/$defs/ChatRenameSessionRequest",
       "chat.send": "#/$defs/ChatSendRequest",
       "chat.sessions": "#/$defs/ChatSessionsRequest",
+      "chat.set_local_only": "#/$defs/ChatSetLocalOnlyRequest",
       "context.consolidate": "#/$defs/ContextConsolidateRequest",
       "context.status": "#/$defs/ContextStatusRequest",
       "dashboard.snapshot": "#/$defs/DashboardSnapshotRequest",
@@ -5920,6 +6219,8 @@
       "permissions.revoke": "#/$defs/PermissionRevokeRequest",
       "request.cancel": "#/$defs/CancelRequest",
       "resources.snapshot": "#/$defs/ResourcesSnapshotRequest",
+      "routing.set_key": "#/$defs/RoutingSetKeyRequest",
+      "routing.status": "#/$defs/RoutingStatusRequest",
       "scheduler.cancel": "#/$defs/SchedulerCancelRequest",
       "scheduler.create": "#/$defs/SchedulerCreateRequest",
       "scheduler.list": "#/$defs/SchedulerListRequest",
@@ -6157,6 +6458,18 @@
     },
     {
       "$ref": "#/$defs/WebSetKeyRequest"
+    },
+    {
+      "$ref": "#/$defs/RoutingStatusRequest"
+    },
+    {
+      "$ref": "#/$defs/RoutingSetKeyRequest"
+    },
+    {
+      "$ref": "#/$defs/ChatPresenceRequest"
+    },
+    {
+      "$ref": "#/$defs/ChatSetLocalOnlyRequest"
     },
     {
       "$ref": "#/$defs/LoginsListRequest"
