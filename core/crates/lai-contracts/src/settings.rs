@@ -424,6 +424,14 @@ fn registry() -> Vec<RegisteredSetting> {
         json!(1024),
         "Maximum tokens generated per reply (named so it is not mistaken for a secret token key).",
     );
+    register(
+        "inference.effort",
+        T::Choice(crate::components::governor::EFFORT_LEVELS),
+        json!("high"),
+        "How hard the model works. Low and medium let the GPU and CPU rest between steps, so \
+         replies use less computing power and arrive more slowly. The answers stay as good. \
+         Applies at once, also to a running reply.",
+    );
     // --- engine-specific options (applied when a model is next loaded)
     register(
         "inference.llama_cpp.gpu_layers",
@@ -875,7 +883,7 @@ mod tests {
             .iter()
             .map(|d| d.key.as_str())
             .collect();
-        assert_eq!(keys.len(), 68);
+        assert_eq!(keys.len(), 69);
         assert_eq!(keys[0], "ui.launch_at_login");
         assert_eq!(keys[keys.len() - 1], "ui.approval_disconnect_grace_seconds");
         for d in setting_definitions() {

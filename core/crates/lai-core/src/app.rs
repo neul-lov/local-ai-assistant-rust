@@ -290,7 +290,14 @@ impl CoreApplication {
         );
         governor.set_system_governor(system_governor.clone());
         let g = system_governor.clone();
-        model_service.set_pacing(Arc::new(move || g.pacing()));
+        {
+            // The user's effort on top of the governor's pacing.
+            let value = value.clone();
+            model_service.set_pacing(Arc::new(move || {
+                g.pacing()
+                    .with_effort(value("inference.effort").as_str().unwrap_or("high"))
+            }));
+        }
         let governed = system_governor.govern(value.clone());
         let governed_int = {
             let governed = governed.clone();
@@ -308,6 +315,14 @@ impl CoreApplication {
         };
         let sg = system_governor.clone();
         settings_service.add_listener(Arc::new(move |keys| sg.settings_changed(keys)));
+        // A new effort applies to the running reply too.
+        let ms = model_service.clone();
+        settings_service.add_listener(Arc::new(move |keys| {
+            if keys.iter().any(|k| k == "inference.effort") {
+                let ms = ms.clone();
+                tokio::spawn(async move { ms.apply_pacing().await });
+            }
+        }));
 
         let permissions = Arc::new(PermissionService::new(
             Arc::new(SqlitePermissionGrantStore::new(database.clone())),

@@ -122,6 +122,7 @@ fn request(text: &str, max_tokens: i64) -> GenerationRequest {
         max_tokens,
         json_schema: None,
         pace_ms: 0,
+        duty_percent: 100,
     }
 }
 
@@ -331,7 +332,7 @@ async fn paced_generation_spaces_steps_and_follows_a_new_pace() {
             }
             times.push(std::time::Instant::now());
             if times.len() == 2 {
-                host.set_pace(id, 0).await; // the pressure dropped
+                host.set_pace(id, 0, 100).await; // the pressure dropped
             }
         };
         assert_eq!(done.completion_tokens, Some(12));
@@ -357,7 +358,7 @@ async fn paced_generation_spaces_steps_and_follows_a_new_pace() {
         };
         assert_eq!(last.finish_reason, Some(FinishReason::Cancelled));
         assert!(started.elapsed() < Duration::from_millis(900));
-        host.set_pace(Uuid::new_v4(), 10).await; // unknown generation: ignored
+        host.set_pace(Uuid::new_v4(), 10, 100).await; // unknown generation: ignored
         host.shutdown(10.0).await;
     })
     .await;

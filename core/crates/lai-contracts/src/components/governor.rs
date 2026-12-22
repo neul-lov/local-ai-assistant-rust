@@ -458,16 +458,33 @@ pub struct InferencePacing {
     /// Pause between generation steps (at most [`MAX_TOKEN_PAUSE_MS`]).
     pub token_pause_ms: i64,
     pub max_response_fraction: f64,
+    /// Share of the time the engine may work (percent, 100 = no limit): the user's
+    /// `inference.effort`. The engine rests in proportion to each step's own duration.
+    pub duty_percent: i64,
 }
 
 /// The longest pause between two generation steps (the engine worker enforces it too).
 pub const MAX_TOKEN_PAUSE_MS: i64 = 1_000;
+
+/// `inference.effort` values, least to most compute.
+pub const EFFORT_LEVELS: &[&str] = &["low", "medium", "high"];
+
+/// The share of the time the engine may work at an effort (percent). The reply is the same at
+/// every effort: only how hard the GPU and CPU work, and so how fast it arrives, changes.
+pub fn effort_duty_percent(effort: &str) -> i64 {
+    match effort {
+        "low" => 30,
+        "medium" => 60,
+        _ => 100,
+    }
+}
 
 impl InferencePacing {
     pub const NONE: InferencePacing = InferencePacing {
         delay_ms: 0,
         token_pause_ms: 0,
         max_response_fraction: 1.0,
+        duty_percent: 100,
     };
 
     pub fn of(policy: &GovernorPolicy) -> Self {
@@ -475,6 +492,15 @@ impl InferencePacing {
             delay_ms: policy.inference_delay_ms,
             token_pause_ms: policy.token_pause_ms.clamp(0, MAX_TOKEN_PAUSE_MS),
             max_response_fraction: policy.max_response_fraction,
+            duty_percent: 100,
+        }
+    }
+
+    /// The same pacing with the user's effort (`inference.effort`) applied.
+    pub fn with_effort(self, effort: &str) -> Self {
+        Self {
+            duty_percent: effort_duty_percent(effort),
+            ..self
         }
     }
 

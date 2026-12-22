@@ -324,3 +324,34 @@ def test_pacing_lowers_the_engines_cpu_use(tmp_path: Path) -> None:
     assert wall1 > wall0 + 15 * 0.05
     assert cpu1 < cpu0 * 1.5  # the same work, not more
     assert util1 < util0 * 0.6, results
+
+
+def test_low_duty_spreads_the_same_work_over_more_time(tmp_path: Path) -> None:
+    """``duty_percent`` (the effort setting) keeps the engine busy for that share of the time."""
+    model = spec(tmp_path, reply="abc", never_stop=True, token_work=0.02)
+    w = WorkerProc(tmp_path)
+    try:
+        w.next()
+        assert load(w, model)["ev"] == "loaded"
+        walls: dict[int, float] = {}
+        for duty in (100, 25):
+            started = time.monotonic()
+            w.send({"op": "generate", "id": f"d{duty}", "messages": [{"role": "user", "content": "go"}],
+                    "temperature": 0.0, "top_p": 1.0, "top_k": 0, "max_tokens": 15, "json_schema": None,
+                    "duty_percent": duty})
+            while (event := w.next())["ev"] == "chunk":
+                pass
+            walls[duty] = time.monotonic() - started
+            assert event["completion_tokens"] == 15
+            assert ("rested_ms" in event) == (duty < 100)
+        # 15 steps x 20 ms of work at 25 % -> at least 3 x as much rest as work.
+        assert event["rested_ms"] >= 15 * 20 * 3 * 0.9
+        assert walls[25] > walls[100] * 2.5, walls
+    finally:
+        w.close()
+
+
+def test_duty_is_clamped() -> None:
+    from lai_engines.worker import clamp_duty
+
+    assert [clamp_duty(v) for v in (None, "50", True, 0, 35, 500)] == [100, 100, 100, 5, 35, 100]

@@ -223,15 +223,15 @@ impl ModelService {
     }
 
     /// Apply the current pacing to the generations already running (called when the Resource
-    /// Governor's level changes): their pause between steps follows the new level at once.
+    /// Governor's level or `inference.effort` changes): their pause between steps follows the new level at once.
     pub async fn apply_pacing(&self) {
-        let pace = self.current_pacing().token_pause_ms;
+        let pacing = self.current_pacing();
         let Some(resident) = self.resident() else {
             return;
         };
         let running: Vec<Uuid> = resident.st().generations.iter().copied().collect();
         for id in running {
-            resident.host.set_pace(id, pace).await;
+            resident.host.set_pace(id, pacing.token_pause_ms, pacing.duty_percent).await;
         }
     }
 
@@ -1064,6 +1064,7 @@ impl ModelService {
             ),
             json_schema,
             pace_ms: pacing.token_pause_ms,
+            duty_percent: pacing.duty_percent,
         };
         resident.st().generations.insert(gen_id);
         self.set_state(ModelState::Generating);
