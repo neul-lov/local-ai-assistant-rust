@@ -90,8 +90,8 @@ that have one, so that the Keychain is not asked for users without a cloud.
   provider takes nothing else.
 * **Groq's free plan is small** (8,000 tokens a minute), so long chats are summarized earlier there, or go to
   the local model.
-* **Qwen2.5-1.5B Q4 weighs about 1.1 GB**, so it fits only just and the process needs more than 1.2 GB.
-  Qwen3.5-0.8B Q4 (about 0.5 GB) is the better tiny model.
+* **Qwen2.5-1.5B Q4 weighs about 1.0 GB** (Q4_K_M). With its context it fits the 1.2 GB limit, but the engine
+  process adds its own memory on top. Qwen3.5-0.8B Q4 (about 0.5 GB) is the better tiny model.
 * Without a tiny model the fixed rules sort requests, and chats get no title.
 * The free plan of Gemini may use what is sent to improve Google's products; the settings say so.
 

@@ -214,6 +214,8 @@ async fn engine_off_stops_everything_stays_off_and_turns_back_on() {
 
     set(&client, "engine.enabled", json!(false)).await;
     wait_for(|| async { !pid_alive(pid) }).await;
+    // The process is gone a moment before the core has noted it.
+    wait_for(|| state_is(&client, "unloaded")).await;
     let off = status(&client).await;
     assert!(off["model"].is_null(), "{off}");
     assert!(off["worker_pid"].is_null(), "{off}");
