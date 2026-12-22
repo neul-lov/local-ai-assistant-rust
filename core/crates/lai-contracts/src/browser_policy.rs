@@ -210,13 +210,14 @@ fn parse_ipv4_whatwg(text: &str) -> Option<u32> {
         if part.is_empty() {
             return None;
         }
-        let (digits, radix) = if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
-            (hex, 16)
-        } else if part.len() > 1 && part.starts_with('0') {
-            (&part[1..], 8)
-        } else {
-            (part, 10)
-        };
+        let (digits, radix) =
+            if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+                (hex, 16)
+            } else if part.len() > 1 && part.starts_with('0') {
+                (&part[1..], 8)
+            } else {
+                (part, 10)
+            };
         if digits.is_empty() {
             // "0x" alone means 0 per the URL spec.
             return Some(0);
@@ -239,7 +240,10 @@ fn parse_ipv4_whatwg(text: &str) -> Option<u32> {
         }
         Some(value)
     };
-    let numbers: Vec<u64> = parts.iter().map(|p| parse_part(p)).collect::<Option<Vec<_>>>()?;
+    let numbers: Vec<u64> = parts
+        .iter()
+        .map(|p| parse_part(p))
+        .collect::<Option<Vec<_>>>()?;
     let last = *numbers.last()?;
     let remaining_bytes = 5 - numbers.len() as u32;
     let limit = 256_u64.checked_pow(remaining_bytes)?;
@@ -847,12 +851,134 @@ fn split(url: &str) -> Result<SplitUrl, PolicyError> {
     Ok(parts)
 }
 
+/// Shared hosting suffixes where the label right in front of the suffix belongs to one user:
+/// `alice.github.io` is Alice's site, not GitHub's. A curated part of the Public Suffix List
+/// (its private section); the full list is not available offline here, so the common hosting,
+/// blog, shop, dynamic DNS and tunnel suffixes are named. Add a suffix here when a host under
+/// it must not share its site with another user's host.
+const SHARED_HOSTING_SUFFIXES: &[&str] = &[
+    // code hosting and static sites
+    "github.io",
+    "githubusercontent.com",
+    "github.dev",
+    "gitlab.io",
+    "bitbucket.io",
+    "codeberg.page",
+    "sourceforge.io",
+    "readthedocs.io",
+    "readthedocs.org",
+    "surge.sh",
+    "neocities.org",
+    "nekoweb.org",
+    "js.org",
+    "webflow.io",
+    "notion.site",
+    "carrd.co",
+    // serverless, app and cloud platforms
+    "pages.dev",
+    "workers.dev",
+    "trycloudflare.com",
+    "netlify.app",
+    "vercel.app",
+    "vercel.dev",
+    "now.sh",
+    "web.app",
+    "firebaseapp.com",
+    "appspot.com",
+    "herokuapp.com",
+    "onrender.com",
+    "fly.dev",
+    "railway.app",
+    "up.railway.app",
+    "glitch.me",
+    "repl.co",
+    "repl.it",
+    "replit.app",
+    "replit.dev",
+    "azurewebsites.net",
+    "cloudfront.net",
+    "s3.amazonaws.com",
+    "storage.googleapis.com",
+    "digitaloceanspaces.com",
+    "deno.dev",
+    // blogs and shops that give each user a subdomain
+    "blogspot.com",
+    "blogspot.kr",
+    "blogspot.co.kr",
+    "blogspot.co.uk",
+    "blogspot.com.au",
+    "blogspot.jp",
+    "blogspot.de",
+    "blogspot.fr",
+    "blogspot.in",
+    "blogspot.ca",
+    "blogspot.tw",
+    "wordpress.com",
+    "tumblr.com",
+    "wixsite.com",
+    "weebly.com",
+    "myshopify.com",
+    "tistory.com",
+    "imweb.me",
+    "modoo.at",
+    "cafe24.com",
+    // dynamic DNS and tunnels
+    "ddns.net",
+    "duckdns.org",
+    "dynu.net",
+    "no-ip.org",
+    "no-ip.com",
+    "no-ip.biz",
+    "hopto.org",
+    "zapto.org",
+    "dyndns.org",
+    "servebeer.com",
+    "ngrok.io",
+    "ngrok.app",
+    "ngrok-free.app",
+    "serveo.net",
+    "localtunnel.me",
+];
+
+/// The longest shared hosting suffix `host` is on (`host` itself counts).
+fn shared_hosting_suffix(host: &str) -> Option<&'static str> {
+    SHARED_HOSTING_SUFFIXES
+        .iter()
+        .copied()
+        .filter(|suffix| {
+            host == *suffix
+                || (host.len() > suffix.len() + 1
+                    && host.ends_with(suffix)
+                    && host.as_bytes()[host.len() - suffix.len() - 1] == b'.')
+        })
+        .max_by_key(|suffix| suffix.len())
+}
+
+/// Whether `host` is a shared hosting name (or under one): the label right under the suffix is
+/// one user's, so a code or a cookie must not reach another user's host on the same suffix.
+pub fn is_shared_hosting(host: &str) -> bool {
+    shared_hosting_suffix(host).is_some()
+}
+
 /// The part of a host that one owner controls: `accounts.google.com` -> `google.com`,
-/// `nid.site.co.kr` -> `site.co.kr`. Addresses and single names stay whole.
+/// `nid.site.co.kr` -> `site.co.kr`, `alice.github.io` -> `alice.github.io` (a shared hosting
+/// name is one user's, not the suffix owner's). Addresses and single names stay whole.
 pub fn site_of(host: &str) -> String {
+    if host.contains(':') || host.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return host.to_string();
+    }
+    if let Some(suffix) = shared_hosting_suffix(host) {
+        if host.len() == suffix.len() {
+            return host.to_string();
+        }
+        let labels: Vec<&str> = host.split('.').collect();
+        // The label right in front of the suffix, and the suffix.
+        let tenant = labels.len().saturating_sub(suffix.split('.').count() + 1);
+        return labels[tenant..].join(".");
+    }
     let labels: Vec<&str> = host.split('.').collect();
     let n = labels.len();
-    if n <= 2 || host.contains(':') || host.chars().all(|c| c.is_ascii_digit() || c == '.') {
+    if n <= 2 {
         return host.to_string();
     }
     let country = labels[n - 1].len() == 2 && labels[n - 2].len() <= 3;
@@ -1262,7 +1388,13 @@ mod tests {
         ] {
             assert!(is_private_host(host), "{host}");
         }
-        for host in ["8.8.8.8", "134744072", "0x08080808", "1.1.1.1", "010.010.010.010"] {
+        for host in [
+            "8.8.8.8",
+            "134744072",
+            "0x08080808",
+            "1.1.1.1",
+            "010.010.010.010",
+        ] {
             assert!(!is_private_host(host), "{host}");
         }
         assert_eq!(parse_ipv4_whatwg("127.1"), Some(0x7f00_0001));
@@ -1338,6 +1470,33 @@ mod tests {
         );
         assert!(adapter.validate(&json!(["file:///"]), true).is_err());
         assert!(limit.validate(&json!(100), true).is_err());
+    }
+
+    #[test]
+    fn a_shared_hosting_name_belongs_to_one_owner() {
+        for (host, site) in [
+            ("alice.github.io", "alice.github.io"),
+            ("www.alice.github.io", "alice.github.io"),
+            ("evil.github.io", "evil.github.io"),
+            ("alice.pages.dev", "alice.pages.dev"),
+            ("api.alice.pages.dev", "alice.pages.dev"),
+            ("alice.netlify.app", "alice.netlify.app"),
+            ("alice.blogspot.com", "alice.blogspot.com"),
+            ("alice.tistory.com", "alice.tistory.com"),
+            ("bucket.s3.amazonaws.com", "bucket.s3.amazonaws.com"),
+            ("a.b.bucket.s3.amazonaws.com", "bucket.s3.amazonaws.com"),
+            ("github.io", "github.io"),
+            ("accounts.google.com", "google.com"),
+            ("nid.site.co.kr", "site.co.kr"),
+        ] {
+            assert_eq!(site_of(host), site, "{host}");
+        }
+        assert_ne!(site_of("alice.github.io"), site_of("evil.github.io"));
+        assert!(is_shared_hosting("alice.github.io"));
+        assert!(is_shared_hosting("pages.dev"));
+        assert!(!is_shared_hosting("github.com"));
+        assert!(!is_shared_hosting("mygithub.io"));
+        assert!(!is_shared_hosting("example.com"));
     }
 
     #[test]

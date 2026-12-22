@@ -229,6 +229,8 @@ struct ConnectAccountView: View {
     private func submit() {
         busy = true
         problem = nil
+        // A new sign-in allows agent tasks to ask for it, as the Settings sheet does
+        // (agentAccess starts true there); each task still needs a fresh approval.
         let payload = LoginsSavePayload(id: existing?.id, name: name.trimmingCharacters(in: .whitespaces), loginURL: url,
                                         username: username, password: password.isEmpty ? nil : password,
                                         agentAccess: existing?.agentAccess ?? true)

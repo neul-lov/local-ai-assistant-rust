@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lai_contracts::base::JsonMap;
-use lai_contracts::browser_policy::{parse_origin, site_of};
+use lai_contracts::browser_policy::{is_shared_hosting, parse_origin, site_of};
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, BufReader};
 use tokio::process::Child;
@@ -132,6 +132,8 @@ impl Step {
 struct Auto {
     /// The site (host suffix) a code may be filled into.
     site: String,
+    /// The host the sign-in page was opened on.
+    host: String,
     login_path: String,
     code: Option<String>,
     code_filled: bool,
@@ -152,9 +154,10 @@ struct Auto {
 }
 
 impl Auto {
-    fn new(site: String, login_path: String) -> Self {
+    fn new(site: String, host: String, login_path: String) -> Self {
         Self {
             site,
+            host,
             login_path,
             code: None,
             code_filled: false,
@@ -190,7 +193,10 @@ impl Auto {
     fn expand(&self) -> bool {
         self.expanded.is_none()
             && self.sent_password.is_some()
-            && matches!(self.step, Step::Choice | Step::Number | Step::Approve | Step::Code)
+            && matches!(
+                self.step,
+                Step::Choice | Step::Number | Step::Approve | Step::Code
+            )
     }
 
     /// Take in what the page showed; `login_origin` is the origin of the sign-in page.
@@ -246,12 +252,7 @@ impl Auto {
             && !flag("captcha")
             && number.is_none()
             && !flag("approve")
-            && signed_in_page(
-                text("origin"),
-                text("path"),
-                login_origin,
-                &self.login_path,
-            );
+            && signed_in_page(text("origin"), text("path"), login_origin, &self.login_path);
         self.settled = if done { self.settled + 1 } else { 0 };
         self.step = if flag("captcha") {
             Step::Captcha
@@ -314,8 +315,21 @@ fn signed_in_page(origin: &str, path: &str, login_origin: &str, login_path: &str
     }
     let path = path.to_lowercase();
     ![
-        "login", "signin", "sign-in", "sign_in", "session", "two-factor", "two_factor", "2fa",
-        "mfa", "otp", "challenge", "verif", "auth", "checkpoint", "device",
+        "login",
+        "signin",
+        "sign-in",
+        "sign_in",
+        "session",
+        "two-factor",
+        "two_factor",
+        "2fa",
+        "mfa",
+        "otp",
+        "challenge",
+        "verif",
+        "auth",
+        "checkpoint",
+        "device",
     ]
     .iter()
     .any(|w| path.contains(w))
@@ -377,8 +391,7 @@ impl LoginWorker {
 
     async fn op_begin(&self, cmd: &JsonMap) -> OpResult<JsonMap> {
         let url = required(cmd, "url")?;
-        let parsed =
-            parse_origin(&url).map_err(|e| WorkerError::new("INVALID", e.to_string()))?;
+        let parsed = parse_origin(&url).map_err(|e| WorkerError::new("INVALID", e.to_string()))?;
         let origin = parsed.to_string();
         let automatic = cmd.get("automatic") == Some(&json!(true));
         let mut window = self.window.lock().await;
@@ -427,7 +440,7 @@ impl LoginWorker {
                     .and_then(|rest| rest.find('/').map(|i| &rest[i..]))
                     .map(|p| p.split(['?', '#']).next().unwrap_or("/"))
                     .unwrap_or("/");
-                Auto::new(site_of(&parsed.host), path.to_string())
+                Auto::new(site_of(&parsed.host), parsed.host.clone(), path.to_string())
             }),
             opened: Instant::now(),
         });
@@ -621,6 +634,8 @@ impl LoginWorker {
         let arguments = json!({
             "origin": window.origin,
             "site": auto.map(|a| a.site.clone()).unwrap_or_default(),
+            "host": auto.map(|a| a.host.clone()).unwrap_or_default(),
+            "shared": auto.is_some_and(|a| is_shared_hosting(&a.host)),
             "username": username,
             "password": password,
             "automatic": auto.is_some(),
@@ -833,19 +848,27 @@ mod tests {
             ("accounts.google.com", "google.com"),
             ("github.com", "github.com"),
             ("nid.site.co.kr", "site.co.kr"),
+            ("alice.github.io", "alice.github.io"),
+            ("www.alice.pages.dev", "alice.pages.dev"),
             ("127.0.0.1", "127.0.0.1"),
             ("localhost", "localhost"),
         ] {
             assert_eq!(site_of(host), site);
         }
+        // Another user's site on the same shared hosting suffix is a different site.
+        assert_ne!(site_of("alice.github.io"), site_of("evil.github.io"));
+        assert_ne!(site_of("alice.pages.dev"), site_of("evil.pages.dev"));
     }
 
     #[test]
     fn only_a_page_past_the_sign_in_counts_as_done() {
-        let github = |path| signed_in_page("https://github.com", path, "https://github.com", "/login");
+        let github =
+            |path| signed_in_page("https://github.com", path, "https://github.com", "/login");
         assert!(github("/") && github("/dashboard"));
         assert!(!github("/login") && !github("/sessions/two-factor/app"));
-        let google = |origin, path| signed_in_page(origin, path, "https://accounts.google.com", "/ServiceLogin");
+        let google = |origin, path| {
+            signed_in_page(origin, path, "https://accounts.google.com", "/ServiceLogin")
+        };
         assert!(google("https://mail.google.com", "/mail/u/0/"));
         assert!(!google("https://accounts.google.com", "/speedbump/x"));
     }
@@ -853,7 +876,11 @@ mod tests {
     #[test]
     fn a_page_that_nothing_matches_is_left_to_the_user() {
         let start = Instant::now();
-        let mut auto = Auto::new("site.example".into(), "/login".into());
+        let mut auto = Auto::new(
+            "site.example".into(),
+            "site.example".into(),
+            "/login".into(),
+        );
         let page = json!({"origin": "https://site.example", "path": "/verify", "ready": true,
                           "message": "Pick one", "choices": ["Text me", "Call me"]});
         auto.update(&page, "https://site.example", start);
