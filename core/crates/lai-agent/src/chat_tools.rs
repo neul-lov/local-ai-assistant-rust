@@ -75,7 +75,8 @@ fn router_prompt(tools: &[String]) -> String {
          Answer {{\"use_tools\": true}} when the message asks for something only these tools can \
          do or know (current information, a web lookup, a page, the time or date, an exact \
          calculation, an action in an app). Answer {{\"use_tools\": false}} for greetings, small \
-         talk, opinions, writing, translation, explanations of general knowledge, or anything \
+         talk, opinions, writing, translation, explanations of general knowledge, connecting or \
+         signing in to an account (the user does that in Settings; no tool can), or anything \
          answerable from the conversation alone.\nReply with the JSON object only.",
         can.join("; ")
     )
@@ -217,7 +218,9 @@ impl ChatTools {
              and a one-sentence answer. The full reply to the user is written afterwards from your \
              tool results, so keep the answer short. Use web_search for anything current; read \
              the most relevant result with web_read when the snippets are not enough. Do not call \
-             tools that are not needed.",
+             tools that are not needed. No tool can connect an account or sign in to a website, and \
+             opening a browser does not help: for that, give the final answer that the user does it \
+             in Settings › Accounts › Website sign-ins.",
         );
         if !earlier.is_empty() {
             context.push_str(&format!(

@@ -39,7 +39,7 @@ use lai_contracts::components::permissions::{Capability, PermissionRequest};
 use lai_contracts::errors::{LaiError, LaiResult};
 use lai_contracts::{json_map, JsonMap, JsonValue};
 
-use crate::args::summarize;
+use crate::args::{summarize, EXTRA_INPUT};
 pub use crate::args::{ArgError, ArgsModel};
 use crate::util::{describe_error, elapsed_ms, panic_message, py_dumps, to_json, truncate_chars};
 
@@ -455,9 +455,23 @@ impl ToolRegistry {
         };
         let normalized = unwrap_echoed_name(name, raw);
         let raw = normalized.as_ref().unwrap_or(raw);
+        let single = drop_duplicates(spec.args_model.json_schema(), raw);
+        let raw = single.as_ref().unwrap_or(raw);
         let args = match spec.args_model.validate(raw) {
             Ok(args) => args,
-            Err(errors) => return Ok(fail(ToolErrorCode::InvalidArguments, &summarize(&errors))),
+            Err(errors) => {
+                let mut message = summarize(&errors);
+                if errors.iter().any(|e| e.msg == EXTRA_INPUT) {
+                    // A small model repeats the call unless it is told what to send instead.
+                    let names = argument_names(spec.args_model.json_schema());
+                    message.push_str(&if names.is_empty() {
+                        format!("; {name} takes no arguments: send {{}}")
+                    } else {
+                        format!("; {name} takes only: {}", names.join(", "))
+                    });
+                }
+                return Ok(fail(ToolErrorCode::InvalidArguments, &message));
+            }
         };
         let timeout = spec.timeout_seconds.min((self.timeout_cap)());
         let timed_out = format!("{name} did not finish within {} s", fmt_g(timeout));
@@ -1548,6 +1562,27 @@ pub fn build_default_tools(registry: &ToolRegistry, memory: Arc<MemoryManager>) 
     Ok(())
 }
 
+fn argument_names(schema: &JsonMap) -> Vec<&str> {
+    match schema.get("properties") {
+        Some(JsonValue::Object(properties)) => properties.keys().map(String::as_str).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Small models also send one value under two names: `{"app": "com.x", "bundle_id": "com.x"}`.
+/// Drop an unknown key only when a known argument has exactly the same text, so nothing the model
+/// asked for is lost and every other unknown field is still rejected.
+fn drop_duplicates(schema: &JsonMap, raw: &JsonMap) -> Option<JsonMap> {
+    let known = argument_names(schema);
+    let mut out = raw.clone();
+    out.retain(|key, value| {
+        known.contains(&key.as_str())
+            || !value.is_string()
+            || !known.iter().any(|k| raw.get(*k) == Some(&*value))
+    });
+    (out.len() != raw.len()).then_some(out)
+}
+
 /// Small models sometimes echo the tool's name inside its arguments: `{"tool": "list_apps"}` or
 /// `{"list_apps": {...}}`. Strip only that echo (never any other key), so the strict argument
 /// check still rejects real unknown fields.
@@ -1661,5 +1696,17 @@ mod tests {
         );
         assert_eq!(super::unwrap_echoed_name("x", &obj(serde_json::json!({"tool": "y", "a": 1}))), None);
         assert_eq!(super::unwrap_echoed_name("x", &obj(serde_json::json!({"x": 1}))), None);
+        let schema = obj(serde_json::json!({"properties": {"bundle_id": {}}}));
+        assert_eq!(
+            super::drop_duplicates(&schema, &obj(serde_json::json!({"app": "a.b", "bundle_id": "a.b"}))),
+            Some(obj(serde_json::json!({"bundle_id": "a.b"})))
+        );
+        for kept in [
+            serde_json::json!({"app": "other", "bundle_id": "a.b"}),
+            serde_json::json!({"app": "a.b"}),
+            serde_json::json!({"force": true, "bundle_id": "a.b"}),
+        ] {
+            assert_eq!(super::drop_duplicates(&schema, &obj(kept)), None);
+        }
     }
 }

@@ -18,6 +18,9 @@ use lai_contracts::{JsonMap, JsonValue};
 
 use crate::util::{char_len, py_float_repr};
 
+/// The message for an unknown key.
+pub const EXTRA_INPUT: &str = "Extra inputs are not permitted";
+
 /// One validation problem: dotted location (`evidence.0.excerpt`, empty for the root) and message.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArgError {
@@ -122,7 +125,7 @@ impl ArgsModel {
         }
         for key in raw.keys() {
             if !properties.contains_key(key) {
-                errors.push(err(&join(loc, key), "Extra inputs are not permitted"));
+                errors.push(err(&join(loc, key), EXTRA_INPUT));
             }
         }
         out
