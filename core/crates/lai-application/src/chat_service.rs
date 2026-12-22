@@ -510,6 +510,60 @@ impl ChatService {
             .await
     }
 
+    /// A turn whose reply the app already knows: stored and sent like any other, without the model.
+    pub async fn send_known<F, Fut>(
+        &self,
+        session_id: Option<Uuid>,
+        text: &str,
+        reply: &str,
+        mut on_delta: F,
+    ) -> LaiResult<ChatReplyPayload>
+    where
+        F: FnMut(Uuid, i64, String) -> Fut + Send,
+        Fut: Future<Output = LaiResult<()>> + Send,
+    {
+        let started = Instant::now();
+        let session = self.session(session_id).await?;
+        let _hold = self.hold(session.id);
+        let mut message_id = None;
+        let mut tokens = vec![0, 0];
+        if (self.persist)() {
+            // As in `send_with_results`: nothing is counted twice, and a stored turn needs its size.
+            tokens = self
+                .context
+                .llm()
+                .count_texts(vec![text.to_string(), reply.to_string()])
+                .await?;
+            tokens.resize(2, 0);
+            self.unsaved
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&session.id);
+            self.store
+                .append(session.id, ChatRole::User, text.to_string(), tokens[0])
+                .await?;
+            let record = self
+                .store
+                .append(session.id, ChatRole::Assistant, reply.to_string(), tokens[1])
+                .await?;
+            message_id = Some(record.id);
+        } else {
+            keep_unsaved(&self.unsaved, session.id, text, reply);
+        }
+        on_delta(session.id, 0, reply.to_string()).await?;
+        Ok(ChatReplyPayload {
+            session_id: session.id,
+            message_id,
+            text: reply.to_string(),
+            finish_reason: FinishReason::Stop,
+            prompt_tokens: 0,
+            completion_tokens: tokens[1],
+            model_id: self.models.status_model_id().unwrap_or_default(),
+            duration_ms: round_to(started.elapsed().as_secs_f64() * 1000.0, 3),
+            tool_task_id: None,
+        })
+    }
+
     /// `send`, with `tool_results` (what tools found for this message, untrusted) shown to the
     /// model after the user's text. Only the user's text is stored as their message; the results
     /// count against the context budget of this reply.

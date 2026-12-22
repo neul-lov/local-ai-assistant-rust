@@ -157,6 +157,7 @@ impl Phase3Handlers {
                     on_task: Some(on_task),
                     scheduler_run_id: None,
                     context: None,
+                    decided: Vec::new(),
                 },
             )
             .await?;

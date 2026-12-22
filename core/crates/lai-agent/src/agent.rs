@@ -16,7 +16,7 @@
 //! the task. Here each task has a cancel signal; the task's future is dropped at its current await
 //! point (as Python's cancellation interrupts it) and the same settling runs afterwards.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -296,6 +296,7 @@ struct Run {
     record: AgentTaskRecord,
     ctx: ToolContext,
     messages: Vec<ChatMessage>,
+    decided: VecDeque<AgentDecision>,
     calls: HashMap<String, i64>,
     error_streak: i64,
     open_seq: Arc<Mutex<Option<i64>>>,
@@ -372,6 +373,9 @@ pub struct StartOptions {
     /// Background for the model that is not the user's request (e.g. the chat's earlier turns
     /// and how to finish): shown before the task, never archived as the user's words.
     pub context: Option<String>,
+    /// First decisions made by the app, not the model (it takes over when they run out). They go
+    /// through the same permissions, limits and records.
+    pub decided: Vec<AgentDecision>,
 }
 
 impl StartOptions {
@@ -419,6 +423,8 @@ struct Inner {
     on_finished: Mutex<Vec<FinishedHook>>,
     /// `StartOptions::context` of tasks that have not started running yet.
     contexts: Mutex<HashMap<Uuid, String>>,
+    /// `StartOptions::decided` of tasks that have not started running yet.
+    decided: Mutex<HashMap<Uuid, VecDeque<AgentDecision>>>,
 }
 
 /// Cancels a task when the waiting caller goes away (`run` / `resume`: cancelling the caller
@@ -486,6 +492,7 @@ impl AgentService {
                 observers: Arc::new(Mutex::new(Vec::new())),
                 on_finished: Mutex::new(Vec::new()),
                 contexts: Mutex::new(HashMap::new()),
+                decided: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -627,6 +634,13 @@ impl AgentService {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(record.id, truncate_chars(&context, 12_000));
+        }
+        if !options.decided.is_empty() {
+            inner
+                .decided
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(record.id, options.decided.into());
         }
         let listeners = self.listeners(options.on_step, options.on_task);
         self.spawn(
@@ -1062,6 +1076,12 @@ impl Inner {
             record: record.clone(),
             ctx,
             messages,
+            decided: self
+                .decided
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&record.id)
+                .unwrap_or_default(),
             calls: HashMap::new(),
             error_streak: 0,
             open_seq,
@@ -1168,19 +1188,23 @@ impl Inner {
                 max_tokens: Some(1024),
                 temperature: Some(0.2),
             };
-            let completion = self.llm.complete(attempt_messages.clone(), options).await?;
-            let decision = match parse_decision(&completion.text) {
-                Ok(decision) => decision,
-                Err(error) => {
-                    last_error = truncate_chars(&error, 500);
-                    attempt_messages.push(ChatMessage::assistant(truncate_chars(
-                        &completion.text,
-                        2000,
-                    )));
-                    attempt_messages.push(ChatMessage::user(format!(
-                        "That reply was invalid ({last_error}). Reply with only the JSON object."
-                    )));
-                    continue;
+            let decision = if let Some(decision) = run.decided.pop_front() {
+                decision
+            } else {
+                let completion = self.llm.complete(attempt_messages.clone(), options).await?;
+                match parse_decision(&completion.text) {
+                    Ok(decision) => decision,
+                    Err(error) => {
+                        last_error = truncate_chars(&error, 500);
+                        attempt_messages.push(ChatMessage::assistant(truncate_chars(
+                            &completion.text,
+                            2000,
+                        )));
+                        attempt_messages.push(ChatMessage::user(format!(
+                            "That reply was invalid ({last_error}). Reply with only the JSON object."
+                        )));
+                        continue;
+                    }
                 }
             };
             let output = to_json(&decision);

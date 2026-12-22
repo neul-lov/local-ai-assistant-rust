@@ -431,18 +431,24 @@ impl RuntimeHandlers {
                 Ok(())
             }
         };
-        let mut reply = self
-            .chat
-            .send_with_results(
-                p.session_id,
-                &p.text,
-                tool_run.as_ref().map(|r| r.results.as_str()),
-                p.overrides,
-                &ctx.client_name,
-                Some(request_id),
-                on_delta,
-            )
-            .await?;
+        let known = tool_run.as_ref().and_then(|r| r.reply.clone());
+        let mut reply = if let Some(known) = known {
+            self.chat
+                .send_known(p.session_id, &p.text, &known, on_delta)
+                .await?
+        } else {
+            self.chat
+                .send_with_results(
+                    p.session_id,
+                    &p.text,
+                    tool_run.as_ref().map(|r| r.results.as_str()),
+                    p.overrides,
+                    &ctx.client_name,
+                    Some(request_id),
+                    on_delta,
+                )
+                .await?
+        };
         reply.tool_task_id = tool_run.map(|r| r.task.id);
         Ok(ServerEnvelope::response(
             request_id,

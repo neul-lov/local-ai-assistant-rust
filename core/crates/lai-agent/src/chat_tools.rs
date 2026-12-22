@@ -17,11 +17,13 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use lai_contracts::chat::{ChatRecord, ChatRole};
-use lai_contracts::components::agent_core::{AgentPhase, AgentTaskRecord, StepStatus};
+use lai_contracts::components::agent_core::{
+    AgentAction, AgentDecision, AgentPhase, AgentTaskRecord, AgentTaskStatus, StepStatus,
+};
 use lai_contracts::components::llm::{CompleteOptions, LanguageModel};
 use lai_contracts::components::model_runtime::ChatMessage;
 use lai_contracts::errors::LaiResult;
-use lai_contracts::JsonValue;
+use lai_contracts::{json_map, JsonMap, JsonValue};
 
 use crate::agent::{AgentService, StartOptions, StepCallback, TaskCallback};
 use crate::util::truncate_chars;
@@ -97,6 +99,50 @@ fn is_about_signing_in(text: &str) -> bool {
             ]))
 }
 
+/// The site of a short, plain request to connect or sign in to an account this app knows. The app
+/// opens its sign-in box for it without asking the model, which may believe an earlier reply in the
+/// chat ("already connected") and do nothing. Anything less plain is left to the model.
+fn site_to_connect(text: &str) -> Option<&'static str> {
+    const SITES: [(&str, &[&str]); 3] = [
+        ("GitHub", &["github", "깃허브", "깃헙"]),
+        ("Google", &["google", "gmail", "구글", "지메일"]),
+        ("Naver", &["naver", "네이버"]),
+    ];
+    const NOT_PLAIN: &[&str] = &[
+        "어떻게", "방법", "왜", "뭐", "무엇", "설명", "차이", "없이", "않", "말고", "안 ", "안돼", "안되", "못", "했", "됐",
+        "됨", "되어", "되나", "돼 있", "돼있", "실패", "오류", "에러", "해제", "끊", "로그아웃", "코드", "만들", "구현",
+        "버튼", "기능", "페이지", "캘린더", "드라이브", "how", "why", "what", "which", "explain", "without", "n't", "not ",
+        "fail", "error", "disconnect", "unlink", "connected", "code", "build", "write", "button", "page",
+        "calendar", "drive", "://",
+    ];
+    let text = text.trim().to_lowercase();
+    let any = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    if text.chars().count() > 60
+        || any(NOT_PLAIN)
+        || !any(&["로그인", "연결", "연동", "sign in", "sign me in", "log in", "log me in", "login", "connect", "link my"])
+    {
+        return None;
+    }
+    let mut named = SITES.iter().filter(|(_, words)| any(words));
+    let (site, _) = named.next()?;
+    named.next().is_none().then_some(*site)
+}
+
+/// The reply to [`site_to_connect`]: what the app did, and nothing it does not know.
+fn box_opened_reply(site: &str, text: &str) -> String {
+    if text.chars().any(|c| ('가'..='힣').contains(&c)) {
+        format!(
+            "{site} 로그인 창을 열었습니다. 비밀번호는 이 대화가 아니라 그 창에만 입력해 주세요. 2차 인증이 필요하면 같은 창에 \
+             표시됩니다.\n\n창이 보이지 않으면 설정 › 계정 › 웹사이트 로그인에서 진행하실 수 있습니다."
+        )
+    } else {
+        format!(
+            "I opened the {site} sign-in box. Type the password only there, not in this chat. If the site asks for a \
+             second step, it appears in the same box.\n\nIf you do not see the box, use Settings › Accounts › Website sign-ins."
+        )
+    }
+}
+
 fn role_name(role: ChatRole) -> &'static str {
     match role {
         ChatRole::User => "User",
@@ -135,6 +181,8 @@ pub struct ToolRun {
     pub task: AgentTaskRecord,
     /// The block appended to the user's text for the reply (untrusted results).
     pub results: String,
+    /// The whole reply, when the app knows it and the model has nothing to add.
+    pub reply: Option<String>,
 }
 
 impl ChatTools {
@@ -229,6 +277,20 @@ impl ChatTools {
             .as_i64()
             .unwrap_or(6)
             .clamp(1, 20);
+        let site = site_to_connect(text).filter(|_| tools.iter().any(|t| t == "connect_account"));
+        let decided = site.map_or_else(Vec::new, |site| {
+            let decision = |action, tool: Option<&str>, arguments, answer| AgentDecision {
+                thought: "The user asked to connect this account.".into(),
+                action,
+                tool: tool.map(Into::into),
+                arguments,
+                answer,
+            };
+            vec![
+                decision(AgentAction::CallTool, Some("connect_account"), json_map! {"site" => site}, None),
+                decision(AgentAction::FinalAnswer, None, JsonMap::new(), Some(box_opened_reply(site, text))),
+            ]
+        });
         let earlier = recent_turns(history, 3_000);
         let mut context = String::from(
             "You are gathering information or taking actions for a chat reply. When the tool \
@@ -237,7 +299,8 @@ impl ChatTools {
              tool results, so keep the answer short. Use web_search for anything current; read \
              the most relevant result with web_read when the snippets are not enough. Do not call \
              tools that are not needed. When the user wants to connect or sign in to an account, \
-             call connect_account with the site's name and then stop; do not open a browser or search the web for it.",
+             call connect_account with the site's name and then stop; do not open a browser or search the web for it. Do so every \
+             time they ask: an earlier reply does not show that an account is connected.",
         );
         if !earlier.is_empty() {
             context.push_str(&format!(
@@ -258,6 +321,7 @@ impl ChatTools {
                     on_task: Some(on_task),
                     scheduler_run_id: None,
                     context: Some(context),
+                    decided,
                 },
             )
             .await?;
@@ -295,7 +359,19 @@ impl ChatTools {
             blocks.push(block);
         }
         let status = task.status.as_str().to_string();
-        let results = if blocks.is_empty() {
+        let opened = task.status == AgentTaskStatus::Succeeded
+            && detail.steps.iter().any(|s| {
+                s.phase == AgentPhase::Execute
+                    && s.tool.as_deref() == Some("connect_account")
+                    && s.status == StepStatus::Completed
+            });
+        let reply = site.filter(|_| opened).map(|site| box_opened_reply(site, text));
+        let results = if blocks.is_empty() && task.status == AgentTaskStatus::Succeeded {
+            "<tool_results status=\"not_used\">\nNo tool was used for this message.\n</tool_results>\n\
+             Answer the message above from what you know. Nothing failed, and nothing was done or checked: do not say \
+             otherwise. If it needs an action or information you do not have, say plainly that you have not done it."
+                .to_string()
+        } else if blocks.is_empty() {
             format!(
                 "<tool_results status=\"{status}\">\nNo tool produced a result{}.\n</tool_results>\n\
                  Answer the message above as well as you can, and say briefly that the tools gave nothing{}.",
@@ -320,7 +396,7 @@ impl ChatTools {
                 crate::agent::today_line()
             )
         };
-        Ok(ToolRun { task, results })
+        Ok(ToolRun { task, results, reply })
     }
 }
 
@@ -370,6 +446,35 @@ mod tests {
         for text in ["안녕", "문장을 자연스럽게 연결해줘", "깃허브가 뭐야?"] {
             assert!(!is_about_signing_in(text), "{text}");
         }
+    }
+
+    #[test]
+    fn only_a_plain_request_opens_the_box_without_the_model() {
+        for (text, site) in [
+            ("내 깃허브 계정 연결해줘", "GitHub"),
+            ("내 깃허브 계정 크로니움 사용해서 연결해줘", "GitHub"),
+            ("지메일 로그인", "Google"),
+            ("네이버 로그인하고 싶어", "Naver"),
+            ("Connect my GitHub account", "GitHub"),
+        ] {
+            assert_eq!(site_to_connect(text), Some(site), "{text}");
+        }
+        for text in [
+            "깃허브 연결 어떻게 해?",
+            "깃허브 연결이 안 돼",
+            "깃허브 연결됐어?",
+            "깃허브 연결 해제해줘",
+            "네이버 로그인 버튼 만들어줘",
+            "구글 캘린더 연동해줘",
+            "네이버랑 구글 로그인해줘",
+            "노션 로그인해줘",
+            "와이파이 연결해줘",
+            "Why can't I log in to GitHub",
+        ] {
+            assert_eq!(site_to_connect(text), None, "{text}");
+        }
+        assert!(box_opened_reply("GitHub", "연결해줘").contains("로그인 창을 열었습니다"));
+        assert!(box_opened_reply("GitHub", "connect").contains("opened the GitHub"));
     }
 
     #[test]
