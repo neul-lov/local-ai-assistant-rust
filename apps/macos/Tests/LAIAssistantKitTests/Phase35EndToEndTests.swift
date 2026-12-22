@@ -83,6 +83,50 @@ struct Phase35EndToEndTests {
         }
     }
 
+    /// Regression: pressing "new chat" again and again must not pile up empty conversations.
+    @Test func repeatedNewChatPressesMakeAtMostOneConversation() async throws {
+        try await withHarness { h in
+            let state = try await h.connectedApp()
+            _ = await state.activate(modelID: try h.modelID(state, "tiny.gguf"), params: Harness.small)
+            let db = h.paths.baseDir.appendingPathComponent("data/lai.sqlite3").path
+            func rows() throws -> Int {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+                p.arguments = ["file:\(db)?mode=ro", "SELECT count(*) FROM memory_sessions"]
+                let out = Pipe(); p.standardOutput = out
+                try p.run(); p.waitUntilExit()
+                let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                return Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? -1
+            }
+            // Empty chat: presses only focus the input.
+            let before = try rows()
+            let focus = state.focusInputRequests
+            for _ in 0..<5 { await state.newSession() }
+            #expect(try rows() == before)
+            #expect(state.focusInputRequests == focus + 5)
+
+            await state.send("안녕하세요")
+            let first = try #require(state.sessionID)
+            let afterChat = try rows()
+            // Rapid presses while the first request is in flight: one new conversation.
+            let presses = (0..<6).map { _ in Task { await state.newSession() } }
+            for press in presses { await press.value }
+            let second = try #require(state.sessionID)
+            #expect(second != first && state.transcript.isEmpty)
+            #expect(try rows() == afterChat + 1)
+            #expect(!state.isStartingNewChat)
+            // And more presses on that empty one change nothing.
+            for _ in 0..<3 { await state.newSession() }
+            #expect(state.sessionID == second)
+            #expect(try rows() == afterChat + 1)
+            // The list shows the conversation with messages, not the empty one.
+            await state.refreshSessions()
+            #expect(state.sessions.map(\.id).contains(first))
+            #expect(!state.sessions.map(\.id).contains(second))
+            #expect(state.lastError == nil, "\(state.lastError ?? "")")
+        }
+    }
+
     @Test func memoryBrowserActions() async throws {
         try await withHarness { h in
             let state = try await h.connectedApp()

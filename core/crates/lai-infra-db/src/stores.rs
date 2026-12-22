@@ -418,6 +418,24 @@ impl ChatStore for SqliteChatStore {
             .await
     }
 
+    async fn has_activity(&self, session_id: Uuid) -> LaiResult<bool> {
+        self.db
+            .run(move |conn| {
+                conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM memory_items WHERE session_id = ?1) \
+                     OR EXISTS (SELECT 1 FROM archive_events WHERE session_id = ?1) \
+                     OR EXISTS (SELECT 1 FROM agent_tasks WHERE session_id = ?1) \
+                     OR EXISTS (SELECT 1 FROM memories WHERE session_id = ?1) \
+                     OR EXISTS (SELECT 1 FROM context_summaries WHERE session_id = ?1) \
+                     OR EXISTS (SELECT 1 FROM handoff_summaries WHERE session_id = ?1)",
+                    [session_id.to_string()],
+                    |r| r.get::<_, bool>(0),
+                )
+                .db()
+            })
+            .await
+    }
+
     async fn rename_session(
         &self,
         session_id: Uuid,

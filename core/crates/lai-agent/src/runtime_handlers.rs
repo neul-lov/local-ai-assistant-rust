@@ -379,6 +379,9 @@ impl RuntimeHandlers {
         let p = expect_payload!(request, ClientMessage::ChatSend)?;
         let request_id = request.request_id;
         let mut tool_run = None;
+        // Keep the conversation marked in use for the whole request (tool run included), so a
+        // "new chat" meanwhile does not hand the same blank conversation out again.
+        let _hold = p.session_id.map(|id| self.chat.hold(id));
         if let Some(chat_tools) = self.chat_tools.as_ref().filter(|c| c.enabled(p.use_tools)) {
             let (session, history) = self
                 .chat
@@ -386,6 +389,9 @@ impl RuntimeHandlers {
                 .await
                 .unwrap_or((None, Vec::new()));
             let session_id = p.session_id.or(session.map(|s| s.id));
+            let _tool_hold = session_id
+                .filter(|_| p.session_id.is_none())
+                .map(|id| self.chat.hold(id));
             match chat_tools.route(&history, &p.text, &ctx.client_name).await {
                 Ok(true) => {
                     let (on_step, on_task) = Phase3Handlers::publishers(request_id, events.clone());

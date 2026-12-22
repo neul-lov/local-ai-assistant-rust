@@ -70,6 +70,14 @@ pub trait ChatStore: Send + Sync {
     async fn set_token_counts(&self, counts: HashMap<i64, i64>) -> LaiResult<()>;
     async fn retire(&self, session_id: Uuid, up_to_item: i64) -> LaiResult<i64>;
     async fn sessions(&self, limit: i64) -> LaiResult<Vec<ChatSessionInfo>>;
+    /// Whether anything at all refers to the session beyond its row: messages, archived events,
+    /// agent tasks, memories or summaries. A store that cannot tell answers from `message_count`.
+    async fn has_activity(&self, session_id: Uuid) -> LaiResult<bool> {
+        Ok(self
+            .session(session_id)
+            .await?
+            .is_some_and(|s| s.message_count > 0))
+    }
     /// `None` if there is no such session.
     async fn rename_session(
         &self,

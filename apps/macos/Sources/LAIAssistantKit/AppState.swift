@@ -56,6 +56,10 @@ public final class AppState {
     private var generationToken: UUID?
     /// True while a new-session or memory-clear transition is in flight (blocks sends).
     private var isResettingConversation = false
+    /// A "new chat" request is in flight (the button is disabled meanwhile).
+    public private(set) var isStartingNewChat = false
+    /// Bumped when the chat input should take keyboard focus (e.g. "new chat" on an empty chat).
+    public private(set) var focusInputRequests = 0
 
     // settings, permissions, memory
     public private(set) var settings: [String: JSONValue] = [:]
@@ -387,14 +391,26 @@ public final class AppState {
         }
     }
 
+    /// Starts a new conversation. When the current one is still empty there is nothing to start:
+    /// the input just takes focus, so repeated presses never create empty conversations.
     public func newSession() async {
+        guard !isStartingNewChat else { return }
+        if transcript.isEmpty && !isGenerating {
+            focusInputRequests += 1
+            return
+        }
+        isStartingNewChat = true
         isResettingConversation = true
-        defer { isResettingConversation = false }
+        defer {
+            isResettingConversation = false
+            isStartingNewChat = false
+        }
         await stopGeneration()
         guard let session = await run({ [connection] in try await connection.call(CoreRequests.ChatNewSession.self, ChatNewSessionPayload()).session }) else { return }
         sessionID = session.id
         transcript = []
         contextStatus = nil
+        focusInputRequests += 1
         await refreshSessions()
     }
 

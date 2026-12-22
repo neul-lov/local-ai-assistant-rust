@@ -71,6 +71,7 @@ struct ChatView: View {
                 .textFieldStyle(.plain)
                 .lineLimit(1...6)
                 .focused($inputFocused)
+                .onChange(of: state.focusInputRequests) { inputFocused = true }
                 .onSubmit(send)
                 .disabled(!state.phase.isConnected)
                 .accessibilityIdentifier("chat.input")
@@ -135,6 +136,7 @@ struct ChatHeader: View {
                 EnginePowerButton(state: state)
                 SessionMenu(state: state)
                 headerButton("square.and.pencil", "New chat") { Task { await state.newSession() } }
+                    .disabled(state.isStartingNewChat)
                 headerButton("list.bullet.rectangle.portrait", "Agent tasks", action: openAgents)
                 headerButton("brain", "Long-term memory", action: openMemory)
                 headerButton("gauge.with.dots.needle.33percent", "Task dashboard", action: openDashboard)
