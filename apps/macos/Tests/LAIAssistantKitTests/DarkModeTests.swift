@@ -56,7 +56,7 @@ struct DarkModeTests {
         await state.setAppearance(.system)
         #expect(NSApplication.shared.appearance == nil)
         #expect(AppearanceSetting.stored(in: d) == .system)
-        #expect(AppearanceSetting.allCases.map(\.label) == ["System", "Light", "Dark"])
+        #expect(AppearanceSetting.allCases.map(\.label) == [L("System"), L("Light"), L("Dark")])
     }
 
     @Test func cautionColourReadsInBothAppearances() {

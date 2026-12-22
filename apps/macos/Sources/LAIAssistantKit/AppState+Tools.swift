@@ -39,7 +39,7 @@ extension AppState {
             webStatus = try await connection.call(ToolsRequests.WebStatus.self)
         } catch ConnectionError.notConnected {
         } catch {
-            lastError = Self.describe(error)
+            report(error)
         }
     }
 

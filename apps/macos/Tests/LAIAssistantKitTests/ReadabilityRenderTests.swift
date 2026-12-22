@@ -77,4 +77,40 @@ struct ReadabilityRenderTests {
             }
         }
     }
+
+    /// Every settings tab with a saved website sign-in, in Korean and English, switched live.
+    @Test func settingsRenderInBothLanguages() async throws {
+        try await withHarness { h in
+            let state = try await h.connectedApp()
+            await state.refreshAll()
+            // No password: this must not touch the real Keychain.
+            #expect(await state.saveLogin(LoginsSavePayload(id: nil, name: "Test site", loginURL: "https://login.example.com/",
+                                                            username: "tester", password: nil, agentAccess: true)))
+            #expect(state.logins?.logins.first?.origin == "https://login.example.com")
+            await state.setEffort(.low)
+            #expect(state.effort == .low)
+
+            let before = Localization.shared.setting
+            defer { Localization.shared.setting = before }
+            for language in [LanguageSetting.korean, .english] {
+                Localization.shared.setting = language
+                let tabs: [(String, AnyView)] = [
+                    ("appearance", AnyView(AppearanceTab(state: state))), ("model", AnyView(ModelSettingsTab(state: state))),
+                    ("tools", AnyView(ToolsTab(state: state))), ("screen", AnyView(ScreenPrivacyTab(state: state))),
+                    ("accounts", AnyView(AccountsTab(state: state))), ("permissions", AnyView(PermissionsTab(state: state))),
+                    ("resources", AnyView(ResourcesTab(state: state))), ("memory", AnyView(MemoryTab(state: state))),
+                    ("scheduled", AnyView(ScheduledTasksTab(state: state))), ("automation", AnyView(AutomationTab(state: state))),
+                    ("startup", AnyView(StartupTab(state: state))), ("dashboard", AnyView(DashboardView(state: state))),
+                    ("chat", AnyView(ChatView(state: state, openDashboard: {}, openSettings: {}))),
+                ]
+                for (name, view) in tabs {
+                    let height: CGFloat = name == "chat" ? 520 : 1100
+                    let size = await Self.render(view.frame(height: height), width: name == "chat" ? 420 : 720, appearance: .aqua, name: "\(language.rawValue)-\(name)")
+                    #expect(size.height > 100)
+                }
+            }
+            for login in state.logins?.logins ?? [] { await state.deleteLogin(login.id) }
+            #expect(state.logins?.logins.isEmpty == true)
+        }
+    }
 }

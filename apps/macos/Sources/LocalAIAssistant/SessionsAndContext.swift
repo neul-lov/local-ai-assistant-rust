@@ -10,7 +10,7 @@ struct SessionMenu: View {
 
     var body: some View {
         Menu {
-            if state.sessions.isEmpty { Text("No conversations yet") }
+            if state.sessions.isEmpty { Text(L("No conversations yet")) }
             ForEach(state.sessions.prefix(30)) { session in
                 Button {
                     Task { await state.switchSession(session.id) }
@@ -24,7 +24,7 @@ struct SessionMenu: View {
             }
             if state.sessionID != nil {
                 Divider()
-                Button("Rename this conversation…") {
+                Button(L("Rename this conversation…")) {
                     title = state.currentSession?.title ?? ""
                     renaming = true
                 }
@@ -35,21 +35,21 @@ struct SessionMenu: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Conversations")
+        .help(L("Conversations"))
         .disabled(!state.phase.isConnected)
         .onAppear { Task { await state.refreshSessions() } }
         .popover(isPresented: $renaming) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Rename conversation").font(.headline)
-                TextField("Title", text: $title)
+                Text(L("Rename conversation")).font(.headline)
+                TextField(L("Title"), text: $title)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 240)
                     .onSubmit(save)
                     .accessibilityIdentifier("session.title")
                 HStack {
                     Spacer()
-                    Button("Cancel") { renaming = false }
-                    Button("Save", action: save).keyboardShortcut(.defaultAction)
+                    Button(L("Cancel")) { renaming = false }
+                    Button(L("Save"), action: save).keyboardShortcut(.defaultAction)
                 }
             }
             .padding(12)
@@ -65,7 +65,7 @@ struct SessionMenu: View {
 
     static func title(_ session: ChatSessionInfo) -> String {
         if let title = session.title, !title.isEmpty { return title }
-        return "Chat · \(session.updatedAt.formatted(date: .abbreviated, time: .shortened))"
+        return L("Chat · \(session.updatedAt.shown(date: .abbreviated, time: .shortened))")
     }
 }
 
@@ -79,8 +79,8 @@ struct ContextGauge: View {
                 ProgressView(value: state.contextFill)
                     .tint(Self.color(status.level))
                     .frame(maxWidth: .infinity)
-                    .accessibilityLabel("Context window use")
-                    .accessibilityValue("\(Int(state.contextFill * 100)) percent")
+                    .accessibilityLabel(L("Context window use"))
+                    .accessibilityValue(L("\(Int(state.contextFill * 100)) percent"))
                 Text("\(status.usedTokens.formatted()) / \(status.limitTokens.formatted())")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -88,11 +88,11 @@ struct ContextGauge: View {
                 if state.isConsolidating {
                     ProgressView().controlSize(.mini)
                 } else {
-                    Button("Consolidate") { Task { await state.consolidateContext() } }
+                    Button(L("Consolidate")) { Task { await state.consolidateContext() } }
                         .buttonStyle(.borderless)
                         .font(.caption)
                         .disabled(state.isGenerating || status.liveMessages < 2)
-                        .help("Summarize older turns and keep what matters as long-term memory")
+                        .help(L("Summarize older turns and keep what matters as long-term memory"))
                 }
             }
             .padding(.horizontal, 12)
@@ -111,10 +111,10 @@ struct ContextGauge: View {
 
     static func breakdown(_ status: ContextStatus) -> String {
         let b = status.breakdown
-        return """
+        return L("""
         System \(b.system) · Summary \(b.summary) · Handoff \(b.handoff) · Memories \(b.memories)
         Tools \(b.tools) · Screen \(b.screen) · History \(b.history) · Reserved for reply \(b.reserve)
-        Level: \(status.level.rawValue) (prepare at \(status.prepareTokens), urgent at \(status.urgentTokens))
-        """
+        Level: \(stateText(status.level.rawValue)) (prepare at \(status.prepareTokens), urgent at \(status.urgentTokens))
+        """)
     }
 }

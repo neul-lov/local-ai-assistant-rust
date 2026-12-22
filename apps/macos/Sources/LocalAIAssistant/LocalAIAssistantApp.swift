@@ -75,7 +75,27 @@ final class WindowManager {
     private var agents: NSWindow?
     private var memory: NSWindow?
 
-    init(state: AppState) { self.state = state }
+    init(state: AppState) {
+        self.state = state
+        followLanguage()
+    }
+
+    /// Renames the open windows when the app's language changes.
+    private func followLanguage() {
+        withObservationTracking { _ = Localization.shared.setting } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.retitle()
+                self?.followLanguage()
+            }
+        }
+    }
+
+    private func retitle() {
+        dashboard?.title = L("Task Dashboard")
+        settings?.title = L("Settings")
+        agents?.title = L("Agent Tasks")
+        memory?.title = L("Long-term Memory")
+    }
 
     func toggleChatPanel() {
         if let panel, panel.isVisible, panel.isKeyWindow {
@@ -113,25 +133,25 @@ final class WindowManager {
     }
 
     func showDashboard() {
-        let window = dashboard ?? makeWindow(title: "Task Dashboard", root: DashboardView(state: state), size: NSSize(width: 560, height: 680))
+        let window = dashboard ?? makeWindow(title: L("Task Dashboard"), root: DashboardView(state: state), size: NSSize(width: 560, height: 680))
         dashboard = window
         present(window)
     }
 
     func showSettings() {
-        let window = settings ?? makeWindow(title: "Settings", root: SettingsView(state: state), size: NSSize(width: 620, height: 520))
+        let window = settings ?? makeWindow(title: L("Settings"), root: SettingsView(state: state), size: NSSize(width: 620, height: 520))
         settings = window
         present(window)
     }
 
     func showAgents() {
-        let window = agents ?? makeWindow(title: "Agent Tasks", root: AgentView(state: state), size: NSSize(width: 760, height: 560))
+        let window = agents ?? makeWindow(title: L("Agent Tasks"), root: AgentView(state: state), size: NSSize(width: 760, height: 560))
         agents = window
         present(window)
     }
 
     func showMemory() {
-        let window = memory ?? makeWindow(title: "Long-term Memory", root: MemoryView(state: state), size: NSSize(width: 780, height: 580))
+        let window = memory ?? makeWindow(title: L("Long-term Memory"), root: MemoryView(state: state), size: NSSize(width: 780, height: 580))
         memory = window
         present(window)
     }
@@ -249,7 +269,7 @@ struct MenuBarContent: View {
                 Text(controller.state.phase.label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 AppearanceMenu(state: controller.state)
-                Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.borderless).font(.caption)
+                Button(L("Quit")) { NSApp.terminate(nil) }.buttonStyle(.borderless).font(.caption)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -263,7 +283,7 @@ struct AppearanceMenu: View {
 
     var body: some View {
         Menu {
-            Picker("Appearance", selection: Binding(
+            Picker(L("Appearance"), selection: Binding(
                 get: { state.appearance },
                 set: { choice in Task { await state.setAppearance(choice) } }
             )) {
@@ -278,7 +298,7 @@ struct AppearanceMenu: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Appearance: \(state.appearance.label)")
-        .accessibilityLabel("Appearance")
+        .help(L("Appearance: \(state.appearance.label)"))
+        .accessibilityLabel(L("Appearance"))
     }
 }

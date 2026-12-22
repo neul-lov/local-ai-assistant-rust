@@ -162,6 +162,11 @@ public func settingText(_ key: String, _ english: String) -> String {
     Localization.shared.isKorean ? KoreanText.settings[key] ?? english : english
 }
 
+/// What an agent tool does. The core describes tools in English, for the model.
+public func toolText(_ name: String, _ english: String) -> String {
+    Localization.shared.isKorean ? KoreanText.tools[name] ?? english : english
+}
+
 extension KoreanText {
     struct Pattern: @unchecked Sendable {
         let regex: NSRegularExpression

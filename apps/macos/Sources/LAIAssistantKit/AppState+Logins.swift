@@ -7,9 +7,9 @@ public enum EffortLevel: String, CaseIterable, Sendable {
 
     public var label: String {
         switch self {
-        case .low: L("Low effort")
-        case .medium: L("Medium effort")
-        case .high: L("High effort")
+        case .low: L("Low")
+        case .medium: L("Medium")
+        case .high: L("High")
         }
     }
 
@@ -38,7 +38,7 @@ extension AppState {
         } catch ConnectionError.notConnected {
             // shown through `phase`
         } catch {
-            lastError = Self.describe(error)
+            report(error)
         }
     }
 

@@ -89,12 +89,12 @@ struct ViewRenderingTests {
             #expect(panel.isVisible)
             windows.showDashboard()
             windows.showSettings()
-            #expect(NSApp.windows.contains { $0.title == "Task Dashboard" && $0.isVisible })
-            #expect(NSApp.windows.contains { $0.title == "Settings" && $0.isVisible })
+            #expect(NSApp.windows.contains { $0.title == L("Task Dashboard") && $0.isVisible })
+            #expect(NSApp.windows.contains { $0.title == L("Settings") && $0.isVisible })
             windows.showAgents()
             windows.showMemory()
-            #expect(NSApp.windows.contains { $0.title == "Agent Tasks" && $0.isVisible })
-            #expect(NSApp.windows.contains { $0.title == "Long-term Memory" && $0.isVisible })
+            #expect(NSApp.windows.contains { $0.title == L("Agent Tasks") && $0.isVisible })
+            #expect(NSApp.windows.contains { $0.title == L("Long-term Memory") && $0.isVisible })
 
             // Close everything, as the user would.
             for window in NSApp.windows where window.isVisible { window.close() }

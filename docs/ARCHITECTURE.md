@@ -324,6 +324,31 @@ LocalAIAssistant.app ──IPC (Unix socket + token)──▶ lai-core     (the 
   every table; `scripts/verify.sh` runs all checks; `.github/workflows` run them on Linux for every push
   and on macOS by hand or for a `v*` tag.
 
+## Website sign-ins, effort and app language (Rust only)
+
+**Website sign-ins** (`logins.*`, `lai-agent/src/logins.rs`). The user signs in in a visible Chromium
+window (`lai-core browser-login-worker`), one at a time, in an off-the-record browser context.
+
+- The password and the session cookies are Keychain items; the database (`site_logins`) holds only
+  name, address, user name and times. No message, log, audit event or tool result carries a
+  password, and `LoginsSavePayload` prints without it.
+- The password goes from the Keychain to the window worker only, which types it into a sign-in form
+  only when the page's origin is exactly the saved one, in an isolated world, then drops it.
+- An agent task calls `browser_use_login`; after a confirmed approval for that task the site's
+  cookies are placed in the task's own headless context. The model sees the account's name, never
+  the password or the cookies.
+- No detection is evaded: a site may refuse a controlled browser (Google often does). For Gmail and
+  Calendar the OAuth link of Phase 6 is the reliable way.
+
+**Effort** (`inference.effort`: low / medium / high). The engine worker rests after each step in
+proportion to that step's own time (duty 30 / 60 / 100 %), so average GPU and CPU load really
+falls and replies take longer. The reply itself is the same. It combines with the governor's
+pacing and applies to a running reply.
+
+**App language** (Settings › Appearance). Swift texts go through `L("…")`; `KoreanText.swift` holds
+the Korean for interface, core messages, states, settings and tools. Texts without an entry stay
+English, and a test fails when an `L` text has none.
+
 ## Data locations (`<base>` = `LAI_BASE_DIR` or `~/Library/Application Support/LocalAIAssistant`)
 
 | Path | Mode | Content |

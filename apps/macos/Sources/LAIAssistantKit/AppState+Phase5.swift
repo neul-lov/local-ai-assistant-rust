@@ -10,7 +10,7 @@ extension AppState {
         } catch ConnectionError.notConnected {
             // shown through `phase`
         } catch {
-            lastError = Self.describe(error)
+            report(error)
         }
     }
 

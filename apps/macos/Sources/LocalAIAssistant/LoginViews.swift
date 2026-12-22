@@ -259,7 +259,7 @@ struct EffortMenu: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .disabled(!state.phase.isConnected)
-        .help(L("\(state.effort.label): lower effort uses less GPU and CPU and answers more slowly"))
+        .help(L("Effort: \(state.effort.label). Lower effort uses less GPU and CPU and answers more slowly"))
         .accessibilityLabel(L("Effort: \(state.effort.label)"))
         .accessibilityIdentifier("chat.effort")
     }

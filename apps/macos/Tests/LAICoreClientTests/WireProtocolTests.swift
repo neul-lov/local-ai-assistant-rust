@@ -127,6 +127,19 @@ struct WireProtocolTests {
         }
     }
 
+    /// Without a Chromium on the Mac the core reports no backend; the app must stay connected.
+    @Test func browserStatusWithoutABrowserDecodes() throws {
+        var object = try Repo.jsonObject(Repo.example("browser.sessions_result"))
+        var payload = object["payload"] as! [String: Any]
+        var status = payload["status"] as! [String: Any]
+        status["available"] = false
+        status["backend"] = NSNull()
+        status["executable"] = NSNull()
+        payload["status"] = status
+        object["payload"] = payload
+        _ = try WireJSON.decoder().decode(ServerEnvelope.self, from: try Repo.data(object))
+    }
+
     @Test func rejectsEmptyPayloadWithContent() throws {
         var object = try Repo.jsonObject(Repo.example("system.health"))
         object["payload"] = ["x": 1]

@@ -15,12 +15,12 @@ public enum ConnectionPhase: Equatable, Sendable {
 
     public var label: String {
         switch self {
-        case .idle: "Not started"
-        case .launching: "Starting the core…"
-        case .connecting: "Connecting…"
-        case .connected(let version): "Connected (core \(version))"
-        case .reconnecting(let attempt, let reason): "Reconnecting (attempt \(attempt)): \(reason)"
-        case .stopped: "Stopped"
+        case .idle: L("Not started")
+        case .launching: L("Starting the core…")
+        case .connecting: L("Connecting…")
+        case .connected(let version): L("Connected (core \(version))")
+        case .reconnecting(let attempt, let reason): L("Reconnecting (attempt \(attempt)): \(reason)")
+        case .stopped: L("Stopped")
         }
     }
 }
@@ -34,10 +34,10 @@ public enum ConnectionError: Error, Equatable, CustomStringConvertible {
 
     public var description: String {
         switch self {
-        case .notConnected: "not connected to the core"
-        case .agentNeedsApproval: "allow LocalAIAssistant in System Settings › General › Login Items to start the core"
-        case .agentNotFound: "the core's LaunchAgent is missing from the app bundle; reinstall the app"
-        case .coreNotFound: "core not found; build it (`cd core && cargo build --release`), set LAI_CORE_BINARY or LAI_REPO_ROOT, or start `lai-core serve`"
+        case .notConnected: L("not connected to the core")
+        case .agentNeedsApproval: L("allow LocalAIAssistant in System Settings › General › Login Items to start the core")
+        case .agentNotFound: L("the core's LaunchAgent is missing from the app bundle; reinstall the app")
+        case .coreNotFound: L("core not found; build it (`cd core && cargo build --release`), set LAI_CORE_BINARY or LAI_REPO_ROOT, or start `lai-core serve`")
         }
     }
 }

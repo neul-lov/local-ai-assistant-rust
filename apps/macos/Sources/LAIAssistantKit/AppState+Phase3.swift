@@ -38,7 +38,7 @@ extension AppState {
         } catch CoreClientError.remote(let remote) where remote.code == .notFound || remote.code == .conflict {
             contextStatus = nil  // no model loaded yet, or the session is gone
         } catch {
-            lastError = Self.describe(error)
+            report(error)
         }
     }
 

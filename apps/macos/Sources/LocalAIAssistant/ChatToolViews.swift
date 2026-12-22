@@ -33,18 +33,18 @@ struct ToolActivityView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Tools used: \(summary)")
+                .accessibilityLabel(L("Tools used: \(summary)"))
                 Spacer(minLength: 4)
                 if line.streaming {
                     // Always visible while tools may act: stops the reply and every tool it runs.
                     Button(role: .destructive) {
                         state.cancelGeneration()
                     } label: {
-                        Label(controlsApps ? "Stop controlling" : "Stop", systemImage: "stop.fill")
+                        Label(controlsApps ? L("Stop controlling") : L("Stop"), systemImage: "stop.fill")
                             .font(.caption.weight(.semibold))
                     }
                     .controlSize(.small)
-                    .help("Stop the reply and every tool it is running")
+                    .help(L("Stop the reply and every tool it is running"))
                     .accessibilityIdentifier("chat.tools.stop")
                 }
             }
@@ -56,7 +56,7 @@ struct ToolActivityView: View {
                     if steps.isEmpty, line.streaming {
                         HStack(spacing: 6) {
                             ProgressView().controlSize(.mini)
-                            Text("Choosing tools…").font(.caption).foregroundStyle(.secondary)
+                            Text(L("Choosing tools…")).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -75,9 +75,9 @@ struct ToolActivityView: View {
 
     private var summary: String {
         let count = steps.count
-        if count == 0 { return line.streaming ? "Using tools" : "No tools were needed" }
+        if count == 0 { return line.streaming ? L("Using tools") : L("No tools were needed") }
         let names = Array(Set(steps.compactMap { ToolStepRow.shortName($0.detail.tool ?? "") })).sorted()
-        return "\(count) tool step\(count == 1 ? "" : "s") · " + names.joined(separator: ", ")
+        return (count == 1 ? L("1 tool step") : L("\(count) tool steps")) + " · " + names.joined(separator: ", ")
     }
 }
 
@@ -90,7 +90,7 @@ struct ToolStepRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.caption).lineLimit(2)
                 if let error = step.detail.error, step.status != .completed {
-                    Text(error).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Text(coreText(error)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
         }
@@ -117,33 +117,33 @@ struct ToolStepRow: View {
     var title: String {
         let tool = step.detail.tool ?? ""
         switch tool {
-        case "web_search": return "Searched the web for “\(arg("query") ?? "")”"
+        case "web_search": return L("Searched the web for “\(arg("query") ?? "")”")
         case "web_read":
             let url = arg("url").flatMap { URL(string: $0)?.host() } ?? arg("url") ?? ""
-            return "Read a page on \(url)"
-        case "current_time": return "Checked the time"
-        case "calculator": return "Calculated \(arg("expression") ?? "")"
-        case "memory_search": return "Searched long-term memory for “\(arg("query") ?? "")”"
-        case "list_apps": return "Listed apps"
-        case "open_app": return "Opened \(arg("app") ?? arg("bundle_id") ?? "an app")"
-        case "create_note": return "Created a note"
-        case "ui_snapshot": return "Read the window of \(arg("app") ?? "an app")"
-        case "ui_click": return "Clicked in \(arg("app") ?? "an app")"
-        case "ui_type": return "Typed into \(arg("app") ?? "an app")"
-        case "ui_key": return "Pressed \(arg("key") ?? "a key") in \(arg("app") ?? "an app")"
-        case "ui_scroll": return "Scrolled in \(arg("app") ?? "an app")"
+            return L("Read a page on \(url)")
+        case "current_time": return L("Checked the time")
+        case "calculator": return L("Calculated \(arg("expression") ?? "")")
+        case "memory_search": return L("Searched long-term memory for “\(arg("query") ?? "")”")
+        case "list_apps": return L("Listed apps")
+        case "open_app": return L("Opened \(arg("app") ?? arg("bundle_id") ?? L("an app"))")
+        case "create_note": return L("Created a note")
+        case "ui_snapshot": return L("Read the window of \(arg("app") ?? L("an app"))")
+        case "ui_click": return L("Clicked in \(arg("app") ?? L("an app"))")
+        case "ui_type": return L("Typed into \(arg("app") ?? L("an app"))")
+        case "ui_key": return L("Pressed \(arg("key") ?? L("a key")) in \(arg("app") ?? L("an app"))")
+        case "ui_scroll": return L("Scrolled in \(arg("app") ?? L("an app"))")
         default: return tool.replacingOccurrences(of: "_", with: " ")
         }
     }
 
     static func shortName(_ tool: String) -> String? {
         switch tool {
-        case "web_search", "web_read": "web"
-        case "memory_search": "memory"
-        case "current_time": "time"
-        case "calculator": "calculator"
-        case "list_apps", "open_app", "create_note": "apps"
-        case let t where t.hasPrefix("ui_"): "computer control"
+        case "web_search", "web_read": L("web")
+        case "memory_search": L("memory")
+        case "current_time": L("time")
+        case "calculator": L("calculator")
+        case "list_apps", "open_app", "create_note": L("apps")
+        case let t where t.hasPrefix("ui_"): L("computer control")
         default: tool.isEmpty ? nil : tool
         }
     }

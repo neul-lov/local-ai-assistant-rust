@@ -198,16 +198,21 @@ public final class AppState {
             let value = try await work()
             return value
         } catch {
-            lastError = Self.describe(error)
+            report(error)
             return nil
         }
     }
 
     public static func describe(_ error: Error) -> String {
         if case CoreClientError.remote(let payload) = error {
-            return payload.message + (payload.retryable ? " (try again)" : "")
+            return coreText(payload.message) + (payload.retryable ? " " + L("(try again)") : "")
         }
-        return String(describing: error)
+        return coreText(String(describing: error))
+    }
+
+    /// Shows an error, unless the request was only cancelled because its view closed.
+    func report(_ error: Error) {
+        if !Task.isCancelled { lastError = Self.describe(error) }
     }
 
     public func clearError() { lastError = nil }
@@ -244,7 +249,7 @@ public final class AppState {
         } catch ConnectionError.notConnected {
             // shown through `phase`
         } catch {
-            lastError = Self.describe(error)
+            report(error)
         }
     }
 
@@ -544,7 +549,7 @@ public final class AppState {
                 if cancelled { $0.finishReason = .cancelled }
             }
             if !cancelled {
-                lastError = Self.describe(error)
+                report(error)
                 transcript.append(ChatLine(role: .notice, text: Self.describe(error)))
             }
             if transcript.last(where: { $0.id == replyID })?.text.isEmpty == true && !cancelled {
