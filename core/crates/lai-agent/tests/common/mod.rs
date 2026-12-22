@@ -154,6 +154,7 @@ impl AgentStore for MemAgentStore {
             updated_at: now,
             finished_at: None,
             scheduler_run_id,
+            local_only: false,
         };
         self.state
             .lock()
@@ -231,6 +232,13 @@ impl AgentStore for MemAgentStore {
             task.finished_at = status.is_terminal().then_some(now);
         }
         Ok(task.clone())
+    }
+
+    async fn mark_local_only(&self, task_id: Uuid) -> LaiResult<()> {
+        if let Some(task) = self.state.lock().unwrap().tasks.get_mut(&task_id) {
+            task.local_only = true;
+        }
+        Ok(())
     }
 
     async fn mark_tainted(&self, task_id: Uuid) -> LaiResult<()> {

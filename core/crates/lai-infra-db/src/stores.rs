@@ -127,7 +127,7 @@ fn session_row(conn: &Connection, session_id: &str) -> LaiResult<Option<ChatSess
     let row = conn
         .query_row(
             "SELECT s.id, s.title, s.created_at, s.updated_at, \
-             (SELECT count(*) FROM memory_items i WHERE i.session_id = s.id) \
+             (SELECT count(*) FROM memory_items i WHERE i.session_id = s.id), s.local_only \
              FROM memory_sessions s WHERE s.id = ?",
             [session_id],
             |r| {
@@ -137,18 +137,20 @@ fn session_row(conn: &Connection, session_id: &str) -> LaiResult<Option<ChatSess
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, i64>(4)?,
+                    r.get::<_, bool>(5)?,
                 ))
             },
         )
         .optional()
         .db()?;
-    row.map(|(id, title, created_at, updated_at, count)| {
+    row.map(|(id, title, created_at, updated_at, count, local_only)| {
         Ok(ChatSessionInfo {
             id: parse_uuid(&id)?,
             title,
             created_at: parse_ts(&created_at)?,
             updated_at: parse_ts(&updated_at)?,
             message_count: count,
+            local_only,
         })
     })
     .transpose()
@@ -196,6 +198,53 @@ impl ChatStore for SqliteChatStore {
     async fn session(&self, session_id: Uuid) -> LaiResult<Option<ChatSessionInfo>> {
         self.db
             .run(move |conn| session_row(conn, &session_id.to_string()))
+            .await
+    }
+
+    async fn mark_local_only(&self, session_id: Uuid) -> LaiResult<()> {
+        // Migration 0011's triggers carry the mark to the memories taken from the conversation.
+        self.db
+            .run(move |conn| {
+                transaction(conn, |conn| {
+                    let id = session_id.to_string();
+                    conn.execute(
+                        "UPDATE memory_sessions SET local_only = 1 WHERE id = ? AND local_only = 0",
+                        [&id],
+                    )
+                    .db()?;
+                    let marked: Option<bool> = conn
+                        .query_row(
+                            "SELECT local_only FROM memory_sessions WHERE id = ?",
+                            [&id],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .db()?;
+                    match marked {
+                        Some(true) => Ok(()),
+                        Some(false) => Err(LaiError::internal("the local-only mark was not stored")),
+                        None => Err(LaiError::not_found("chat session not found")
+                            .detail("session_id", id)),
+                    }
+                })
+            })
+            .await
+    }
+
+    async fn set_auto_title(&self, session_id: Uuid, title: String) -> LaiResult<bool> {
+        self.db
+            .run(move |conn| {
+                transaction(conn, |conn| {
+                    // `updated_at` stays: a title is not a new message.
+                    let n = conn
+                        .execute(
+                            "UPDATE memory_sessions SET title = ? WHERE id = ? AND title IS NULL",
+                            params![title, session_id.to_string()],
+                        )
+                        .db()?;
+                    Ok(n > 0)
+                })
+            })
             .await
     }
 

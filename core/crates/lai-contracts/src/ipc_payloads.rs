@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::base::{JsonMap, JsonValue, Timestamp};
 use crate::chat::{ChatRecord, ChatSessionInfo, MemoryStats};
+use crate::components::routing::{RouteTaken, RoutingStatus};
 use crate::components::accounts::{AccountInfo, AccountProvider};
 use crate::components::agent_core::{
     AgentPhase, AgentStepDetail, AgentTaskDetail, AgentTaskRecord, AgentTaskStatus, StepStatus,
@@ -136,6 +137,9 @@ pub struct ChatSendPayload {
     /// Omitted: the `chat.tools_enabled` setting decides; `false` never uses tools.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_tools: Option<bool>,
+    /// `true` keeps this message, and from now on its conversation, on this Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_only: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -161,6 +165,9 @@ pub struct ChatReplyPayload {
     /// with this request's id).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_task_id: Option<Uuid>,
+    /// Which model answered. Omitted when no model was needed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<RouteTaken>,
 }
 
 fn d_history_limit() -> i64 {
@@ -334,6 +341,9 @@ pub struct DashboardSnapshotPayload {
     pub health: OverallHealth,
     pub suspended: bool,
     pub generated_at: Timestamp,
+    /// Omitted by a core without hybrid routing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<RoutingStatus>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -388,6 +398,9 @@ pub struct AgentRunPayload {
     /// 1..=100.
     #[serde(default)]
     pub max_steps: Option<i64>,
+    /// `true` keeps the task's model calls on this Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_only: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -910,6 +923,50 @@ pub struct WebStatusPayload {
     pub brave_key_saved: bool,
     #[serde(default)]
     pub searxng_url: Option<String>,
+}
+
+// --------------------------------------------------------------------------- hybrid routing
+
+/// `routing.set_key`: the API key of a cloud provider (`key` null removes it). Stored only in the
+/// Keychain, and sent only to that provider's address.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoutingSetKeyPayload {
+    /// `groq`, `openrouter`, `gemini` or `custom`.
+    pub provider: String,
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+impl std::fmt::Debug for RoutingSetKeyPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RoutingSetKeyPayload")
+            .field("provider", &self.provider)
+            .field("key", &self.key.as_ref().map(|_| "***"))
+            .finish()
+    }
+}
+
+/// `chat.presence`: whether a chat window is open. Open warms the tiny model up; closed frees its
+/// memory at once.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatPresencePayload {
+    pub open: bool,
+}
+
+/// `chat.set_local_only`: keep this conversation on this Mac from now on (one way).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatSessionRefPayload {
+    pub session_id: Uuid,
+}
+
+/// `routing.status` / `routing.set_key` / `chat.presence` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoutingStatusPayload {
+    pub status: RoutingStatus,
 }
 
 // --------------------------------------------------------------------------- website sign-ins

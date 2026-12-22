@@ -847,7 +847,7 @@ impl ConsolidationService {
                     10.max(cap.div_euclid(6)),
                 )),
             ];
-            match self.ask(prompt).await {
+            match self.ask(prompt, run.session_id).await {
                 None => {
                     fallback = true;
                     summary = Self::fallback_summary(&summary, batch);
@@ -900,13 +900,15 @@ impl ConsolidationService {
             .await
     }
 
-    async fn ask(&self, prompt: Vec<ChatMessage>) -> Option<Extraction> {
+    async fn ask(&self, prompt: Vec<ChatMessage>, session_id: Uuid) -> Option<Extraction> {
         let mut messages = prompt.clone();
         for _ in 0..=EXTRACT_RETRIES {
             let options = CompleteOptions {
                 json_schema: Some(EXTRACT_SCHEMA.clone()),
                 max_tokens: Some(EXTRACT_MAX_TOKENS),
                 temperature: Some(0.1),
+                // Asked for every call: the conversation can become local-only at any time.
+                route: self.context.route_hint(session_id).await,
                 ..CompleteOptions::new(SYSTEM_PRINCIPAL_NAME, "Consolidating memory")
             };
             let completion = match self.context.llm().complete(messages, options).await {

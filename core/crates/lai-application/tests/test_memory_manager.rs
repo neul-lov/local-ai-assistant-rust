@@ -216,6 +216,7 @@ impl MemoryTx for Tx {
                 last_accessed_at: None,
                 access_count: 0,
                 sources: Vec::new(),
+                local_only: false,
             },
             content_norm: new.content_norm,
             versions: Vec::new(),

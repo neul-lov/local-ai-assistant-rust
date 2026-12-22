@@ -14,5 +14,6 @@ pub mod model_runtime;
 pub mod native_ui;
 pub mod permissions;
 pub mod resources;
+pub mod routing;
 pub mod scheduler;
 pub mod screen;

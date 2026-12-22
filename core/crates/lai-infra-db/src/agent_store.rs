@@ -21,7 +21,7 @@ use crate::sql::{
 const TASK_COLS: &str =
     "id, session_id, goal, status, allowed_tools, max_steps, step_count, tool_calls, tainted, \
     answer, error_code, error, requested_by, resume_count, created_at, updated_at, finished_at, \
-    scheduler_run_id";
+    scheduler_run_id, local_only";
 const TERMINAL: [&str; 3] = ["cancelled", "succeeded", "failed"];
 
 struct TaskRow {
@@ -43,6 +43,7 @@ struct TaskRow {
     updated_at: String,
     finished_at: Option<String>,
     scheduler_run_id: Option<String>,
+    local_only: bool,
 }
 
 fn task_row(r: &Row<'_>) -> rusqlite::Result<TaskRow> {
@@ -65,6 +66,7 @@ fn task_row(r: &Row<'_>) -> rusqlite::Result<TaskRow> {
         updated_at: r.get(15)?,
         finished_at: r.get(16)?,
         scheduler_run_id: r.get(17)?,
+        local_only: r.get(18)?,
     })
 }
 
@@ -90,6 +92,7 @@ fn task(row: TaskRow) -> LaiResult<AgentTaskRecord> {
         updated_at: parse_ts(&row.updated_at)?,
         finished_at: parse_ts_opt(row.finished_at)?,
         scheduler_run_id: parse_uuid_opt(row.scheduler_run_id)?,
+        local_only: row.local_only,
     })
 }
 
@@ -337,6 +340,26 @@ impl AgentStore for SqliteAgentStore {
                     )
                     .db()?;
                     Ok(())
+                })
+            })
+            .await
+    }
+
+    async fn mark_local_only(&self, task_id: Uuid) -> LaiResult<()> {
+        // Migration 0011's triggers carry the mark to the task's conversation and memories.
+        self.db
+            .run(move |conn| {
+                transaction(conn, |conn| {
+                    conn.execute(
+                        "UPDATE agent_tasks SET local_only = 1 WHERE id = ? AND local_only = 0",
+                        [task_id.to_string()],
+                    )
+                    .db()?;
+                    if get(conn, task_id)?.local_only {
+                        Ok(())
+                    } else {
+                        Err(LaiError::internal("the local-only mark was not stored"))
+                    }
                 })
             })
             .await

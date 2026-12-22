@@ -36,6 +36,10 @@ pub struct ChatSessionInfo {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub message_count: i64,
+    /// This conversation never goes to a cloud model: the user marked it, or screen, account or
+    /// other private content came into it. Set once, never taken back.
+    #[serde(default)]
+    pub local_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,6 +82,10 @@ pub trait ChatStore: Send + Sync {
             .await?
             .is_some_and(|s| s.message_count > 0))
     }
+    /// Keep the conversation on this Mac from now on (one way). Memories taken from it follow.
+    async fn mark_local_only(&self, session_id: Uuid) -> LaiResult<()>;
+    /// Give an untitled conversation a title; `false` when it has one already (or is gone).
+    async fn set_auto_title(&self, session_id: Uuid, title: String) -> LaiResult<bool>;
     /// `None` if there is no such session.
     async fn rename_session(
         &self,

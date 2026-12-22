@@ -903,6 +903,7 @@ dependencies = [
  "lai-contracts",
  "lai-infra-accounts",
  "lai-infra-browser",
+ "lai-infra-cloud",
  "lai-infra-db",
  "lai-infra-ipc",
  "lai-infra-models",
@@ -951,6 +952,21 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "lai-infra-cloud"
+version = "0.2.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "lai-contracts",
+ "log",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "url",
  "uuid",
 ]
 

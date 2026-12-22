@@ -13,6 +13,7 @@ use tokio::sync::watch;
 
 use lai_contracts::components::llm::{CompleteOptions, Completion, LanguageModel};
 use lai_contracts::components::model_runtime::ChatMessage;
+use lai_contracts::components::routing::RouteHint;
 use lai_contracts::errors::LaiResult;
 
 /// A reply computed from the prompt and the JSON schema (if any).
@@ -49,6 +50,7 @@ pub struct Call {
     pub messages: Vec<ChatMessage>,
     pub schema: Option<String>,
     pub title: String,
+    pub route: RouteHint,
 }
 
 /// `asyncio.Event`.
@@ -163,6 +165,7 @@ impl LanguageModel for ScriptedLm {
             messages: messages.clone(),
             schema: options.json_schema.clone(),
             title: options.title.clone(),
+            route: options.route,
         });
         self.entered.set();
         let gate = self.gate.lock().unwrap().clone();

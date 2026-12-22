@@ -2424,6 +2424,18 @@
           "title": "Prompt Tokens",
           "type": "integer"
         },
+        "route": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RouteTaken"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Which model answered. Omitted when no model was needed."
+        },
         "session_id": {
           "format": "uuid",
           "title": "Session Id",
@@ -2512,6 +2524,12 @@
           "format": "uuid",
           "title": "Id",
           "type": "string"
+        },
+        "local_only": {
+          "default": false,
+          "description": "This conversation never goes to a cloud model. Set once, never taken back.",
+          "title": "Local Only",
+          "type": "boolean"
         },
         "message_count": {
           "minimum": 0,
@@ -2651,6 +2669,88 @@
         "payload"
       ],
       "title": "ChatSessionsResultResponse",
+      "type": "object"
+    },
+    "CloudFailure": {
+      "enum": [
+        "offline",
+        "timeout",
+        "rate_limited",
+        "too_large",
+        "server_error",
+        "auth",
+        "rejected",
+        "bad_response"
+      ],
+      "title": "CloudFailure",
+      "type": "string"
+    },
+    "CloudState": {
+      "enum": [
+        "ready",
+        "off",
+        "not_configured",
+        "cooling_down"
+      ],
+      "title": "CloudState",
+      "type": "string"
+    },
+    "CloudStatus": {
+      "additionalProperties": false,
+      "description": "The cloud provider. Never contains the key itself.",
+      "properties": {
+        "base_url": {
+          "title": "Base Url",
+          "type": "string"
+        },
+        "key_saved": {
+          "title": "Key Saved",
+          "type": "boolean"
+        },
+        "last_failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudFailure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model_id": {
+          "title": "Model Id",
+          "type": "string"
+        },
+        "provider": {
+          "title": "Provider",
+          "type": "string"
+        },
+        "retry_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Retry At"
+        },
+        "state": {
+          "$ref": "#/$defs/CloudState"
+        }
+      },
+      "required": [
+        "state",
+        "provider",
+        "base_url",
+        "model_id",
+        "key_saved",
+        "last_failure",
+        "retry_at"
+      ],
+      "title": "CloudStatus",
       "type": "object"
     },
     "ComponentHealth": {
@@ -3252,6 +3352,18 @@
         },
         "resources": {
           "$ref": "#/$defs/ResourceSnapshot"
+        },
+        "routing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutingStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Omitted by a core without hybrid routing."
         },
         "suspended": {
           "title": "Suspended",
@@ -6708,6 +6820,171 @@
       "title": "RetryPolicy",
       "type": "object"
     },
+    "RouteTaken": {
+      "additionalProperties": false,
+      "description": "The model that answered, and why it did.",
+      "properties": {
+        "fell_back": {
+          "title": "Fell Back",
+          "type": "boolean"
+        },
+        "model_id": {
+          "title": "Model Id",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "tier": {
+          "$ref": "#/$defs/RouteTier"
+        }
+      },
+      "required": [
+        "tier",
+        "model_id",
+        "fell_back",
+        "reason"
+      ],
+      "title": "RouteTaken",
+      "type": "object"
+    },
+    "RouteTier": {
+      "enum": [
+        "tiny_local",
+        "cloud_free",
+        "heavy_local"
+      ],
+      "title": "RouteTier",
+      "type": "string"
+    },
+    "RoutingMode": {
+      "enum": [
+        "hybrid",
+        "cloud_first",
+        "local_only"
+      ],
+      "title": "RoutingMode",
+      "type": "string"
+    },
+    "RoutingStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "title": "Active",
+          "type": "boolean"
+        },
+        "cloud": {
+          "$ref": "#/$defs/CloudStatus"
+        },
+        "mode": {
+          "$ref": "#/$defs/RoutingMode"
+        },
+        "route": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RouteTaken"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "router": {
+          "$ref": "#/$defs/ModelStatus"
+        },
+        "router_model_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Router Model Id"
+        },
+        "worker": {
+          "$ref": "#/$defs/ModelStatus"
+        },
+        "worker_model_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Worker Model Id"
+        }
+      },
+      "required": [
+        "mode",
+        "route",
+        "active",
+        "cloud",
+        "router",
+        "worker",
+        "router_model_id",
+        "worker_model_id"
+      ],
+      "title": "RoutingStatus",
+      "type": "object"
+    },
+    "RoutingStatusPayload": {
+      "additionalProperties": false,
+      "description": "``routing.status`` / ``routing.set_key`` / ``chat.presence`` result.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/RoutingStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "RoutingStatusPayload",
+      "type": "object"
+    },
+    "RoutingStatusResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/RoutingStatusPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "routing.status_result",
+          "default": "routing.status_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "RoutingStatusResultResponse",
+      "type": "object"
+    },
     "ScheduledTask": {
       "additionalProperties": false,
       "description": "A stored scheduled task.",
@@ -7623,8 +7900,8 @@
         },
         "created_at": {
           "format": "date-time",
-          "type": "string",
-          "title": "Created At"
+          "title": "Created At",
+          "type": "string"
         },
         "has_password": {
           "title": "Has Password",
@@ -8698,6 +8975,7 @@
       "permissions.revoked": "#/$defs/PermissionRevokedResponse",
       "request.cancel_ack": "#/$defs/CancelAckResponse",
       "resources.snapshot_result": "#/$defs/ResourcesSnapshotResultResponse",
+      "routing.status_result": "#/$defs/RoutingStatusResultResponse",
       "scheduler.list_result": "#/$defs/SchedulerListResultResponse",
       "scheduler.runs_result": "#/$defs/SchedulerRunsResultResponse",
       "scheduler.task": "#/$defs/SchedulerTaskResponse",
@@ -8908,6 +9186,9 @@
     },
     {
       "$ref": "#/$defs/WebStatusResultResponse"
+    },
+    {
+      "$ref": "#/$defs/RoutingStatusResultResponse"
     },
     {
       "$ref": "#/$defs/LoginsListResultResponse"

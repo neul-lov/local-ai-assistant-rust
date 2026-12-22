@@ -41,6 +41,7 @@ pub struct SessionRow {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub seq: u64,
+    local_only: bool,
 }
 
 #[derive(Clone)]
@@ -243,6 +244,7 @@ impl DbState {
             created_at: s.created_at,
             updated_at: s.updated_at,
             message_count: self.items.iter().filter(|i| i.session_id == id).count() as i64,
+            local_only: s.local_only,
         })
     }
 
@@ -379,6 +381,7 @@ impl MemoryTx for Tx {
                 last_accessed_at: None,
                 access_count: 0,
                 sources: Vec::new(),
+                local_only: false,
             },
             content_norm: new.content_norm,
             versions: Vec::new(),
@@ -565,12 +568,36 @@ impl ChatStore for FakeDb {
                 created_at: now,
                 updated_at: now,
                 seq,
+                local_only: false,
             });
             s.session_info(id).unwrap()
         }))
     }
     async fn session(&self, session_id: Uuid) -> LaiResult<Option<ChatSessionInfo>> {
         Ok(self.with(|s| s.session_info(session_id)))
+    }
+    async fn mark_local_only(&self, session_id: Uuid) -> LaiResult<()> {
+        self.with(|s| {
+            let session = s
+                .sessions
+                .iter_mut()
+                .find(|r| r.id == session_id)
+                .ok_or_else(|| LaiError::not_found("chat session not found"))?;
+            session.local_only = true;
+            Ok(())
+        })
+    }
+    async fn set_auto_title(&self, session_id: Uuid, title: String) -> LaiResult<bool> {
+        Ok(self.with(|s| {
+            let row = s.sessions.iter_mut().find(|r| r.id == session_id);
+            match row {
+                Some(row) if row.title.is_none() => {
+                    row.title = Some(title);
+                    true
+                }
+                _ => false,
+            }
+        }))
     }
     async fn latest_session(&self) -> LaiResult<Option<ChatSessionInfo>> {
         Ok(self.with(|s| {

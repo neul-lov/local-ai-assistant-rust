@@ -158,6 +158,9 @@ impl Phase3Handlers {
                     scheduler_run_id: None,
                     context: None,
                     decided: Vec::new(),
+                    local_only: p.local_only == Some(true),
+                    judged: false,
+                    work: None,
                 },
             )
             .await?;

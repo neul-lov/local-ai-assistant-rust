@@ -33,7 +33,7 @@ use lai_contracts::components::agent_core::{
 use lai_contracts::components::memory::{
     ArchiveKind, MemoryKind, MemoryQuery, NewArchiveEvent, Principal, PrincipalKind, Trust,
 };
-use lai_contracts::components::permissions::GrantScope;
+use lai_contracts::components::permissions::{Capability, GrantScope};
 use lai_contracts::errors::{ErrorKind, LaiError};
 use lai_contracts::ipc_payloads::AgentStepEventPayload;
 use lai_contracts::tasks::TaskKind;
@@ -1302,4 +1302,188 @@ async fn waiting_on_a_scheduled_goal_never_cancels_it_and_cancel_goal_does() {
         .cancel_goal(Uuid::new_v4(), "scheduler")
         .await
         .unwrap();
+}
+
+// =============================================================================== privacy
+
+impl Stack {
+    /// For each model call so far: did it have to stay on this Mac?
+    fn stayed(&self) -> Vec<bool> {
+        let calls = self.lm.calls.lock().unwrap();
+        calls.iter().map(|c| c.route.is_private()).collect()
+    }
+
+    /// A tool of this name that answers "ok"; with `asks` the user is asked first.
+    fn stub(&self, name: &'static str, asks: bool) {
+        let handler = |_args: JsonValue, _ctx: ToolContext| async move {
+            Ok((json!({"text": "ok"}), false))
+        };
+        let schema = r#"{"type": "object", "properties": {}, "additionalProperties": false}"#;
+        self.tools
+            .register(
+                ToolSpec::new(name, "test", ArgsModel::new(schema, &[]), handler)
+                    .side_effect(asks)
+                    .irreversible(asks)
+                    .capability(Capability::AppControl),
+            )
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_task_stays_local_from_its_first_private_tool_on() {
+    let stack = Stack::new();
+    stack.stub("gmail_search", false);
+    let sum = |e: &str| call("calculator", json!({"expression": e}));
+    stack.replies(vec![
+        sum("1+1"),
+        call("gmail_search", json!({})),
+        sum("2+2"),
+        final_answer("끝"),
+    ]);
+    let task = stack
+        .agent
+        .run("정리해줘", options(&["calculator", "gmail_search"]))
+        .await
+        .unwrap();
+    assert_eq!(task.status, AgentTaskStatus::Succeeded, "{task:?}");
+    assert_eq!(stack.stayed(), [false, false, true, true]);
+    assert!(stack.agent.get(task.id).await.unwrap().task.local_only);
+}
+
+#[tokio::test]
+async fn a_private_goal_never_leaves_whatever_the_caller_said() {
+    let stack = Stack::new();
+    for (goal, local_only, judged) in [
+        ("내 메일 정리해줘", false, true),
+        ("화면에 있는 표 계산해줘", false, false),
+        ("2 더하기 2", true, true),
+    ] {
+        stack.replies(vec![final_answer("끝")]);
+        let options = StartOptions {
+            local_only,
+            judged,
+            ..options(&["calculator"])
+        };
+        stack.agent.run(goal, options).await.unwrap();
+    }
+    assert_eq!(stack.stayed(), [true, true, true]);
+    stack.replies(vec![final_answer("4")]);
+    stack.agent.run("2 더하기 2", options(&["calculator"])).await.unwrap();
+    assert_eq!(stack.stayed().last(), Some(&false));
+}
+
+#[tokio::test]
+async fn a_resumed_task_is_still_local() {
+    let stack = Stack::new();
+    let create = |goal: &str| {
+        let goal = goal.to_string();
+        stack.store.create(None, goal, vec!["calculator".into()], 10, "pytest".into(), None)
+    };
+    let record = create("답해줘").await.unwrap();
+    stack.store.mark_local_only(record.id).await.unwrap();
+    stack
+        .store
+        .set_status(record.id, AgentTaskStatus::Running, StatusChange::default())
+        .await
+        .unwrap();
+    let lm = Arc::new(ScriptedLm::default());
+    lm.push(Reply::text(final_answer("완료")));
+    let restarted = stack.fresh_agent(lm.clone());
+    restarted.recover().await.unwrap();
+    restarted
+        .resume(record.id, ResumeOptions::new("pytest"))
+        .await
+        .unwrap();
+    let calls = lm.calls.lock().unwrap();
+    assert!(!calls.is_empty() && calls.iter().all(|c| c.route.is_private()));
+}
+
+#[tokio::test]
+async fn finding_something_from_a_local_only_conversation_keeps_the_task_local() {
+    let stack = Stack::new();
+    let session = Uuid::new_v4();
+    let kind = ArchiveKind::Message;
+    stack
+        .archive("e1", session, kind, "user", Trust::User, "오로라 프로젝트 회의")
+        .await;
+    let search = || {
+        vec![
+            call("conversation_search", json!({"query": "오로라"})),
+            final_answer("끝"),
+        ]
+    };
+    for (private, expected) in [(false, [false, false]), (true, [false, true])] {
+        stack.memstore.local_only.store(private, Ordering::SeqCst);
+        stack.lm.calls.lock().unwrap().clear();
+        stack.replies(search());
+        let task = stack
+            .agent
+            .run("오로라가 뭐였지?", options(&["conversation_search"]))
+            .await
+            .unwrap();
+        assert_eq!(task.status, AgentTaskStatus::Succeeded, "{task:?}");
+        assert_eq!(stack.stayed(), expected);
+        assert_eq!(stack.agent.get(task.id).await.unwrap().task.local_only, private);
+    }
+}
+
+#[tokio::test]
+async fn no_local_model_is_kept_while_the_user_decides() {
+    use lai_contracts::components::routing::WorkHold;
+    let stack = Stack::new();
+    let held = Arc::new(());
+    let h = held.clone();
+    let work = WorkHold::new(Arc::new(move || Box::new(h.clone())));
+    // `held` itself and the closure's copy, plus one while the work is held.
+    let is_held = || Arc::strong_count(&held) == 3;
+    assert!(is_held());
+    stack.stub("open_app", true);
+    stack.replies(vec![
+        call("open_app", json!({})),
+        final_answer("끝"),
+    ]);
+    let run = stack.agent.run(
+        "메모 앱 열어줘",
+        StartOptions {
+            work: Some(work.clone()),
+            ..options(&["open_app"])
+        },
+    );
+    let decide = async {
+        eventually(|| !stack.permissions.pending().is_empty()).await;
+        eventually(|| !is_held()).await;
+        let id = stack.permissions.pending()[0].id;
+        stack
+            .permissions
+            .decide(id, true, GrantScope::Once, true)
+            .await
+            .unwrap();
+    };
+    let (task, ()) = tokio::join!(run, decide);
+    assert_eq!(task.unwrap().status, AgentTaskStatus::Succeeded);
+    assert!(is_held(), "the caller goes on with the model");
+    drop(work);
+    assert_eq!(Arc::strong_count(&held), 1);
+}
+
+#[tokio::test]
+async fn a_conversation_marked_while_the_task_runs_is_noticed_at_the_next_step() {
+    let stack = Stack::new();
+    let gate = Arc::new(Event::default());
+    *stack.lm.gate.lock().unwrap() = Some(gate.clone());
+    stack.replies(vec![
+        call("calculator", json!({"expression": "1+1"})),
+        final_answer("2"),
+    ]);
+    let record = stack
+        .agent
+        .start("1 더하기 1", options(&["calculator"]))
+        .await
+        .unwrap();
+    stack.lm.entered.wait().await;
+    stack.store.mark_local_only(record.id).await.unwrap();
+    gate.set();
+    stack.agent.wait(record.id, false).await.unwrap();
+    assert_eq!(stack.stayed(), [false, true]);
 }
