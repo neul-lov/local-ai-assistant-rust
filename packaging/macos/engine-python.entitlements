@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements of the embedded Python interpreter (Resources/engines/venv/bin/python*) when the
+  bundle is signed with an identity (hardened runtime). A venv's interpreter links the Python
+  framework it was made from (e.g. Homebrew's), which carries another team's signature (or none),
+  so library validation would refuse to load it. Only the interpreter gets this; the app, lai-core
+  and LAINativeHelper keep full library validation.
+-->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+</dict>
+</plist>

@@ -5,8 +5,10 @@
 #                        [--dmg] [--out DIR]
 #
 #   --version X.Y.Z  CFBundleShortVersionString (default: the lai-core crate version)
-#   --sign IDENTITY  codesign identity ("Developer ID Application: …"); default "-" (ad hoc,
-#                    fine for your own Mac; Gatekeeper will not accept it on other Macs)
+#   --sign IDENTITY  codesign identity ("Developer ID Application: …", "Apple Development: …" or
+#                    its SHA-1); default "-" (ad hoc, fine for your own Mac; Gatekeeper will not
+#                    accept it on other Macs). With an identity the hardened runtime is on; the
+#                    embedded Python gets packaging/macos/engine-python.entitlements
 #   --no-venv        do not embed a Python environment for the engines; the core then uses
 #                    $LAI_ENGINE_PYTHON or python3 from PATH, which must have lai_engines' extras
 #   --extras LIST    engine extras for the embedded environment (default "mlx,llama")
@@ -142,6 +144,14 @@ if [ -d "$contents/Resources/engines/venv" ]; then
     find "$contents/Resources/engines/venv" -type f \( -name '*.so' -o -name '*.dylib' -o -perm -u+x \) \
         -exec sh -c 'file -b "$1" | grep -q Mach-O' _ {} \; -print0 \
         | xargs -0 -I{} codesign --force --sign "$sign" ${runtime[@]+"${runtime[@]}"} {}
+    # With the hardened runtime the interpreter must be allowed to load the Python framework the venv
+    # was made from (another team's signature): packaging/macos/engine-python.entitlements.
+    if [ "$sign" != "-" ]; then
+        find "$contents/Resources/engines/venv/bin" -type f -perm -u+x \
+            -exec sh -c 'file -b "$1" | grep -q Mach-O' _ {} \; -print0 \
+            | xargs -0 -I{} codesign --force --sign "$sign" ${runtime[@]+"${runtime[@]}"} \
+                --entitlements "$ROOT/packaging/macos/engine-python.entitlements" {}
+    fi
 fi
 codesign --force --sign "$sign" ${runtime[@]+"${runtime[@]}"} "$contents/MacOS/lai-core"
 codesign --force --sign "$sign" ${runtime[@]+"${runtime[@]}"} "$contents/MacOS/LAINativeHelper"
