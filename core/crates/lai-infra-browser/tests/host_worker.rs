@@ -1843,14 +1843,16 @@ async fn login_status(
     what: &str,
     done: impl Fn(&Value) -> bool,
 ) -> Value {
-    for _ in 0..100 {
+    let mut last = Value::Null;
+    for _ in 0..200 {
         let status = Value::Object(call(host, "status", json!({})).await.unwrap());
         if done(&status) {
             return status;
         }
+        last = status;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("timed out waiting: {what}");
+    panic!("timed out waiting: {what}: {last}");
 }
 
 /// The visible window fills the saved password into the saved origin only, and the session it
@@ -1957,7 +1959,8 @@ fn serve_two_step_site() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
                     "/login" => "/signin/password",
                     "/signin/password" if body == "pass=test-only-pw" => "/signin/code",
                     "/signin/password" => "/signin/password",
-                    "/signin/code" if body == "otp=246810" => "/signin/options",
+                    "/signin/code" if body == "otp=246810" => "/signin/passkey",
+                    "/signin/passkey" => "/signin/options",
                     "/signin/code" => "/signin/code?again",
                     _ => "/signin/phone",
                 }
@@ -1970,10 +1973,14 @@ fn serve_two_step_site() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
                 "/signin/password" => r#"<h1>Welcome</h1><form method="post"><input type="password" name="pass"><button type="button">Forgot password?</button><button>Next</button></form>"#,
                 "/signin/code" => r#"<main><h1>2-Step Verification</h1><p>Type the code from your authenticator app</p><form method="post"><input type="tel" name="otp" autocomplete="one-time-code"><button>Verify</button></form></main>"#,
                 "/signin/code?again" => r#"<main><h1>2-Step Verification</h1><p role="alert">Wrong code</p><form method="post"><input type="tel" name="otp" autocomplete="one-time-code"><button>Verify</button></form></main>"#,
+                // As on GitHub: a passkey first, the other ways in a closed menu outside the main part.
+                "/signin/passkey" => r#"<header><a href="/">Home</a></header><main><h1>Two-factor authentication</h1><p>Authenticate using your passkey.</p><p role="alert">Authentication failed.</p><button type="button">Retry passkey</button><button type="button" id="more" onclick="document.querySelector('nav').hidden=false">More options</button></main>
+<nav hidden><form method="post"><button>GitHub Mobile</button></form><a href="/totp" aria-hidden="false">Authenticator app</a><div id="host"></div></nav><footer><a href="/terms">Terms</a></footer>
+<script>document.getElementById("host").attachShadow({mode: "open"}).innerHTML = '<a href="/recovery">2FA recovery code</a>'</script>"#,
                 "/signin/options" => r#"<main><h1>One more thing</h1><form method="post"><button>Use my phone</button></form></main>"#,
-                "/signin/phone" => r#"<main><h1>Check your phone</h1><p>Tap this number on your phone</p><div style="font-size:48px">42</div><a href="/x">Try another way</a></main>
+                "/signin/phone" => r#"<main><h1>Check your phone</h1><p>Tap this number on your phone</p><div style="font-size:48px">42</div><details><summary>More options</summary><a href="/sms">Text message</a></details></main>
 <script>setInterval(async () => { if (await (await fetch("/phone-state")).text() === "yes") location = "/home" }, 200)</script>"#,
-                "/phone-state" if asked > 15 => "yes",
+                "/phone-state" if asked > 30 => "yes",
                 "/phone-state" => "no",
                 _ => "<h1>Hello tester</h1>",
             };
@@ -2018,6 +2025,17 @@ async fn test_real_chromium_signs_in_by_itself_and_asks_for_the_second_step() {
     assert!(status["message"].as_str().unwrap().starts_with("Wrong code"));
     call(&host, "answer", json!({"code": "246810"})).await.unwrap();
 
+    // The menu is opened by itself, and its "GitHub Mobile" is not taken for a request to look at the phone.
+    let status = login_status(&host, "all ways to sign in", |s: &Value| {
+        s["step"] == "choice" && s["choices"].as_array().is_some_and(|c| c.len() > 2)
+    })
+    .await;
+    assert_eq!(
+        status["choices"],
+        json!(["More options", "GitHub Mobile", "Authenticator app", "2FA recovery code"])
+    );
+    call(&host, "answer", json!({"choice": "GitHub Mobile"})).await.unwrap();
+
     // A page nobody knows: the user picks one of its buttons.
     let mut status = Value::Null;
     for _ in 0..3 {
@@ -2032,7 +2050,8 @@ async fn test_real_chromium_signs_in_by_itself_and_asks_for_the_second_step() {
 
     let status = login_status(&host, "the number", at("number")).await;
     assert_eq!(status["number"], "42");
-    assert_eq!(status["choices"], json!(["Try another way"]));
+    let ways = |s: &Value| s["step"] == "number" && s["choices"] == json!(["Text message"]);
+    login_status(&host, "the opened menu", ways).await;
     let status = login_status(&host, "signed in", at("done")).await;
     assert!(!status.to_string().contains("246810") && !status.to_string().contains("test-only-pw"));
     let done = Value::Object(call(&host, "finish", json!({})).await.unwrap());

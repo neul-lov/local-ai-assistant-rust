@@ -45,6 +45,8 @@ const LOOK: &str = include_str!("sign_in_page.js");
 
 /// How long a page may stay as it is before the user is asked what to do on it.
 const STALL: Duration = Duration::from_secs(12);
+/// The same for a page that lists ways to verify.
+const WAYS_STALL: Duration = Duration::from_secs(3);
 /// How long a site may take to answer a submitted form before the form counts as refused.
 const ANSWER_TIME: Duration = Duration::from_secs(6);
 /// Looks in a row that must show a signed-in page.
@@ -141,6 +143,8 @@ struct Auto {
     number: Option<String>,
     message: String,
     choices: Vec<String>,
+    /// The page whose "more options" menu was opened.
+    expanded: Option<String>,
     /// What the page showed last and since when.
     shown: String,
     since: Instant,
@@ -162,6 +166,7 @@ impl Auto {
             number: None,
             message: String::new(),
             choices: Vec::new(),
+            expanded: None,
             shown: String::new(),
             since: Instant::now(),
             settled: 0,
@@ -179,6 +184,13 @@ impl Auto {
         } else {
             None
         }
+    }
+
+    /// Whether to open the page's "more options" menu: once, on a page that waits for the user.
+    fn expand(&self) -> bool {
+        self.expanded.is_none()
+            && self.sent_password.is_some()
+            && matches!(self.step, Step::Choice | Step::Number | Step::Approve | Step::Code)
     }
 
     /// Take in what the page showed; `login_origin` is the origin of the sign-in page.
@@ -211,12 +223,22 @@ impl Auto {
             .and_then(Value::as_str)
             .map(str::to_string);
         let shown = format!("{}{}\n{}", text("origin"), text("path"), text("message"));
+        let page_key = format!("{}{}", text("origin"), text("path"));
+        if self.expanded.as_ref().is_some_and(|p| *p != page_key) {
+            self.expanded = None;
+        }
         if shown != self.shown {
+            // The menu this opened is not a new page.
+            if self.expanded.is_none() {
+                self.since = now;
+            }
             self.shown = shown;
-            self.since = now;
+        }
+        if flag("expanded") {
+            self.expanded = Some(page_key);
         }
         let waited = |at: Option<Instant>| at.is_some_and(|t| now - t >= ANSWER_TIME);
-        let stalled = now - self.since >= STALL;
+        let stalled = now - self.since >= if flag("ways") { WAYS_STALL } else { STALL };
         let done = self.sent_password.is_some()
             && flag("ready")
             && !flag("sign_in_form")
@@ -616,6 +638,7 @@ impl LoginWorker {
             "automatic": auto.is_some(),
             "code": auto.and_then(|a| a.code.clone()),
             "choice": auto.and_then(|a| a.choice.clone()),
+            "expand": auto.is_some_and(Auto::expand),
             "submit": auto.and_then(|a| a.submit(window.filled_username, window.filled_password)),
         });
         let result = cdp
