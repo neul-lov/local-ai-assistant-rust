@@ -14,6 +14,10 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      # Full debug info makes each test program about 380 MB, more than the runner's disk holds.
+      # Panics still show file and line.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
