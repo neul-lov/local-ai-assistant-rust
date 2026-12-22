@@ -93,6 +93,9 @@ pub struct ChatService {
     /// sees the conversation. Never written to disk; gone on restart, `memory.clear` or when saving
     /// is turned back on.
     unsaved: Arc<Mutex<HashMap<Uuid, Vec<ChatMessage>>>>,
+    busy: BusySessions,
+    /// One "new chat" at a time, so rapid repeated requests all see the blank one just made.
+    creating: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn role_message(role: ChatRole, content: String) -> ChatMessage {
@@ -102,8 +105,33 @@ fn role_message(role: ChatRole, content: String) -> ChatMessage {
     }
 }
 
+/// Extra rows `sessions` reads so hiding blank conversations still fills the requested page.
+const BLANK_SESSION_SLACK: i64 = 200;
+
 fn session_not_found(session_id: Uuid) -> LaiError {
     LaiError::not_found("chat session not found").detail("session_id", session_id.to_string())
+}
+
+/// Sessions with a chat request in flight, counted (two requests may share one session).
+type BusySessions = Arc<Mutex<HashMap<Uuid, usize>>>;
+
+/// Marks a session busy until dropped, so "new chat" never hands out a session a reply or a
+/// chat tool run is still working in, and the list keeps showing it.
+pub struct SessionHold {
+    busy: BusySessions,
+    session_id: Uuid,
+}
+
+impl Drop for SessionHold {
+    fn drop(&mut self) {
+        let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = busy.get_mut(&self.session_id) {
+            *n -= 1;
+            if *n == 0 {
+                busy.remove(&self.session_id);
+            }
+        }
+    }
 }
 
 fn keep_unsaved(
@@ -188,7 +216,42 @@ impl ChatService {
             consolidation,
             auto: Arc::new(|| true),
             unsaved: Arc::new(Mutex::new(HashMap::new())),
+            busy: Arc::new(Mutex::new(HashMap::new())),
+            creating: Arc::new(tokio::sync::Mutex::new(())),
         }
+    }
+
+    /// Hold `session_id` as in use for as long as the returned guard lives.
+    pub fn hold(&self, session_id: Uuid) -> SessionHold {
+        *self
+            .busy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(session_id)
+            .or_default() += 1;
+        SessionHold {
+            busy: self.busy.clone(),
+            session_id,
+        }
+    }
+
+    /// Nothing in it yet: no saved message, no turn kept only in memory, no request in flight,
+    /// no title the user gave it, and nothing else (agent task, archived event, memory) about it.
+    async fn is_blank(&self, session: &ChatSessionInfo) -> LaiResult<bool> {
+        let cheap = session.message_count == 0
+            && session.title.is_none()
+            && !self
+                .unsaved
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&session.id)
+                .is_some_and(|turns| !turns.is_empty())
+            && !self
+                .busy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&session.id);
+        Ok(cheap && !self.store.has_activity(session.id).await?)
     }
 
     pub fn with_auto_consolidate(mut self, auto: FlagSource) -> Self {
@@ -285,12 +348,39 @@ impl ChatService {
         Ok(report.removed.get("chat_messages").copied().unwrap_or(0))
     }
 
+    /// A new conversation. When the most recent one is still blank (see `is_blank`) it is handed
+    /// back instead, so pressing "new chat" again and again does not pile up empty conversations.
     pub async fn new_session(&self, title: Option<String>) -> LaiResult<ChatSessionInfo> {
+        let _one_at_a_time = self.creating.lock().await;
+        if title.is_none() {
+            if let Some(latest) = self.store.latest_session().await? {
+                if self.is_blank(&latest).await? {
+                    return Ok(latest);
+                }
+            }
+        }
         self.store.create_session(title).await
     }
 
+    /// Conversations, newest first, without blank ones (hidden, not deleted).
     pub async fn sessions(&self, limit: i64) -> LaiResult<Vec<ChatSessionInfo>> {
-        self.store.sessions(limit).await
+        // Blank conversations are filtered after the query, so ask for some spare rows; with
+        // `new_session` reusing a blank one there are few of them.
+        let wanted = limit.max(0);
+        let fetched = self
+            .store
+            .sessions(wanted.saturating_add(BLANK_SESSION_SLACK))
+            .await?;
+        let mut shown = Vec::new();
+        for session in fetched {
+            if shown.len() as i64 >= wanted {
+                break;
+            }
+            if !self.is_blank(&session).await? {
+                shown.push(session);
+            }
+        }
+        Ok(shown)
     }
 
     pub async fn rename_session(
@@ -410,13 +500,94 @@ impl ChatService {
         overrides: Option<SamplingOverrides>,
         actor: &str,
         request_id: Option<Uuid>,
+        on_delta: F,
+    ) -> LaiResult<ChatReplyPayload>
+    where
+        F: FnMut(Uuid, i64, String) -> Fut + Send,
+        Fut: Future<Output = LaiResult<()>> + Send,
+    {
+        self.send_with_results(session_id, text, None, overrides, actor, request_id, on_delta)
+            .await
+    }
+
+    /// A turn whose reply the app already knows: stored and sent like any other, without the model.
+    pub async fn send_known<F, Fut>(
+        &self,
+        session_id: Option<Uuid>,
+        text: &str,
+        reply: &str,
         mut on_delta: F,
     ) -> LaiResult<ChatReplyPayload>
     where
         F: FnMut(Uuid, i64, String) -> Fut + Send,
         Fut: Future<Output = LaiResult<()>> + Send,
     {
+        let started = Instant::now();
         let session = self.session(session_id).await?;
+        let _hold = self.hold(session.id);
+        let mut message_id = None;
+        let mut tokens = vec![0, 0];
+        if (self.persist)() {
+            // As in `send_with_results`: nothing is counted twice, and a stored turn needs its size.
+            tokens = self
+                .context
+                .llm()
+                .count_texts(vec![text.to_string(), reply.to_string()])
+                .await?;
+            tokens.resize(2, 0);
+            self.unsaved
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&session.id);
+            self.store
+                .append(session.id, ChatRole::User, text.to_string(), tokens[0])
+                .await?;
+            let record = self
+                .store
+                .append(session.id, ChatRole::Assistant, reply.to_string(), tokens[1])
+                .await?;
+            message_id = Some(record.id);
+        } else {
+            keep_unsaved(&self.unsaved, session.id, text, reply);
+        }
+        on_delta(session.id, 0, reply.to_string()).await?;
+        Ok(ChatReplyPayload {
+            session_id: session.id,
+            message_id,
+            text: reply.to_string(),
+            finish_reason: FinishReason::Stop,
+            prompt_tokens: 0,
+            completion_tokens: tokens[1],
+            model_id: self.models.status_model_id().unwrap_or_default(),
+            duration_ms: round_to(started.elapsed().as_secs_f64() * 1000.0, 3),
+            tool_task_id: None,
+        })
+    }
+
+    /// `send`, with `tool_results` (what tools found for this message, untrusted) shown to the
+    /// model after the user's text. Only the user's text is stored as their message; the results
+    /// count against the context budget of this reply.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_with_results<F, Fut>(
+        &self,
+        session_id: Option<Uuid>,
+        text: &str,
+        tool_results: Option<&str>,
+        overrides: Option<SamplingOverrides>,
+        actor: &str,
+        request_id: Option<Uuid>,
+        mut on_delta: F,
+    ) -> LaiResult<ChatReplyPayload>
+    where
+        F: FnMut(Uuid, i64, String) -> Fut + Send,
+        Fut: Future<Output = LaiResult<()>> + Send,
+    {
+        let model_text = match tool_results {
+            Some(results) if !results.trim().is_empty() => format!("{text}\n\n{results}"),
+            _ => text.to_string(),
+        };
+        let session = self.session(session_id).await?;
+        let _hold = self.hold(session.id);
         let persist = (self.persist)();
         // The generation reserve is this request's max_tokens when it sets one.
         let reserve = overrides
@@ -429,7 +600,7 @@ impl ChatService {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&session.id);
-            let made = self.plan(session.id, text, reserve).await?;
+            let made = self.plan(session.id, &model_text, reserve).await?;
             let messages = made.messages.clone();
             plan = Some(made);
             let user_tokens = self
@@ -461,7 +632,7 @@ impl ChatService {
                     .cloned()
                     .unwrap_or_default(),
             );
-            self.fit_unsaved(earlier, text, reserve).await?
+            self.fit_unsaved(earlier, &model_text, reserve).await?
         };
         let model_id = self.models.status_model_id();
         let started = Instant::now();
@@ -560,6 +731,7 @@ impl ChatService {
             completion_tokens,
             model_id: model_id.unwrap_or_default(),
             duration_ms: round_to(started.elapsed().as_secs_f64() * 1000.0, 3),
+            tool_task_id: None,
         })
     }
 }

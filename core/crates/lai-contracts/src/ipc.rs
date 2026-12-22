@@ -257,6 +257,25 @@ message_enum! {
         MemoryEmbeddingsStatus(EmptyPayload) = "memory.embeddings_status",
         /// Start (`force`: re-embed everything) or cancel the batch reindex.
         MemoryReindexEmbeddings(MemoryReindexEmbeddingsPayload) = "memory.reindex_embeddings",
+        // Tools in chat: web search provider and its API key (kept in the Keychain)
+        /// Whether web search is on, which provider answers, whether a Brave key is saved.
+        WebStatus(EmptyPayload) = "web.status",
+        /// Save (or with `key` null remove) the Brave Search API key in the Keychain.
+        WebSetKey(WebSetKeyPayload) = "web.set_key",
+        // Website sign-ins (password and session only in the Keychain)
+        LoginsList(EmptyPayload) = "logins.list",
+        /// Add or change a website sign-in; the password goes to the Keychain only.
+        LoginsSave(LoginsSavePayload) = "logins.save",
+        LoginsDelete(LoginRefPayload) = "logins.delete",
+        /// Sign in with the saved user name and password in a minimized window (without a saved
+        /// password: open the window for the user).
+        LoginsSignIn(LoginRefPayload) = "logins.sign_in",
+        /// A verification code or a choice for the page the sign-in waits at, or show its window.
+        LoginsAnswer(LoginsAnswerPayload) = "logins.answer",
+        /// Keep the window's session in the Keychain, or cancel.
+        LoginsFinish(LoginsFinishPayload) = "logins.finish",
+        /// Forget the saved session (the password stays).
+        LoginsSignOut(LoginRefPayload) = "logins.sign_out",
     }
 }
 
@@ -348,6 +367,8 @@ message_enum! {
         AutomationPermissionResult(AutomationPermissionResultPayload) = "automation.permission_result",
         // Phase 8.5
         MemoryEmbeddingsStatusResult(MemoryEmbeddingsStatusPayload) = "memory.embeddings_status_result",
+        WebStatusResult(WebStatusPayload) = "web.status_result",
+        LoginsListResult(LoginsListResultPayload) = "logins.list_result",
     }
 }
 
@@ -429,9 +450,27 @@ pub const RESPONSE_TYPE_FOR_REQUEST: &[(&str, &str)] = &[
     ("scheduler.runs", "scheduler.runs_result"),
     ("automation.status", "automation.status_result"),
     ("automation.adapters", "automation.adapters_result"),
-    ("automation.request_permission", "automation.permission_result"),
-    ("memory.embeddings_status", "memory.embeddings_status_result"),
-    ("memory.reindex_embeddings", "memory.embeddings_status_result"),
+    (
+        "automation.request_permission",
+        "automation.permission_result",
+    ),
+    (
+        "memory.embeddings_status",
+        "memory.embeddings_status_result",
+    ),
+    (
+        "memory.reindex_embeddings",
+        "memory.embeddings_status_result",
+    ),
+    ("web.status", "web.status_result"),
+    ("web.set_key", "web.status_result"),
+    ("logins.list", "logins.list_result"),
+    ("logins.save", "logins.list_result"),
+    ("logins.delete", "logins.list_result"),
+    ("logins.sign_in", "logins.list_result"),
+    ("logins.answer", "logins.list_result"),
+    ("logins.finish", "logins.list_result"),
+    ("logins.sign_out", "logins.list_result"),
 ];
 
 /// Look up [`RESPONSE_TYPE_FOR_REQUEST`].
@@ -726,8 +765,8 @@ mod tests {
         for t in EVENT_TYPES {
             assert!(ServerMessage::TYPES.contains(t));
         }
-        assert_eq!(ServerMessage::TYPES.len(), 62);
-        assert_eq!(ClientMessage::TYPES.len(), 69);
+        assert_eq!(ServerMessage::TYPES.len(), 64);
+        assert_eq!(ClientMessage::TYPES.len(), 78);
     }
 
     #[test]

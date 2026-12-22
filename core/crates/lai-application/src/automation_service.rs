@@ -32,6 +32,7 @@ use lai_contracts::components::automation::{
 };
 use lai_contracts::errors::{ErrorCode, LaiError, LaiResult};
 use lai_contracts::json_map;
+use lai_contracts::JsonValue;
 use lai_contracts::lifecycle::{Component, HealthCheck};
 
 /// Default `automation.user_pause_seconds`.
@@ -365,6 +366,85 @@ impl AutomationService {
             error_code: None,
             error: None,
         })
+    }
+
+    /// UI-level control through the helper (`snapshot` reads, the rest act). Approval and the
+    /// `automation.ui_control_enabled` switch are the calling tools' job; this adds the activity
+    /// gate for actions (never act while the user types or moves the mouse), the helper's fixed
+    /// boundaries and an audit entry per call (operation, app, task; never the typed text).
+    pub async fn ui(
+        &self,
+        op: &str,
+        args: JsonValue,
+        task_id: Option<Uuid>,
+    ) -> LaiResult<JsonValue> {
+        let app = args
+            .get("app")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default()
+            .chars()
+            .take(200)
+            .collect::<String>();
+        let acts = op != "snapshot";
+        let _guard = self.inner.gate_lock.lock().await;
+        if acts {
+            if let Err(err) = self.wait_until_idle().await {
+                self.audit_ui(op, &app, task_id, AuditOutcome::Denied, Some(err.code.as_str()))
+                    .await;
+                return Err(err);
+            }
+        } else if self.suspended() {
+            return Err(suspended_error());
+        }
+        let backend = self.backend()?;
+        match backend.ui(op, args).await {
+            Ok(output) => {
+                self.audit_ui(op, &app, task_id, AuditOutcome::Success, None)
+                    .await;
+                Ok(output)
+            }
+            Err(err) => {
+                let err = if err.code == ErrorCode::PermissionDenied {
+                    remap_backend_error(err)
+                } else {
+                    err
+                };
+                let outcome = if matches!(
+                    err.code,
+                    ErrorCode::PermissionNotGranted | ErrorCode::ValidationFailed
+                ) {
+                    AuditOutcome::Denied
+                } else {
+                    AuditOutcome::Failure
+                };
+                self.audit_ui(op, &app, task_id, outcome, Some(err.code.as_str()))
+                    .await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn audit_ui(
+        &self,
+        op: &str,
+        app: &str,
+        task_id: Option<Uuid>,
+        outcome: AuditOutcome,
+        error_code: Option<&str>,
+    ) {
+        let mut details = json_map! {
+            "operation" => op.to_string(),
+            "app" => app.to_string(),
+            "task_id" => task_id.map(|t| t.to_string()),
+        };
+        if let Some(code) = error_code {
+            details.insert("error_code".into(), code.to_string().into());
+        }
+        let _ = self
+            .inner
+            .audit
+            .record(AuditEvent::new("automation.ui", ACTOR, outcome).with_details(details))
+            .await;
     }
 
     /// The fixed allowlist of adapters.

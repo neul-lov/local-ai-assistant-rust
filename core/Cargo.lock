@@ -833,12 +833,15 @@ dependencies = [
  "indexmap",
  "lai-application",
  "lai-contracts",
+ "libc",
  "log",
  "regex",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "url",
  "uuid",
 ]
 

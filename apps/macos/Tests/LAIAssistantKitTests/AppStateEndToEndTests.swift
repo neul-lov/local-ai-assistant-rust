@@ -84,6 +84,8 @@ final class Harness {
     private(set) var states: [AppState] = []
 
     static let small = InferenceParams(temperature: 0.7, topP: 0.95, topK: 40, contextLength: 512, maxTokens: 24)
+    /// For a reply that is stopped: with the 1,024 tokens of the settings the tiny model may finish first.
+    static let endless = SamplingOverrides(maxTokens: 20_000)
 
     init() throws {
         temp = try makeShortTempDir()
@@ -112,6 +114,8 @@ final class Harness {
         let state = app()
         state.start()
         try await waitFor("connection", timeout: 60) { state.phase.isConnected && !state.models.isEmpty && state.dashboard != nil }
+        // The tiny test models answer nonsense: keep them from deciding to run tools in chat.
+        await state.updateSettings(["chat.tools_enabled": .bool(false)])
         return state
     }
 
@@ -199,7 +203,7 @@ struct AppStateEndToEndTests {
         long.contextLength = 32_768
         let switched = await state.activate(modelID: endless, params: long)
         #expect(switched?.model?.engine == .llamaCpp, "\(state.lastError ?? "")")
-        let sending = Task { await state.send("Tell me everything") }
+        let sending = Task { await state.send("Tell me everything", overrides: Harness.endless) }
         try await waitFor("streamed text") { state.isGenerating && state.transcript.last?.streaming == true && (state.transcript.last?.text.count ?? 0) > 20 }
         #expect(state.isGenerating)
         // The dashboard lists the running generation as a cancellable task.
@@ -226,7 +230,7 @@ struct AppStateEndToEndTests {
         long.maxTokens = 20_000
         long.contextLength = 32_768
         await state.activate(modelID: try h.modelID(state, "endless.gguf"), params: long)
-        let sending = Task { await state.send("go on") }
+        let sending = Task { await state.send("go on", overrides: Harness.endless) }
         try await waitFor("generation task") {
             await state.refreshDashboard()
             return state.dashboard?.tasks.contains { $0.kind == .generation } == true
@@ -405,7 +409,7 @@ struct AppStateEndToEndTests {
         let monitor = PowerMonitor(center: center) { event in await state.power(event) }
         defer { monitor.invalidate() }
 
-        let sending = Task { await state.send("keep talking") }
+        let sending = Task { await state.send("keep talking", overrides: Harness.endless) }
         try await waitFor("streaming") { state.isGenerating && state.transcript.last?.streaming == true && (state.transcript.last?.text.count ?? 0) > 10 }
         center.post(name: NSWorkspace.willSleepNotification, object: nil)
         await sending.value

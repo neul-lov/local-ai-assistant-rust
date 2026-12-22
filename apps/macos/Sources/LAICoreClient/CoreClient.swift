@@ -288,9 +288,15 @@ public final class CoreClient: @unchecked Sendable {
     /// Cancelling the Swift task cancels the generation in the core (the partial reply is kept).
     public func chat(
         _ payload: ChatSendPayload, requestID: UUID = UUID(), timeoutMs: Int? = nil,
+        onAgent: (@Sendable (AgentEvent) -> Void)? = nil,
         onDelta: @escaping @Sendable (ChatDeltaPayload) -> Void
     ) async throws -> ChatReplyPayload {
         try await call(CoreRequests.ChatSend.self, payload, timeoutMs: timeoutMs ?? session.maxTimeoutMs, requestID: requestID) { event in
+            // Tools the reply uses run as an agent task whose steps arrive on this request.
+            if let agent = AgentEvent(event) {
+                onAgent?(agent)
+                return
+            }
             guard case .event(CoreEvents.chatDelta, let json) = event.body,
                   let delta = try? json.decode(ChatDeltaPayload.self) else { return }
             onDelta(delta)

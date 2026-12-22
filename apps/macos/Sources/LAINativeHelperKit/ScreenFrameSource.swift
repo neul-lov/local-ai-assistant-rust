@@ -15,8 +15,9 @@ public struct CapturedFrame {
 
 public protocol FrameSource: Sendable {
     /// Captures the display that holds most of `preferredFrames` (else the main display), with
-    /// every window of the excluded apps filtered out by ScreenCaptureKit.
-    func capture(excludingBundleIDs: [String], preferredFrames: [CGRect]) async throws -> CapturedFrame
+    /// every window of the excluded apps filtered out by ScreenCaptureKit. With `onlyPIDs`, only
+    /// those processes' windows are in the frame at all.
+    func capture(excludingBundleIDs: [String], onlyPIDs: Set<Int>?, preferredFrames: [CGRect]) async throws -> CapturedFrame
 }
 
 /// ScreenCaptureKit single-frame capture (`SCScreenshotManager`, macOS 14+). The cursor is hidden
@@ -25,7 +26,8 @@ public struct ScreenCaptureKitSource: FrameSource {
     public var maxPixels: CGFloat = 3072
     public init() {}
 
-    public func capture(excludingBundleIDs excluded: [String], preferredFrames: [CGRect]) async throws -> CapturedFrame {
+    public func capture(excludingBundleIDs excluded: [String], onlyPIDs: Set<Int>?,
+                        preferredFrames: [CGRect]) async throws -> CapturedFrame {
         let content: SCShareableContent
         do {
             content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -38,7 +40,15 @@ public struct ScreenCaptureKitSource: FrameSource {
         }
         let excludedIDs = Set(excluded.map { $0.lowercased() })
         let apps = content.applications.filter { excludedIDs.contains($0.bundleIdentifier.lowercased()) }
-        let filter = SCContentFilter(display: display, excludingApplications: apps, exceptingWindows: [])
+        let filter: SCContentFilter
+        if let onlyPIDs {
+            let included = content.applications.filter {
+                onlyPIDs.contains(Int($0.processID)) && !excludedIDs.contains($0.bundleIdentifier.lowercased())
+            }
+            filter = SCContentFilter(display: display, including: included, exceptingWindows: [])
+        } else {
+            filter = SCContentFilter(display: display, excludingApplications: apps, exceptingWindows: [])
+        }
         let config = SCStreamConfiguration()
         let scale = CGFloat(filter.pointPixelScale)
         var width = filter.contentRect.width * scale

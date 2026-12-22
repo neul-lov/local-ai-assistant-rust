@@ -11,17 +11,17 @@ use uuid::Uuid;
 use crate::base::{JsonMap, JsonValue, Timestamp};
 use crate::chat::{ChatRecord, ChatSessionInfo, MemoryStats};
 use crate::components::accounts::{AccountInfo, AccountProvider};
-use crate::components::automation::{
-    AutomationAdapter, AutomationPermissionState, AutomationStatus,
-};
-use crate::components::scheduler::{ScheduledTask, TaskKindInfo, TaskRun};
 use crate::components::agent_core::{
     AgentPhase, AgentStepDetail, AgentTaskDetail, AgentTaskRecord, AgentTaskStatus, StepStatus,
     ToolInfo,
 };
+use crate::components::automation::{
+    AutomationAdapter, AutomationPermissionState, AutomationStatus,
+};
 use crate::components::browser::BrowserStatus;
 use crate::components::context::{ConsolidationReport, ContextStatus};
 use crate::components::embeddings::EmbeddingsStatus;
+use crate::components::logins::SiteLogin;
 use crate::components::memory::{
     ErasureReport, MemoryDetail, MemoryHit, MemoryProposal, MemoryQuery, MemoryWriteResult,
 };
@@ -31,6 +31,7 @@ use crate::components::model_runtime::{
 use crate::components::native_ui::UIPushNotification;
 use crate::components::permissions::{GrantScope, PendingApproval, PermissionGrant};
 use crate::components::resources::ResourceSnapshot;
+use crate::components::scheduler::{ScheduledTask, TaskKindInfo, TaskRun};
 use crate::components::screen::{
     NativePermission, ScreenCaptureInfo, ScreenCaptureOutcome, ScreenStatus,
 };
@@ -131,6 +132,10 @@ pub struct ChatSendPayload {
     pub text: String,
     #[serde(default)]
     pub overrides: Option<SamplingOverrides>,
+    /// Let the assistant use tools (web search, apps, ...) for this message when it needs them.
+    /// Omitted: the `chat.tools_enabled` setting decides; `false` never uses tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_tools: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -152,6 +157,10 @@ pub struct ChatReplyPayload {
     pub completion_tokens: i64,
     pub model_id: String,
     pub duration_ms: f64,
+    /// The agent task that ran tools for this reply (its steps were sent as `agent.step` events
+    /// with this request's id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_task_id: Option<Uuid>,
 }
 
 fn d_history_limit() -> i64 {
@@ -879,4 +888,136 @@ impl Default for MemoryReindexEmbeddingsPayload {
 #[serde(deny_unknown_fields)]
 pub struct MemoryEmbeddingsStatusPayload {
     pub status: EmbeddingsStatus,
+}
+
+/// `web.set_key`: the Brave Search API key (`key` null removes it). Stored only in the Keychain.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebSetKeyPayload {
+    /// Only `brave`.
+    pub provider: String,
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+/// `web.status` / `web.set_key` result. Never contains the key itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebStatusPayload {
+    pub enabled: bool,
+    /// The provider searches go to now: `wikipedia`, `brave` or `searxng`.
+    pub provider: String,
+    pub brave_key_saved: bool,
+    #[serde(default)]
+    pub searxng_url: Option<String>,
+}
+
+// --------------------------------------------------------------------------- website sign-ins
+
+/// `logins.save`: add a website sign-in, or change the one with this `id`.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginsSavePayload {
+    #[serde(default)]
+    pub id: Option<Uuid>,
+    pub name: String,
+    pub login_url: String,
+    pub username: String,
+    /// Goes to the Keychain only. Null keeps the saved password.
+    #[serde(default)]
+    pub password: Option<String>,
+    pub agent_access: bool,
+}
+
+impl std::fmt::Debug for LoginsSavePayload {
+    /// Never shows the password or the user name.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginsSavePayload")
+            .field("id", &self.id)
+            .field("login_url", &self.login_url)
+            .field("password", &self.password.as_ref().map(|_| "***"))
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginRefPayload {
+    pub id: Uuid,
+}
+
+/// `logins.finish`: keep the session of the open sign-in window, or (`cancel`) close it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginsFinishPayload {
+    #[serde(default)]
+    pub cancel: bool,
+}
+
+/// The open sign-in window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginWindowPayload {
+    pub login_id: Uuid,
+    pub page_origin: Option<String>,
+    /// The page shows a sign-in form.
+    pub sign_in_form: bool,
+    pub filled_username: bool,
+    pub filled_password: bool,
+    /// An automatic sign-in: what it waits for (`null`: the user signs in in the window).
+    /// `working`, `code`, `number`, `approve`, `choice`, `captcha`, `refused`.
+    #[serde(default)]
+    pub step: Option<String>,
+    /// `number`: the number to tap on the phone.
+    #[serde(default)]
+    pub number: Option<String>,
+    /// A few lines of what the page says (the site's words, shown to the user only).
+    #[serde(default)]
+    pub message: Option<String>,
+    /// The page's buttons and links, to answer with `logins.answer`.
+    #[serde(default)]
+    pub choices: Vec<String>,
+    /// The site did not take the last code.
+    #[serde(default)]
+    pub code_refused: bool,
+    /// The window is minimized.
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+/// `logins.answer`: what the user says to the page an automatic sign-in waits at: exactly one of
+/// a verification code, one of its `choices`, or `show_window` to go on in the window.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginsAnswerPayload {
+    /// Held in memory until it is filled in; never stored or logged.
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub choice: Option<String>,
+    #[serde(default)]
+    pub show_window: bool,
+}
+
+impl std::fmt::Debug for LoginsAnswerPayload {
+    /// Never shows the code.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginsAnswerPayload")
+            .field("code", &self.code.as_ref().map(|_| "***"))
+            .field("choice", &self.choice)
+            .field("show_window", &self.show_window)
+            .finish()
+    }
+}
+
+/// The answer to every `logins.*` request. Never holds a password or a cookie.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginsListResultPayload {
+    /// A Chromium that can show the sign-in window was found.
+    pub available: bool,
+    pub logins: Vec<SiteLogin>,
+    pub window: Option<LoginWindowPayload>,
+    /// Why a sign-in window just closed without keeping a session.
+    pub note: Option<String>,
 }

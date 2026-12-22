@@ -12,7 +12,7 @@ extension AppState {
         } catch ConnectionError.notConnected {
             // shown through `phase`
         } catch {
-            lastError = Self.describe(error)
+            report(error)
         }
     }
 
@@ -25,7 +25,7 @@ extension AppState {
         } catch ConnectionError.notConnected {
             return []
         } catch {
-            lastError = Self.describe(error)
+            report(error)
             return []
         }
     }
@@ -73,7 +73,7 @@ extension AppState {
         } catch ConnectionError.notConnected {
             // shown through `phase`
         } catch {
-            lastError = Self.describe(error)
+            report(error)
         }
     }
 
@@ -82,7 +82,7 @@ extension AppState {
             automationAdapters = try await connection.call(Phase7Requests.AutomationAdapters.self).adapters
         } catch ConnectionError.notConnected {
         } catch {
-            lastError = Self.describe(error)
+            report(error)
         }
     }
 

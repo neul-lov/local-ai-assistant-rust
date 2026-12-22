@@ -24,6 +24,7 @@ use lai_contracts::{json_map, JsonMap, JsonValue};
 
 use crate::args::ArgsModel;
 use crate::browser::BrowserManager;
+use crate::logins::LoginService;
 use crate::tools::{ApprovalNeed, ToolContext, ToolError, ToolFailure, ToolRegistry, ToolSpec};
 use crate::util::{char_len, slice_chars, truncate_chars};
 
@@ -41,6 +42,22 @@ pub const BROWSER_NO_ARGS_SCHEMA: &str = r##"{"additionalProperties": false, "pr
 pub const BROWSER_UPLOAD_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"ref": {"maximum": 1000000, "minimum": 1, "title": "Ref", "type": "integer"}, "file": {"maxLength": 255, "minLength": 1, "title": "File", "type": "string"}}, "required": ["ref", "file"], "title": "BrowserUploadArgs", "type": "object"}"##;
 
 pub const BROWSER_DOWNLOADS_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"cancel": {"anyOf": [{"maxLength": 128, "minLength": 1, "type": "string"}, {"type": "null"}], "default": null, "title": "Cancel"}}, "title": "BrowserDownloadsArgs", "type": "object"}"##;
+
+pub const BROWSER_USE_LOGIN_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"site": {"maxLength": 80, "minLength": 1, "title": "Site", "type": "string"}}, "required": ["site"], "title": "BrowserUseLoginArgs", "type": "object"}"##;
+
+#[derive(Debug, Deserialize)]
+pub struct BrowserUseLoginArgs {
+    pub site: String,
+}
+
+/// What the model learns about a sign-in: the site, never the user name, password or cookies.
+#[derive(Debug, Serialize)]
+pub struct BrowserUseLoginResult {
+    pub site: String,
+    pub origin: String,
+    pub signed_in: bool,
+    pub note: &'static str,
+}
 
 #[derive(Debug, Deserialize)]
 pub struct BrowserDownloadsArgs {
@@ -666,6 +683,96 @@ pub fn build_browser_tools(registry: &ToolRegistry, browser: BrowserManager) -> 
             5,
         )
         .with_preflight(upload_preflight),
+    )?;
+    Ok(())
+}
+
+/// `browser_use_login`: open a site signed in with a session the user made (Settings › Accounts).
+/// Every task needs a fresh, confirmed approval; no grant covers it.
+pub fn build_login_tools(
+    registry: &ToolRegistry,
+    browser: BrowserManager,
+    logins: LoginService,
+) -> LaiResult<()> {
+    let (b, l) = (browser.clone(), logins.clone());
+    let preflight = move |args: BrowserUseLoginArgs, ctx: ToolContext| {
+        let (browser, logins) = (b.clone(), l.clone());
+        async move {
+            let login = logins
+                .resolve_for_agent(&args.site)
+                .await
+                .map_err(failure)?;
+            if browser
+                .session_for_task(ctx.task_id)
+                .is_some_and(|s| browser.has_login(s, login.id))
+            {
+                return Ok(None);
+            }
+            Ok(Some(ApprovalNeed {
+                capability: Capability::BrowserAutomation,
+                resource: format!("login:{}", login.origin),
+                purpose: format!(
+                    "An agent task wants to use your signed-in {} account in its browser. It can then read what your account can see there. It never gets your password.",
+                    neutralize(&login.name)
+                ),
+                preview: truncate_chars(
+                    &neutralize(&format!("{} — {}", login.name, login.origin)),
+                    2000,
+                ),
+                confirm: true,
+                grant: format!("login:{}", login.id),
+            }))
+        }
+    };
+    let use_login = move |args: BrowserUseLoginArgs, ctx: ToolContext| {
+        let (browser, logins) = (browser.clone(), logins.clone());
+        async move {
+            let login = logins
+                .resolve_for_agent(&args.site)
+                .await
+                .map_err(failure)?;
+            let applied: LaiResult<()> = async {
+                let session_id = match browser.session_for_task(ctx.task_id) {
+                    Some(id) => id,
+                    None => {
+                        browser
+                            .open_session(&ctx.requester, Some(ctx.task_id), None)
+                            .await?
+                    }
+                };
+                if !browser.has_login(session_id, login.id) {
+                    // The approval was for this very sign-in, not for one renamed meanwhile.
+                    if ctx.approved.as_deref() != Some(format!("login:{}", login.id).as_str()) {
+                        return Err(LaiError::permission_denied("the sign-in was not approved"));
+                    }
+                    let cookies = logins.session_for_use(login.id).await?;
+                    browser.apply_login(session_id, login.id, cookies).await?;
+                }
+                Ok(())
+            }
+            .await;
+            applied.map_err(failure)?;
+            Ok((
+                BrowserUseLoginResult {
+                    site: login.name,
+                    origin: login.origin,
+                    signed_in: true,
+                    note: "Open the site with browser_open now. If it still asks to sign in, the session has expired: stop and ask the user to press Sign in in Settings › Accounts. Never ask for a password.",
+                },
+                false,
+            ))
+        }
+    };
+    registry.register(
+        spec(
+            "browser_use_login",
+            "Use the user's own signed-in account of a website (for example GitHub or Google) in this task's browser. Call it with the site's name before browser_open when the page needs the user to be signed in. The user must approve it. You never see or need a password.",
+            BROWSER_USE_LOGIN_SCHEMA,
+            &["site"],
+            use_login,
+            5,
+        )
+        .with_preflight(preflight),
     )?;
     Ok(())
 }

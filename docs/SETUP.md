@@ -54,7 +54,7 @@ tasks become resumable), or run `launchctl bootout gui/$(id -u)/com.localaiassis
 | Permission | Needed for | Asked by |
 |---|---|---|
 | Screen Recording | screen capture (Settings › Screen privacy, off by default) | `LAINativeHelper`, the first capture |
-| Accessibility | blacking out password fields in captures; idle detection for automation | `LAINativeHelper` |
+| Accessibility (macOS 27.3 and later: System & App Protection Override) | blacking out password fields in captures; operating app windows; idle detection for automation | `LAINativeHelper` |
 | Automation (Apple Events) | `create_note` in Notes; `open_app` | per target app, on first use |
 | Keychain | linked Google accounts (tokens live only in the Keychain) | `LAINativeHelper` |
 | Login Items | packaged mode: the core's LaunchAgent | the app, on first start |
@@ -86,3 +86,16 @@ scripts/verify.sh                 # everything this machine can check (see docs/
 scripts/verify.sh --soak --app    # plus the leak audits and the app bundle / DMG
 core/target/release/lai-core health          # a running core's component health
 ```
+
+## Free web search with SearXNG (no API key)
+
+Without a Brave key or a SearXNG address the app searches Wikipedia only, which misses recent
+events. A [SearXNG](https://github.com/searxng/searxng) instance on this Mac searches the web for free:
+
+1. Clone it, make a Python 3.12 environment next to it and install its `requirements.txt`.
+2. Give it a `settings.yml` with `use_default_settings: true`, `search.formats: [html, json]` (the app
+   needs `json`), `server.bind_address: "127.0.0.1"`, `server.limiter: false` and a random
+   `server.secret_key`; point `SEARXNG_SETTINGS_PATH` at it and run `python -m searx.webapp`.
+3. Enter `http://127.0.0.1:8888/` in Settings › Tools › Web search.
+
+Queries still go to the search engines SearXNG asks, and those may refuse it for a while.

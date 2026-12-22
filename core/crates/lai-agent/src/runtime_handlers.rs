@@ -36,6 +36,8 @@ use lai_contracts::lifecycle::OverallHealth;
 use uuid::Uuid;
 
 use crate::agent::AgentService;
+use crate::chat_tools::ChatTools;
+use crate::phase3_handlers::Phase3Handlers;
 use crate::handler_util::{register_plain, register_streaming};
 
 /// Constructor arguments of [`RuntimeHandlers`] (Python keyword arguments).
@@ -74,6 +76,8 @@ pub struct RuntimeHandlers {
     agent: Option<AgentService>,
     scheduler: Option<SchedulerService>,
     automation: Option<AutomationService>,
+    /// Tools in the normal chat (web search, apps, UI control), when the agent is available.
+    chat_tools: Option<Arc<ChatTools>>,
 }
 
 /// `Path(p).expanduser()`: a leading `~` becomes `$HOME`.
@@ -126,6 +130,13 @@ fn resolve_path(path: &Path) -> PathBuf {
 
 impl RuntimeHandlers {
     pub fn new(config: RuntimeHandlersConfig) -> Self {
+        let chat_tools = config.agent.clone().map(|agent| {
+            let settings = config.settings.clone();
+            Arc::new(ChatTools::new(
+                agent,
+                Arc::new(move |key: &str| settings.get(key)),
+            ))
+        });
         Self {
             models: config.models,
             catalog: config.catalog,
@@ -142,6 +153,7 @@ impl RuntimeHandlers {
             agent: config.agent,
             scheduler: config.scheduler,
             automation: config.automation,
+            chat_tools,
         }
     }
 
@@ -366,6 +378,43 @@ impl RuntimeHandlers {
     ) -> LaiResult<ServerEnvelope> {
         let p = expect_payload!(request, ClientMessage::ChatSend)?;
         let request_id = request.request_id;
+        let mut tool_run = None;
+        // Keep the conversation marked in use for the whole request (tool run included), so a
+        // "new chat" meanwhile does not hand the same blank conversation out again.
+        let _hold = p.session_id.map(|id| self.chat.hold(id));
+        if let Some(chat_tools) = self.chat_tools.as_ref().filter(|c| c.enabled(p.use_tools)) {
+            let (session, history) = self
+                .chat
+                .history(p.session_id, 8)
+                .await
+                .unwrap_or((None, Vec::new()));
+            let session_id = p.session_id.or(session.map(|s| s.id));
+            let _tool_hold = session_id
+                .filter(|_| p.session_id.is_none())
+                .map(|id| self.chat.hold(id));
+            match chat_tools.route(&history, &p.text, &ctx.client_name).await {
+                Ok(true) => {
+                    let (on_step, on_task) = Phase3Handlers::publishers(request_id, events.clone());
+                    match chat_tools
+                        .run(
+                            session_id,
+                            &history,
+                            &p.text,
+                            &ctx.client_name,
+                            request_id,
+                            on_step,
+                            on_task,
+                        )
+                        .await
+                    {
+                        Ok(run) => tool_run = Some(run),
+                        Err(err) => log::warn!("chat.tools_failed error={}", err.message),
+                    }
+                }
+                Ok(false) => {}
+                Err(err) => log::warn!("chat.tool_route_failed error={}", err.message),
+            }
+        }
         let on_delta = move |session_id: Uuid, index: i64, text: String| {
             let events = events.clone();
             async move {
@@ -382,17 +431,25 @@ impl RuntimeHandlers {
                 Ok(())
             }
         };
-        let reply = self
-            .chat
-            .send(
-                p.session_id,
-                &p.text,
-                p.overrides,
-                &ctx.client_name,
-                Some(request_id),
-                on_delta,
-            )
-            .await?;
+        let known = tool_run.as_ref().and_then(|r| r.reply.clone());
+        let mut reply = if let Some(known) = known {
+            self.chat
+                .send_known(p.session_id, &p.text, &known, on_delta)
+                .await?
+        } else {
+            self.chat
+                .send_with_results(
+                    p.session_id,
+                    &p.text,
+                    tool_run.as_ref().map(|r| r.results.as_str()),
+                    p.overrides,
+                    &ctx.client_name,
+                    Some(request_id),
+                    on_delta,
+                )
+                .await?
+        };
+        reply.tool_task_id = tool_run.map(|r| r.task.id);
         Ok(ServerEnvelope::response(
             request_id,
             ServerMessage::ChatReply(reply),

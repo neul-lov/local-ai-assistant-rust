@@ -13,6 +13,9 @@ struct MemoryView: View {
     @State private var selection: UUID?
     @State private var adding = false
     @State private var exportSensitive = false
+    @State private var deleting: MemoryRecord?
+    @State private var confirmDeleteAll = false
+    @State private var deletingAll = false
 
     var body: some View {
         HSplitView {
@@ -20,7 +23,15 @@ struct MemoryView: View {
                 searchBar
                 Divider()
                 List(state.memoryHits, id: \.memory.uid, selection: $selection) { hit in
-                    MemoryRow(memory: hit.memory, snippet: hit.snippet).tag(hit.memory.uid)
+                    HStack {
+                        MemoryRow(memory: hit.memory, snippet: hit.snippet)
+                        Spacer(minLength: 4)
+                        Button { deleting = hit.memory } label: { Image(systemName: "trash") }
+                            .buttonStyle(.borderless)
+                            .help(L("Delete…")).accessibilityLabel(L("Delete…"))
+                            .accessibilityIdentifier("memory.delete")
+                    }
+                    .tag(hit.memory.uid)
                 }
                 .accessibilityIdentifier("memory.list")
                 Divider()
@@ -31,7 +42,7 @@ struct MemoryView: View {
                 if let detail = state.memoryDetail, detail.memory.uid == selection {
                     MemoryDetailView(state: state, detail: detail)
                 } else {
-                    Text(state.memoryHits.isEmpty ? "Search your memories, or add one" : "Select a memory")
+                    Text(state.memoryHits.isEmpty ? L("Search your memories, or add one") : L("Select a memory"))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -43,28 +54,36 @@ struct MemoryView: View {
         .onChange(of: selection) { _, uid in
             if let uid { Task { await state.loadMemory(uid) } }
         }
+        .confirmationDialog(L("Delete this memory permanently?"),
+                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { memory in
+            Button(L("Delete permanently"), role: .destructive) {
+                Task { await state.deleteMemory(target: .memory, id: memory.uid.uuidString, reason: "deleted by the user") }
+            }
+        } message: { memory in
+            Text(verbatim: "“\(memory.content.prefix(120))”\n" + L("It is erased with its history. This cannot be undone."))
+        }
         .sheet(isPresented: $adding) { AddMemorySheet(state: state, isPresented: $adding) }
     }
 
     private var searchBar: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                TextField("Search memories", text: $query)
+                TextField(L("Search memories"), text: $query)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { Task { await search() } }
                     .accessibilityIdentifier("memory.query")
-                Button { adding = true } label: { Image(systemName: "plus") }.help("Remember something")
+                Button { adding = true } label: { Image(systemName: "plus") }.help(L("Remember something"))
             }
             HStack {
-                Picker("Kind", selection: $kind) {
-                    Text("All kinds").tag(MemoryKind?.none)
-                    ForEach(MemoryKind.allCases, id: \.self) { Text($0.rawValue).tag(MemoryKind?.some($0)) }
+                Picker(L("Kind"), selection: $kind) {
+                    Text(L("All kinds")).tag(MemoryKind?.none)
+                    ForEach(MemoryKind.allCases, id: \.self) { Text(stateText($0.rawValue)).tag(MemoryKind?.some($0)) }
                 }
                 .labelsHidden()
                 .fixedSize()
-                Toggle("Inactive", isOn: $showInactive).toggleStyle(.checkbox)
-                    .help("Also show candidates, disputed, superseded and retracted memories")
-                Toggle("Sensitive", isOn: $includeSensitive).toggleStyle(.checkbox)
+                Toggle(L("Inactive"), isOn: $showInactive).toggleStyle(.checkbox)
+                    .help(L("Also show candidates, disputed, superseded and retracted memories"))
+                Toggle(L("Sensitive"), isOn: $includeSensitive).toggleStyle(.checkbox)
             }
             .font(.caption)
             .onChange(of: kind) { Task { await search() } }
@@ -81,23 +100,42 @@ struct MemoryView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 if let stats = state.memoryStats {
-                    Text("\(stats.sessions) chats · \(stats.messages) messages").font(.caption2).foregroundStyle(.secondary)
+                    Text(L("\(stats.sessions) chats · \(stats.messages) messages")).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Toggle("Include sensitive", isOn: $exportSensitive).toggleStyle(.checkbox).font(.caption2)
-                Button("Export…") {
+                Toggle(L("Include sensitive"), isOn: $exportSensitive).toggleStyle(.checkbox).font(.caption)
+                Button(L("Export…")) {
                     Task { await state.exportMemories(includeArchive: true, includeSensitive: exportSensitive) }
                 }
                 .font(.caption)
             }
+            HStack {
+                Button(L("Delete all memories…"), role: .destructive) { confirmDeleteAll = true }
+                    .buttonStyle(.borderless).foregroundStyle(.red).font(.caption)
+                    .disabled(deletingAll)
+                    .accessibilityIdentifier("memory.deleteAll")
+                if deletingAll { ProgressView().controlSize(.small) }
+            }
+            .confirmationDialog(L("Delete all long-term memories?"), isPresented: $confirmDeleteAll) {
+                Button(L("Delete permanently"), role: .destructive) {
+                    deletingAll = true
+                    Task {
+                        await state.deleteAllMemories()
+                        await search()
+                        deletingAll = false
+                    }
+                }
+            } message: {
+                Text(L("Conversations stay, and what is still said in them may be remembered again later. This cannot be undone."))
+            }
             if let export = state.lastExport {
                 HStack {
-                    Text("Exported \(export.memories) memories, \(export.events) events").font(.caption2)
+                    Text(L("Exported \(export.memories) memories, \(export.events) events")).font(.caption)
                     Spacer()
-                    Button("Show in Finder") {
+                    Button(L("Show in Finder")) {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: export.directory)])
                     }
-                    .buttonStyle(.borderless).font(.caption2)
+                    .buttonStyle(.borderless).font(.caption)
                 }
             }
         }
@@ -119,12 +157,12 @@ struct MemoryRow: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(memory.content).lineLimit(2)
             HStack(spacing: 6) {
-                Text(memory.kind.rawValue)
-                Text(memory.status.rawValue).foregroundStyle(memory.status == .active ? Color.secondary : .orange)
+                Text(stateText(memory.kind.rawValue))
+                Text(stateText(memory.status.rawValue)).foregroundStyle(memory.status == .active ? Color.secondary : .orange)
                 Text(VerificationLabel.text(memory.verification))
-                if memory.sensitivity == .sensitive { Image(systemName: "lock.fill").help("Sensitive") }
+                if memory.sensitivity == .sensitive { Image(systemName: "lock.fill").help(L("Sensitive")) }
             }
-            .font(.caption2)
+            .font(.caption)
             .foregroundStyle(.secondary)
         }
         .padding(.vertical, 2)
@@ -134,11 +172,11 @@ struct MemoryRow: View {
 enum VerificationLabel {
     static func text(_ verification: Verification) -> String {
         switch verification {
-        case .userStated: "you said it"
-        case .userConfirmed: "you confirmed it"
-        case .toolObserved: "observed by a tool"
-        case .modelInferred: "model's guess"
-        case .untrustedSource: "untrusted source"
+        case .userStated: L("you said it")
+        case .userConfirmed: L("you confirmed it")
+        case .toolObserved: L("observed by a tool")
+        case .modelInferred: L("model's guess")
+        case .untrustedSource: L("untrusted source")
         }
     }
 }
@@ -159,37 +197,37 @@ struct MemoryDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if editing {
-                    TextField("Content", text: $content, axis: .vertical).lineLimit(2...6).textFieldStyle(.roundedBorder)
-                    TextField("Value (object)", text: $object).textFieldStyle(.roundedBorder)
-                    Slider(value: $importance, in: 0...1) { Text("Importance") }
+                    TextField(L("Content"), text: $content, axis: .vertical).lineLimit(2...6).textFieldStyle(.roundedBorder)
+                    TextField(L("Value (object)"), text: $object).textFieldStyle(.roundedBorder)
+                    Slider(value: $importance, in: 0...1) { Text(L("Importance")) }
                     HStack {
                         Spacer()
-                        Button("Cancel") { editing = false }
-                        Button("Save") { save() }.keyboardShortcut(.defaultAction)
+                        Button(L("Cancel")) { editing = false }
+                        Button(L("Save")) { save() }.keyboardShortcut(.defaultAction)
                     }
                 } else {
                     Text(memory.content).font(.title3).textSelection(.enabled)
                     Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 3) {
-                        row("Kind", memory.kind.rawValue)
-                        row("Status", memory.status.rawValue)
-                        row("Where from", VerificationLabel.text(memory.verification))
-                        row("Confidence", String(format: "%.2f", memory.confidence))
-                        row("Importance", String(format: "%.2f", memory.importance))
-                        row("Sensitivity", memory.sensitivity.rawValue)
-                        row("Version", "\(memory.version)")
-                        if let predicate = memory.predicate { row("Fact", "\(memory.subject) · \(predicate) · \(memory.object ?? "")") }
-                        row("Updated", memory.updatedAt.formatted(date: .abbreviated, time: .shortened))
+                        row(L("Kind"), stateText(memory.kind.rawValue))
+                        row(L("Status"), stateText(memory.status.rawValue))
+                        row(L("Where from"), VerificationLabel.text(memory.verification))
+                        row(L("Confidence"), String(format: "%.2f", memory.confidence))
+                        row(L("Importance"), String(format: "%.2f", memory.importance))
+                        row(L("Sensitivity"), stateText(memory.sensitivity.rawValue))
+                        row(L("Version"), "\(memory.version)")
+                        if let predicate = memory.predicate { row(L("Fact"), "\(memory.subject) · \(predicate) · \(memory.object ?? "")") }
+                        row(L("Updated"), memory.updatedAt.shown(date: .abbreviated, time: .shortened))
                     }
                     .font(.caption)
                     actions
                 }
                 if !memory.sources.isEmpty {
-                    GroupBox("Sources") {
+                    GroupBox(L("Sources")) {
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(Array(memory.sources.enumerated()), id: \.offset) { _, source in
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text("“\(source.excerpt)”").font(.caption).textSelection(.enabled)
-                                    Text("\(source.trust.rawValue) · \(source.addedBy)").font(.caption2).foregroundStyle(.secondary)
+                                    Text("\(stateText(source.trust.rawValue)) · \(source.addedBy)").font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                         }
@@ -197,12 +235,12 @@ struct MemoryDetailView: View {
                     }
                 }
                 if detail.versions.count > 1 {
-                    GroupBox("History") {
+                    GroupBox(L("History")) {
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(detail.versions.reversed(), id: \.version) { version in
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text("v\(version.version) · \(version.status.rawValue) · \(version.changeReason)")
-                                        .font(.caption2).foregroundStyle(.secondary)
+                                    Text("v\(version.version) · \(stateText(version.status.rawValue)) · \(version.changeReason)")
+                                        .font(.caption).foregroundStyle(.secondary)
                                     Text(version.content).font(.caption)
                                 }
                             }
@@ -218,7 +256,7 @@ struct MemoryDetailView: View {
 
     @ViewBuilder private var actions: some View {
         HStack {
-            Button("Edit") {
+            Button(L("Edit")) {
                 content = memory.content
                 object = memory.object ?? ""
                 importance = memory.importance
@@ -226,26 +264,26 @@ struct MemoryDetailView: View {
             }
             .disabled(memory.status == .retracted || memory.status == .superseded)
             if memory.verification != .userStated && memory.verification != .userConfirmed {
-                Button("Confirm it's true") { Task { await state.verifyMemory(memory.uid) } }
-                    .help("Marks it as confirmed by you")
+                Button(L("Confirm it's true")) { Task { await state.verifyMemory(memory.uid) } }
+                    .help(L("Marks it as confirmed by you"))
             }
             Spacer()
-            Button("Delete…", role: .destructive) { confirmDelete = true }
+            Button(L("Delete…"), role: .destructive) { confirmDelete = true }
         }
         if memory.status != .retracted {
             HStack {
-                TextField("Why is it wrong? (optional)", text: $retractReason).textFieldStyle(.roundedBorder).font(.caption)
-                Button("Retract") { Task { await state.retractMemory(memory.uid, reason: retractReason) } }
-                    .help("Keeps it in history but stops using it")
+                TextField(L("Why is it wrong? (optional)"), text: $retractReason).textFieldStyle(.roundedBorder).font(.caption)
+                Button(L("Retract")) { Task { await state.retractMemory(memory.uid, reason: retractReason) } }
+                    .help(L("Keeps it in history but stops using it"))
             }
         }
         Color.clear.frame(height: 0)
-            .confirmationDialog("Delete this memory permanently?", isPresented: $confirmDelete) {
-                Button("Delete permanently", role: .destructive) {
+            .confirmationDialog(L("Delete this memory permanently?"), isPresented: $confirmDelete) {
+                Button(L("Delete permanently"), role: .destructive) {
                     Task { await state.deleteMemory(target: .memory, id: memory.uid.uuidString, reason: "deleted by the user") }
                 }
             } message: {
-                Text("It is erased with its history. This cannot be undone.")
+                Text(L("It is erased with its history. This cannot be undone."))
             }
     }
 
@@ -276,30 +314,30 @@ struct AddMemorySheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Remember something").font(.headline)
-            TextField("e.g. I prefer short answers in Korean", text: $content, axis: .vertical)
+            Text(L("Remember something")).font(.headline)
+            TextField(L("e.g. I prefer short answers in Korean"), text: $content, axis: .vertical)
                 .lineLimit(2...5)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("memory.new")
-            Picker("Kind", selection: $kind) {
-                Text("Fact").tag(MemoryKind.semantic)
-                Text("Event").tag(MemoryKind.episodic)
-                Text("Standing preference").tag(MemoryKind.procedural)
-                Text("Relationship").tag(MemoryKind.relational)
+            Picker(L("Kind"), selection: $kind) {
+                Text(L("Fact")).tag(MemoryKind.semantic)
+                Text(L("Event")).tag(MemoryKind.episodic)
+                Text(L("Standing preference")).tag(MemoryKind.procedural)
+                Text(L("Relationship")).tag(MemoryKind.relational)
             }
-            Slider(value: $importance, in: 0...1) { Text("Importance") }
+            Slider(value: $importance, in: 0...1) { Text(L("Importance")) }
             if let result { Text(result).font(.caption).foregroundStyle(.secondary) }
             HStack {
                 Spacer()
-                Button("Cancel") { isPresented = false }
-                Button("Remember") {
+                Button(L("Cancel")) { isPresented = false }
+                Button(L("Remember")) {
                     let text = content
                     Task {
                         let written = await state.remember(content: text, kind: kind, importance: importance)
                         if let written, written.outcome != .rejected {
                             isPresented = false
                         } else {
-                            result = written?.reason ?? state.lastError
+                            result = (written?.reason).map { coreText($0) } ?? state.lastError
                         }
                     }
                 }

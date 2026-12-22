@@ -16,6 +16,7 @@ Start with the facts the core keeps: `~/Library/Application Support/LocalAIAssis
 | Model load fails with a Python error | engines environment missing packages | development: `scripts/bootstrap.sh`; packaged: rebuild without `--no-venv`; or set `LAI_ENGINE_PYTHON` |
 | Screen capture says permission denied | Screen Recording not granted to the app that runs the core | grant it, then restart the core (see SETUP, Permissions) |
 | Password fields are not blacked out / capture refuses | Accessibility not granted while `screen.redact_secure_fields` is on | grant Accessibility, or turn the redaction setting off knowingly |
+| An app is missing from captures or cannot be operated (macOS 27.3 and later) | it is not among the apps chosen under System & App Protection Override; with redaction on, apps that may not be read are left out | add it there with "Always" |
 | `run_shortcut` / `create_note` waits | it needs your confirmation every time (irreversible side effect) | approve it in the dashboard; nothing runs without it |
 | Agent task shows `interrupted` | the core stopped (crash, logout, update) while it ran | resume it from the dashboard; steps whose outcome is unknown are marked as such |
 | "the database was restored from a backup" (audit `storage.recovered`) | the database file was corrupt at start | the newest valid backup was restored and the bad file quarantined in `quarantine/`; work after that backup is gone |

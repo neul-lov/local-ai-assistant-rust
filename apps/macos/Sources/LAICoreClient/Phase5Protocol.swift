@@ -31,6 +31,12 @@ public enum Phase5Requests {
 public enum NativePermission: String, Codable, Sendable, CaseIterable {
     case screenRecording = "screen_recording", accessibility
 
+    /// The name System Settings shows for the Accessibility permission of apps like this one: macOS
+    /// 27.3 moved them to a list of its own and keeps "Accessibility" for screen readers and the like.
+    public static var accessibilityMoved: Bool {
+        if #available(macOS 27.3, *) { true } else { false }
+    }
+
     /// The System Settings pane that grants it.
     public var settingsURL: URL {
         switch self {

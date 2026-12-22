@@ -122,6 +122,7 @@ fn request(text: &str, max_tokens: i64) -> GenerationRequest {
         max_tokens,
         json_schema: None,
         pace_ms: 0,
+        duty_percent: 100,
     }
 }
 
@@ -331,7 +332,7 @@ async fn paced_generation_spaces_steps_and_follows_a_new_pace() {
             }
             times.push(std::time::Instant::now());
             if times.len() == 2 {
-                host.set_pace(id, 0).await; // the pressure dropped
+                host.set_pace(id, 0, 100).await; // the pressure dropped
             }
         };
         assert_eq!(done.completion_tokens, Some(12));
@@ -357,7 +358,7 @@ async fn paced_generation_spaces_steps_and_follows_a_new_pace() {
         };
         assert_eq!(last.finish_reason, Some(FinishReason::Cancelled));
         assert!(started.elapsed() < Duration::from_millis(900));
-        host.set_pace(Uuid::new_v4(), 10).await; // unknown generation: ignored
+        host.set_pace(Uuid::new_v4(), 10, 100).await; // unknown generation: ignored
         host.shutdown(10.0).await;
     })
     .await;
@@ -742,7 +743,10 @@ async fn embed_failures_and_cancellation_are_reported() {
             result = host.embed(vec!["after".into()]).await;
         }
         assert_eq!(result.unwrap().len(), 1);
-        assert!(started.elapsed() < Duration::from_secs(5), "the batch was not cancelled");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the batch was not cancelled"
+        );
         host.shutdown(5.0).await;
     })
     .await;
@@ -782,11 +786,16 @@ async fn llama_cpp_embeds_with_a_tiny_real_gguf() {
             .await
             .unwrap();
         assert_eq!(vectors.len(), 2);
-        assert!(vectors.iter().all(|v| v.len() == 64 && v.iter().any(|x| *x != 0.0)));
+        assert!(vectors
+            .iter()
+            .all(|v| v.len() == 64 && v.iter().any(|x| *x != 0.0)));
         // Same text, same vector (deterministic, no state carried between texts).
         let again = host.embed(vec!["안녕하세요".into()]).await.unwrap();
         // The worker's measured footprint (reported in docs/PHASE8_5_REPORT.md).
-        eprintln!("embedding worker resident bytes (tiny GGUF): {:?}", host.resident_bytes());
+        eprintln!(
+            "embedding worker resident bytes (tiny GGUF): {:?}",
+            host.resident_bytes()
+        );
         assert!(cosine(&again[0], &vectors[0]) > 0.9999);
         host.shutdown(5.0).await;
     })
@@ -831,7 +840,10 @@ async fn the_worker_inherits_no_stray_descriptor() {
         unsafe { libc::close(stray) };
         let fds = fds_of(info.pid);
         assert!(!fds.is_empty(), "could not list the worker's descriptors");
-        assert!(!fds.contains(&i64::from(stray)), "worker inherited fd {stray}: {fds:?}");
+        assert!(
+            !fds.contains(&i64::from(stray)),
+            "worker inherited fd {stray}: {fds:?}"
+        );
         host.shutdown(5.0).await;
     })
     .await;

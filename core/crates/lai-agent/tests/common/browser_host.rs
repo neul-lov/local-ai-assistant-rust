@@ -211,6 +211,7 @@ struct Loaded {
 
 #[derive(Default)]
 struct Session {
+    cookies: JsonValue,
     approved: HashSet<String>,
     history: Vec<String>,
     loaded: Option<Loaded>,
@@ -817,6 +818,12 @@ impl BrowserWorkerHost for FakeHost {
                 Ok(Self::location(state.sessions.get(&key).unwrap()))
             }
             "snapshot" => Ok(Self::snapshot(state.sessions.get(&key).unwrap())),
+            "set_cookies" => {
+                let cookies = args.get("cookies").cloned().unwrap_or_default();
+                state.sessions.get_mut(&key).unwrap().cookies = cookies;
+                Ok(JsonMap::new())
+            }
+            "cookies" => Ok(json_map! {"cookies" => state.sessions[&key].cookies.clone()}),
             "downloads" => {
                 let enabled = self
                     .configured

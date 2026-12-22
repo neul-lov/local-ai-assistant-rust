@@ -271,3 +271,70 @@ async fn saved_turns_are_written_and_listed() {
     let texts: Vec<&str> = records.iter().map(|r| r.content.as_str()).collect();
     assert_eq!(texts, ["안녕", REPLY]);
 }
+
+// ---- "new chat" must not pile up empty conversations -------------------------------------
+
+#[tokio::test]
+async fn new_chat_reuses_the_blank_latest_conversation() {
+    let stack = Stack::new();
+    stack.persist.store(true, Ordering::SeqCst);
+    let first = stack.service.new_session(None).await.unwrap();
+    // Rapid repeated presses while the chat is still empty: one conversation, not five.
+    for _ in 0..5 {
+        assert_eq!(stack.service.new_session(None).await.unwrap().id, first.id);
+    }
+    // Concurrent presses too.
+    let ids = futures::future::join_all((0..8).map(|_| stack.service.new_session(None))).await;
+    assert!(ids.into_iter().all(|r| r.unwrap().id == first.id));
+    // Once it has a message, the next "new chat" is a new conversation.
+    stack.send(first.id, "안녕").await.unwrap();
+    let second = stack.service.new_session(None).await.unwrap();
+    assert_ne!(second.id, first.id);
+    assert_eq!(stack.service.new_session(None).await.unwrap().id, second.id);
+}
+
+#[tokio::test]
+async fn blank_conversations_are_hidden_from_the_list_not_deleted() {
+    let stack = Stack::new();
+    stack.persist.store(true, Ordering::SeqCst);
+    let used = stack.service.new_session(None).await.unwrap().id;
+    stack.send(used, "안녕").await.unwrap();
+    // Empty conversations left over from before the fix (made straight in the store).
+    let mut blank = Vec::new();
+    for _ in 0..3 {
+        blank.push(stack.chats.create_session(None).await.unwrap().id);
+    }
+    let titled = stack.session("named but empty").await;
+    let listed: Vec<Uuid> = stack.service.sessions(100).await.unwrap().iter().map(|s| s.id).collect();
+    assert_eq!(listed, [titled, used]);
+    for id in blank {
+        assert!(stack.chats.session(id).await.unwrap().is_some(), "hidden, not deleted");
+    }
+    // The page is still filled after the blank ones are dropped.
+    assert_eq!(stack.service.sessions(1).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_conversation_in_use_is_neither_reused_nor_hidden() {
+    let stack = Stack::new();
+    stack.persist.store(true, Ordering::SeqCst);
+    let busy = stack.service.new_session(None).await.unwrap().id;
+    let hold = stack.service.hold(busy);
+    let other = stack.service.new_session(None).await.unwrap().id;
+    assert_ne!(other, busy);
+    assert!(stack.service.sessions(100).await.unwrap().iter().any(|s| s.id == busy));
+    drop(hold);
+    assert_eq!(stack.service.new_session(None).await.unwrap().id, other);
+}
+
+#[tokio::test]
+async fn unsaved_turns_keep_a_conversation_from_being_reused() {
+    let stack = Stack::new();
+    // memory.persist_chat off: nothing is written, but the conversation is not blank.
+    let session = stack.service.new_session(None).await.unwrap().id;
+    stack.send(session, "안녕").await.unwrap();
+    let next = stack.service.new_session(None).await.unwrap().id;
+    assert_ne!(next, session);
+    let listed: Vec<Uuid> = stack.service.sessions(100).await.unwrap().iter().map(|s| s.id).collect();
+    assert_eq!(listed, [session]);
+}

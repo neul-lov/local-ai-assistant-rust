@@ -240,6 +240,7 @@ async fn registry_allowlist_and_no_dangerous_tools() {
         "working_memory_set",
         "working_memory_get",
         "current_time",
+        "connect_account",
         "calculator",
     ]
     .iter()
@@ -799,6 +800,37 @@ async fn crash_mid_tool_is_recovered_and_resumed() {
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Protocol);
     assert_eq!(err.message, "only interrupted tasks can be resumed");
+}
+
+#[tokio::test]
+async fn a_long_task_keeps_its_goal_in_a_small_context() {
+    let stack = Stack::new();
+    let context = 2600;
+    let lm = Arc::new(ScriptedLm::new(Some(context), 256));
+    for i in 0..10 {
+        lm.push(Reply::text(
+            json!({"thought": "계산 ".repeat(40), "action": "call_tool", "tool": "calculator",
+                   "arguments": {"expression": format!("{i}+1")}, "answer": ""})
+            .to_string(),
+        ));
+    }
+    lm.push(Reply::text(final_answer("다 더했습니다.")));
+    let goal = "숫자를 차례로 더해줘";
+    let done = stack
+        .fresh_agent(lm.clone())
+        .run(goal, options(&["calculator"]))
+        .await
+        .unwrap();
+    assert_eq!(done.status, AgentTaskStatus::Succeeded);
+    let calls = lm.calls.lock().unwrap();
+    for call in calls.iter() {
+        assert!(call.messages[1].content.contains(goal));
+        assert!(ScriptedLm::count_messages(&call.messages) <= context - 1024);
+    }
+    let last = &calls.last().unwrap().messages;
+    assert!(last.len() < 2 + 2 * 10, "nothing was left out");
+    assert_eq!(last[2].role.as_str(), "assistant");
+    assert!(last.last().unwrap().content.contains("10"), "the newest result stays");
 }
 
 #[tokio::test]

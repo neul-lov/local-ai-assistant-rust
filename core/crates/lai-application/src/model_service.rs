@@ -44,8 +44,8 @@ use lai_contracts::base::{utc_now, Timestamp};
 use lai_contracts::components::governor::InferencePacing;
 use lai_contracts::components::model_runtime::{
     ChatMessage, ChunkStream, EngineExit, EngineHost, EngineHostFactory, EngineLoadSpec,
-    EngineOptions, FinishReason, GenerationChunk, GenerationRequest, InferenceParams, MemoryEstimate,
-    ModelCatalog, ModelDescriptor, ModelState, ModelStatus, SamplingOverrides,
+    EngineOptions, FinishReason, GenerationChunk, GenerationRequest, InferenceParams,
+    MemoryEstimate, ModelCatalog, ModelDescriptor, ModelState, ModelStatus, SamplingOverrides,
 };
 use lai_contracts::config::ModelsConfig;
 use lai_contracts::errors::{ErrorKind, LaiError, LaiResult};
@@ -102,7 +102,19 @@ struct Inner {
     restarts_left: i64,
     queued: i64,
     suspended: bool,
+    /// The user turned the AI engine off (`engine.enabled = false`): nothing loads, generates or
+    /// restarts until it is turned back on.
+    engine_off: bool,
+    /// The model that was loaded when the engine was turned off (loaded again when it is turned on).
+    resume_model: Option<String>,
     known: HashMap<String, ModelDescriptor>,
+}
+
+/// Every model operation while the AI engine is off. `SUSPENDED` with `reason = engine_off`, so
+/// callers that wait out a sleeping Mac (the scheduler) wait for the engine the same way.
+pub fn engine_off_error() -> LaiError {
+    LaiError::suspended("the AI engine is off; turn it on to use the assistant")
+        .detail("reason", "engine_off")
 }
 
 fn same(a: &Option<Arc<Resident>>, b: &Arc<Resident>) -> bool {
@@ -119,6 +131,8 @@ pub struct ModelService {
     config: ModelsConfig,
     default_params: ParamsSource,
     startup_model: Option<StartupModelSource>,
+    /// Reads `engine.enabled` when the service starts (the settings are loaded by then).
+    engine_source: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
     inner: Mutex<Inner>,
     transition: Arc<tokio::sync::Mutex<()>>,
     generation_slot: Arc<Semaphore>,
@@ -156,6 +170,8 @@ impl ModelService {
                 restarts_left: config.max_crash_restarts,
                 queued: 0,
                 suspended: false,
+                engine_off: false,
+                resume_model: None,
                 known: HashMap::new(),
             }),
             transition: Arc::new(tokio::sync::Mutex::new(())),
@@ -165,6 +181,7 @@ impl ModelService {
             config,
             default_params,
             startup_model,
+            engine_source: Mutex::new(None),
             background: Mutex::new(Vec::new()),
             listeners: Mutex::new(Vec::new()),
             pacing: std::sync::RwLock::new(None),
@@ -206,15 +223,18 @@ impl ModelService {
     }
 
     /// Apply the current pacing to the generations already running (called when the Resource
-    /// Governor's level changes): their pause between steps follows the new level at once.
+    /// Governor's level or `inference.effort` changes): their pause between steps follows the new level at once.
     pub async fn apply_pacing(&self) {
-        let pace = self.current_pacing().token_pause_ms;
+        let pacing = self.current_pacing();
         let Some(resident) = self.resident() else {
             return;
         };
         let running: Vec<Uuid> = resident.st().generations.iter().copied().collect();
         for id in running {
-            resident.host.set_pace(id, pace).await;
+            resident
+                .host
+                .set_pace(id, pacing.token_pause_ms, pacing.duty_percent)
+                .await;
         }
     }
 
@@ -459,6 +479,9 @@ impl ModelService {
         actor: &str,
         request_id: Option<Uuid>,
     ) -> LaiResult<()> {
+        if self.inner().engine_off {
+            return Err(engine_off_error());
+        }
         let model = self.find(model_id).await?;
         let effective = params.unwrap_or_else(|| (self.default_params)());
         let native = model.architecture.as_ref().map(|a| a.native_context_length);
@@ -831,6 +854,7 @@ impl ModelService {
                 && self.config.auto_restart_on_crash
                 && inner.restarts_left > 0
                 && !inner.suspended
+                && !inner.engine_off
             {
                 inner.restarts_left -= 1;
                 true
@@ -885,6 +909,7 @@ impl ModelService {
         let inner = self.inner();
         match &inner.resident {
             Some(r) if r.st().loaded_at.is_some() && r.host.alive() => Ok(r.clone()),
+            _ if inner.engine_off => Err(engine_off_error()),
             _ => Err(LaiError::model_not_loaded("no model is loaded")
                 .detail("state", inner.state.as_str())),
         }
@@ -934,6 +959,9 @@ impl ModelService {
     ) -> LaiResult<ChunkStream> {
         let resident_at_start = {
             let inner = self.inner();
+            if inner.engine_off {
+                return Err(engine_off_error());
+            }
             if inner.suspended {
                 return Err(LaiError::suspended(
                     "the system is going to sleep; try again after wake",
@@ -1002,6 +1030,9 @@ impl ModelService {
                     "the model changed while the request was queued",
                 ));
             }
+            if inner.engine_off {
+                return Err(engine_off_error());
+            }
             if inner.suspended {
                 return Err(LaiError::suspended(
                     "the system is going to sleep; try again after wake",
@@ -1036,6 +1067,7 @@ impl ModelService {
             ),
             json_schema,
             pace_ms: pacing.token_pause_ms,
+            duty_percent: pacing.duty_percent,
         };
         resident.st().generations.insert(gen_id);
         self.set_state(ModelState::Generating);
@@ -1060,6 +1092,109 @@ impl ModelService {
     }
 
     // ------------------------------------------------------------------ power
+
+    /// False once the user turned the AI engine off.
+    pub fn engine_enabled(&self) -> bool {
+        !self.inner().engine_off
+    }
+
+    /// The state read from `engine.enabled` at startup, before any component starts (no audit,
+    /// nothing to stop yet).
+    pub fn set_engine_enabled_initial(&self, enabled: bool) {
+        self.inner().engine_off = !enabled;
+    }
+
+    /// Where the persisted `engine.enabled` is read when the service starts (before the startup
+    /// load), so "off" survives a restart.
+    pub fn set_engine_source(&self, enabled: Arc<dyn Fn() -> bool + Send + Sync>) {
+        *self.engine_source.lock().unwrap_or_else(|e| e.into_inner()) = Some(enabled);
+    }
+
+    /// Turn the AI engine off or on (`engine.enabled`).
+    ///
+    /// Off: refuse every new load and generation, cancel the running ones, wait for a model
+    /// operation in progress, then stop the engine process and free its memory reservation. Crash
+    /// restarts and the startup load stay off. Returns the number of cancelled generations.
+    ///
+    /// On: accept work again and load the model that was loaded when the engine was turned off
+    /// (else `fallback`, usually `model.default_id`) in the background.
+    pub async fn set_engine_enabled(
+        &self,
+        enabled: bool,
+        fallback: Option<String>,
+        actor: &str,
+    ) -> i64 {
+        if enabled {
+            let reload = {
+                let mut inner = self.inner();
+                if !inner.engine_off {
+                    return 0;
+                }
+                inner.engine_off = false;
+                inner.resume_model.take().or(fallback)
+            };
+            self.changed();
+            self.record(
+                "engine.on",
+                actor,
+                AuditOutcome::Success,
+                None,
+                details([("reload_model_id", json!(reload))]),
+            )
+            .await;
+            if let (Some(model_id), Some(svc)) = (reload, self.me.upgrade()) {
+                self.spawn(async move { svc.load_on_startup(model_id).await });
+            }
+            return 0;
+        }
+        {
+            let mut inner = self.inner();
+            if inner.engine_off {
+                return 0;
+            }
+            inner.engine_off = true;
+            inner.resume_model = inner
+                .resident
+                .as_ref()
+                .map(|r| r.model.id.clone())
+                .or_else(|| inner.pending.as_ref().map(|m| m.id.clone()));
+        }
+        let mut cancelled = 0;
+        if let Some(resident) = self.resident() {
+            let generations: Vec<Uuid> = resident.st().generations.iter().copied().collect();
+            for gen_id in generations {
+                resident.host.cancel(gen_id).await;
+                cancelled += 1;
+            }
+        }
+        // A load in progress finishes (or fails) first; then nothing is resident any more.
+        let _transition = self.transition.lock().await;
+        let result = self.unload_locked(actor, "engine off", None).await;
+        {
+            let mut inner = self.inner();
+            if inner.resident.is_none() {
+                inner.state = ModelState::Unloaded;
+                inner.pending = None;
+            }
+        }
+        self.changed();
+        self.record(
+            "engine.off",
+            actor,
+            if result.is_ok() {
+                AuditOutcome::Success
+            } else {
+                AuditOutcome::Failure
+            },
+            None,
+            details([("cancelled_generations", json!(cancelled))]),
+        )
+        .await;
+        if let Err(err) = result {
+            log::error!("engine.off_unload_failed error={}", err.message);
+        }
+        cancelled
+    }
 
     pub fn suspended(&self) -> bool {
         self.inner().suspended
@@ -1297,9 +1432,21 @@ impl Component for ModelService {
     }
 
     async fn start(&self) -> LaiResult<()> {
+        let source = self
+            .engine_source
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(enabled) = source {
+            self.set_engine_enabled_initial(enabled());
+        }
         let Some(startup) = &self.startup_model else {
             return Ok(());
         };
+        if self.inner().engine_off {
+            log::info!("model.startup_load_skipped reason=engine_off");
+            return Ok(());
+        }
         if let Some(model_id) = startup() {
             if let Some(svc) = self.me.upgrade() {
                 self.spawn(async move { svc.load_on_startup(model_id).await });

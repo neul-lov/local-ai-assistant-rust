@@ -13,7 +13,7 @@ extension AppState {
         } catch ConnectionError.notConnected {
             // shown through `phase`
         } catch {
-            lastError = Self.describe(error)
+            report(error)
         }
     }
 
@@ -40,7 +40,7 @@ extension AppState {
             try await connection.call(Phase6Requests.AccountsBeginLink.self, AccountsBeginLinkPayload())
         }) else { return }
         guard isAllowedAuthorizationURL(started.authorizationURL), let url = URL(string: started.authorizationURL) else {
-            lastError = "The core sent an unexpected sign-in address; nothing was opened."
+            lastError = L("The core sent an unexpected sign-in address; nothing was opened.")
             return
         }
         pendingLink = started
@@ -58,7 +58,7 @@ extension AppState {
             } catch CoreClientError.timedOut {
                 continue
             } catch {
-                if !Task.isCancelled { lastError = Self.describe(error) }
+                report(error)
                 await refreshAccounts()
                 return
             }

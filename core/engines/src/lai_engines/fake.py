@@ -51,6 +51,7 @@ from lai_engines.engines import (
     LlamaCppOptions,
     MlxOptions,
     Piece,
+    Throttle,
     fit_messages,
 )
 
@@ -117,6 +118,7 @@ class FakeEngine:
         params: GenParams,
         cancelled: Callable[[], bool],
         json_schema: str | None = None,
+        throttle: Throttle | None = None,
     ) -> Iterator[Event]:
         spec = self._spec
         if spec.get("fail_generate"):
@@ -137,11 +139,15 @@ class FakeEngine:
             print("fake engine: generating (stdout noise)", flush=True)
         produced = 0
         reason = "stop"
+        if throttle is not None:
+            throttle.resume()
         for piece in source:
             if delay:
                 time.sleep(delay)
             if work:
                 busy(work)
+            if throttle is not None:
+                throttle.rest()
             if cancelled():
                 reason = "cancelled"
                 break

@@ -22,7 +22,7 @@
 //!   service workers are bypassed.
 //!
 //! Ops: `configure`, `open`, `close`, `navigate`, `approve_origin`, `snapshot`, `classify`, `act`,
-//! `downloads`, `cancel_download`, `shutdown`.
+//! `downloads`, `cancel_download`, `set_cookies`, `cookies`, `shutdown`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{self, Write};
@@ -47,6 +47,7 @@ use tokio::task::JoinSet;
 
 use crate::cdp::{Cdp, OpError, OpResult, WorkerError, DEFAULT_TIMEOUT};
 use crate::downloads::{self, DownloadConfig, DownloadRecord, DownloadState, Downloads};
+use crate::login::cookie_param;
 use crate::page_scripts as js;
 use crate::py::{
     or_value, os_error, py_int, py_repr_value, py_str, py_str_opt, read_record, trunc, truthy,
@@ -181,6 +182,20 @@ pub fn parse_args(args: &[String]) -> Result<WorkerArgs, String> {
 
 /// Entry point of the worker process (`lai-core browser-worker <args>`); returns the exit code.
 pub fn worker_main(args: &[String]) -> i32 {
+    run_worker_process(args, |out, executable, profile_dir| {
+        let worker = Arc::new(Worker::new(out, executable, profile_dir));
+        Box::pin(async move { worker.serve(tokio::io::stdin()).await })
+    })
+}
+
+type Serving = std::pin::Pin<Box<dyn std::future::Future<Output = i32>>>;
+
+/// What every browser worker process does around its loop: arguments, the inherited event pipe,
+/// the process setup and the runtime.
+pub(crate) fn run_worker_process(
+    args: &[String],
+    serve: impl FnOnce(Box<dyn Write + Send>, String, PathBuf) -> Serving,
+) -> i32 {
     let parsed = match parse_args(args) {
         Ok(parsed) => parsed,
         Err(message) => {
@@ -214,12 +229,10 @@ pub fn worker_main(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let worker = Arc::new(Worker::new(
-        Box::new(out),
-        parsed.executable,
-        parsed.profile_dir,
-    ));
-    let code = runtime.block_on(worker.serve(tokio::io::stdin()));
+    let code = {
+        let _entered = runtime.enter();
+        runtime.block_on(serve(Box::new(out), parsed.executable, parsed.profile_dir))
+    };
     runtime.shutdown_timeout(Duration::from_millis(200));
     code
 }
@@ -529,7 +542,7 @@ fn str_arg(cmd: &JsonMap, key: &str, default: &str) -> String {
 
 // ============================================================================== the worker
 
-enum StartFailure {
+pub(crate) enum StartFailure {
     Io(io::Error, Option<String>),
     Op(OpError),
 }
@@ -553,6 +566,65 @@ impl StartFailure {
             StartFailure::Op(OpError::Other(m)) => format!("Exception: {m}"),
         }
     }
+}
+
+/// Start Chromium with `flags`, driven over a pipe: the child, our write end and our read end.
+pub(crate) fn spawn_chromium(
+    executable: &str,
+    flags: Vec<String>,
+    profile_dir: &Path,
+) -> Result<
+    (
+        Child,
+        tokio::net::unix::pipe::Sender,
+        tokio::net::unix::pipe::Receiver,
+    ),
+    StartFailure,
+> {
+    let io = |e: io::Error| StartFailure::Io(e, None);
+    let (to_chrome_w, to_chrome_r) = tokio::net::unix::pipe::pipe().map_err(io)?;
+    let (from_chrome_w, from_chrome_r) = tokio::net::unix::pipe::pipe().map_err(io)?;
+    // The child's ends move above fd 64 (close-on-exec) and are dup2'ed onto 3 and 4 in the
+    // child. Every other descriptor of ours is close-on-exec (the event fd is made so in
+    // worker_main), so Chromium inherits only stdio and its two pipe ends.
+    let child_read = {
+        let fd = to_chrome_r.into_blocking_fd().map_err(io)?;
+        sys::dup_cloexec_above(&fd, 64).map_err(io)?
+    };
+    let child_write = {
+        let fd = from_chrome_w.into_blocking_fd().map_err(io)?;
+        sys::dup_cloexec_above(&fd, 64).map_err(io)?
+    };
+    let tmp = profile_dir.join("tmp");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&tmp)
+        .map_err(|e| StartFailure::Io(e, Some(tmp.display().to_string())))?;
+    let home = std::env::var("HOME").unwrap_or_else(|_| profile_dir.display().to_string());
+    let lang = std::env::var("LANG").unwrap_or_else(|_| "en_US.UTF-8".to_string());
+    let stdout = io::stderr().as_fd().try_clone_to_owned().map_err(io)?;
+    let mut cmd = tokio::process::Command::new(executable);
+    cmd.args(flags)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::inherit())
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("TMPDIR", &tmp)
+        .env("LANG", lang)
+        .kill_on_drop(false);
+    sys::spawn_with_cdp_fds(&mut cmd, child_read.as_raw_fd(), child_write.as_raw_fd());
+    let spawned = cmd.spawn();
+    drop(child_read);
+    drop(child_write);
+    let child = spawned.map_err(|e| StartFailure::Io(e, Some(executable.to_string())))?;
+    Ok((child, to_chrome_w, from_chrome_r))
+}
+
+pub(crate) fn start_failure_text(err: &StartFailure) -> String {
+    err.text()
 }
 
 pub(crate) struct Worker {
@@ -692,45 +764,11 @@ impl Worker {
     }
 
     async fn start_chromium(self: &Arc<Self>) -> Result<JsonMap, StartFailure> {
-        let io = |e: io::Error| StartFailure::Io(e, None);
-        let (to_chrome_w, to_chrome_r) = tokio::net::unix::pipe::pipe().map_err(io)?;
-        let (from_chrome_w, from_chrome_r) = tokio::net::unix::pipe::pipe().map_err(io)?;
-        // The child's ends move above fd 64 (close-on-exec) and are dup2'ed onto 3 and 4 in the
-        // child. Every other descriptor of ours is close-on-exec (the event fd is made so in
-        // worker_main), so Chromium inherits only stdio and its two pipe ends.
-        let child_read = {
-            let fd = to_chrome_r.into_blocking_fd().map_err(io)?;
-            sys::dup_cloexec_above(&fd, 64).map_err(io)?
-        };
-        let child_write = {
-            let fd = from_chrome_w.into_blocking_fd().map_err(io)?;
-            sys::dup_cloexec_above(&fd, 64).map_err(io)?
-        };
-        let tmp = self.profile_dir.join("tmp");
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&tmp)
-            .map_err(|e| StartFailure::Io(e, Some(tmp.display().to_string())))?;
-        let home = std::env::var("HOME").unwrap_or_else(|_| self.profile_dir.display().to_string());
-        let lang = std::env::var("LANG").unwrap_or_else(|_| "en_US.UTF-8".to_string());
-        let stdout = io::stderr().as_fd().try_clone_to_owned().map_err(io)?;
-        let mut cmd = tokio::process::Command::new(&self.executable);
-        cmd.args(chromium_flags(&self.executable, &self.profile_dir))
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(stdout))
-            .stderr(Stdio::inherit())
-            .env_clear()
-            .env("HOME", home)
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-            .env("TMPDIR", &tmp)
-            .env("LANG", lang)
-            .kill_on_drop(false);
-        sys::spawn_with_cdp_fds(&mut cmd, child_read.as_raw_fd(), child_write.as_raw_fd());
-        let spawned = cmd.spawn();
-        drop(child_read);
-        drop(child_write);
-        let child = spawned.map_err(|e| StartFailure::Io(e, Some(self.executable.clone())))?;
+        let (child, to_chrome_w, from_chrome_r) = spawn_chromium(
+            &self.executable,
+            chromium_flags(&self.executable, &self.profile_dir),
+            &self.profile_dir,
+        )?;
         let chromium_pid = child.id();
         *self.chrome.lock().await = Some(child);
         let cdp = Cdp::new(to_chrome_w);
@@ -1444,6 +1482,42 @@ impl Worker {
         Ok(json_map(json!({"origin": origin})))
     }
 
+    /// Puts the cookies of a saved sign-in into this session's private context only.
+    async fn op_set_cookies(&self, cmd: &JsonMap) -> OpResult<JsonMap> {
+        let session = self.session(cmd)?;
+        let cookies: Vec<Value> = match cmd.get("cookies") {
+            Some(Value::Array(items)) => items.iter().filter_map(cookie_param).collect(),
+            _ => return Err(WorkerError::new("INVALID", "cookies must be a list").into()),
+        };
+        self.cdp()?
+            .send(
+                "Storage.setCookies",
+                json!({"cookies": cookies, "browserContextId": session.context_id}),
+                None,
+                DEFAULT_TIMEOUT,
+            )
+            .await?;
+        Ok(json_map(json!({"set": cookies.len()})))
+    }
+
+    /// The session's cookies, for the core only (to keep a saved sign-in fresh). Never part of
+    /// what a tool returns.
+    async fn op_cookies(&self, cmd: &JsonMap) -> OpResult<JsonMap> {
+        let session = self.session(cmd)?;
+        let got = self
+            .cdp()?
+            .send(
+                "Storage.getCookies",
+                json!({"browserContextId": session.context_id}),
+                None,
+                DEFAULT_TIMEOUT,
+            )
+            .await?;
+        Ok(json_map(
+            json!({"cookies": got.get("cookies").cloned().unwrap_or_else(|| json!([]))}),
+        ))
+    }
+
     // ------------------------------------------------------------------ page helpers
 
     async fn world(&self, session: &Session) -> OpResult<i64> {
@@ -2054,6 +2128,8 @@ impl Worker {
             "act" => self.op_act(&cmd).await,
             "downloads" => self.op_downloads(&cmd).await,
             "cancel_download" => self.op_cancel_download(&cmd).await,
+            "set_cookies" => self.op_set_cookies(&cmd).await,
+            "cookies" => self.op_cookies(&cmd).await,
             _ => Err(WorkerError::new("INVALID", format!("unknown op {}", py_repr(&op))).into()),
         };
         let event = match result {

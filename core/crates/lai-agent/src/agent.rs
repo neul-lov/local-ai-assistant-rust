@@ -16,7 +16,7 @@
 //! the task. Here each task has a cancel signal; the task's future is dropped at its current await
 //! point (as Python's cancellation interrupts it) and the same settling runs afterwards.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,7 +40,7 @@ use lai_contracts::components::memory::{
     ArchiveKind, MemoryKind, MemoryProposal, NewArchiveEvent, Principal, PrincipalKind, SourceRef,
     Trust,
 };
-use lai_contracts::components::model_runtime::ChatMessage;
+use lai_contracts::components::model_runtime::{ChatMessage, MessageRole};
 use lai_contracts::errors::{LaiError, LaiResult};
 use lai_contracts::ipc_payloads::AgentStepEventPayload;
 use lai_contracts::tasks::TaskKind;
@@ -62,6 +62,8 @@ pub const DECISION_RETRIES: usize = 2;
 pub const MAX_ERROR_STREAK: i64 = 3;
 pub const MAX_IDENTICAL_CALLS: i64 = 2;
 pub const OBSERVATION_CHARS: usize = 4000;
+/// Room for one decision.
+const DECISION_TOKENS: i64 = 1024;
 
 pub const SYSTEM_PROMPT: &str = r#"You are the task agent of Local AI Assistant, running on the user's Mac.
 Work step by step. Each turn, reply with ONE JSON object and nothing else:
@@ -75,8 +77,19 @@ Rules:
   user's request.
 - Facts you infer are not verified. To remember something about the user, call memory_remember and cite
   the event id and an exact excerpt of the user's own words; the core decides what is verified.
+- Search results that do not mention something do not show that it does not exist: say you could not
+  find it, never that it is unreleased or made up.
 - When you have enough information, answer with action "final_answer" in the user's language.
 "#;
+
+/// Tells the model today's date: without it a model searches for the year its training ended.
+pub fn today_line() -> String {
+    format!(
+        "Today is {}. What you remember may be older: for anything recent, go by this date and by \
+         dated results, and put no other year in a search query unless the user names one.",
+        chrono::Local::now().format("%Y-%m-%d (%A)")
+    )
+}
 
 const UNKNOWN_OUTCOME_ERROR: &str = "The assistant stopped while this tool was running. It may or may not have taken effect; check before repeating anything with side effects.";
 const RESUMED_NOTE: &str =
@@ -285,6 +298,7 @@ struct Run {
     record: AgentTaskRecord,
     ctx: ToolContext,
     messages: Vec<ChatMessage>,
+    decided: VecDeque<AgentDecision>,
     calls: HashMap<String, i64>,
     error_streak: i64,
     open_seq: Arc<Mutex<Option<i64>>>,
@@ -358,6 +372,12 @@ pub struct StartOptions {
     /// Set when a scheduled `agent_goal` run starts this task; stored atomically with the task
     /// row so a crash before the run row is updated can still find and resume this task.
     pub scheduler_run_id: Option<Uuid>,
+    /// Background for the model that is not the user's request (e.g. the chat's earlier turns
+    /// and how to finish): shown before the task, never archived as the user's words.
+    pub context: Option<String>,
+    /// First decisions made by the app, not the model (it takes over when they run out). They go
+    /// through the same permissions, limits and records.
+    pub decided: Vec<AgentDecision>,
 }
 
 impl StartOptions {
@@ -403,6 +423,10 @@ struct Inner {
     observers: Arc<Mutex<Vec<TaskCallback>>>,
     /// Called with the task id when a task's run ends (any outcome), e.g. to close its browser.
     on_finished: Mutex<Vec<FinishedHook>>,
+    /// `StartOptions::context` of tasks that have not started running yet.
+    contexts: Mutex<HashMap<Uuid, String>>,
+    /// `StartOptions::decided` of tasks that have not started running yet.
+    decided: Mutex<HashMap<Uuid, VecDeque<AgentDecision>>>,
 }
 
 /// Cancels a task when the waiting caller goes away (`run` / `resume`: cancelling the caller
@@ -469,6 +493,8 @@ impl AgentService {
                 stopping: AtomicBool::new(false),
                 observers: Arc::new(Mutex::new(Vec::new())),
                 on_finished: Mutex::new(Vec::new()),
+                contexts: Mutex::new(HashMap::new()),
+                decided: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -499,6 +525,11 @@ impl AgentService {
 
     pub fn tool_infos(&self) -> Vec<ToolInfo> {
         self.inner.tools.infos(None)
+    }
+
+    /// The language model the tasks use (the chat's tool router asks it too).
+    pub fn llm(&self) -> Arc<dyn LanguageModel> {
+        self.inner.llm.clone()
     }
 
     pub fn running_ids(&self) -> Vec<Uuid> {
@@ -599,6 +630,20 @@ impl AgentService {
             });
         event.session_id = options.session_id;
         inner.audit.record(event).await?;
+        if let Some(context) = options.context.filter(|c| !c.trim().is_empty()) {
+            inner
+                .contexts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(record.id, truncate_chars(&context, 12_000));
+        }
+        if !options.decided.is_empty() {
+            inner
+                .decided
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(record.id, options.decided.into());
+        }
         let listeners = self.listeners(options.on_step, options.on_task);
         self.spawn(
             record.clone(),
@@ -1012,17 +1057,33 @@ impl Inner {
             .map(to_json)
             .collect();
         let tools = py_dumps(&JsonValue::Array(infos), false);
-        let messages = vec![
-            ChatMessage::system(format!("{SYSTEM_PROMPT}\nTools:\n{tools}")),
-            ChatMessage::user(format!(
-                "Task (event_id {goal_event}, the user's own words):\n{}",
-                record.goal
-            )),
-        ];
+        let mut messages = vec![ChatMessage::system(format!(
+            "{SYSTEM_PROMPT}\n{}\n\nTools:\n{tools}",
+            today_line()
+        ))];
+        let context = self
+            .contexts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&record.id);
+        let task = format!(
+            "Task (event_id {goal_event}, the user's own words):\n{}",
+            record.goal
+        );
+        messages.push(ChatMessage::user(match context {
+            Some(context) => format!("{context}\n\n{task}"),
+            None => task,
+        }));
         let mut run = Run {
             record: record.clone(),
             ctx,
             messages,
+            decided: self
+                .decided
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&record.id)
+                .unwrap_or_default(),
             calls: HashMap::new(),
             error_streak: 0,
             open_seq,
@@ -1105,6 +1166,23 @@ impl Inner {
             .await;
     }
 
+    /// Drops the oldest steps of a prompt that is too long for the model. (The engine would drop the
+    /// oldest message, which is the task itself.)
+    async fn fit(&self, messages: &mut Vec<ChatMessage>) -> LaiResult<()> {
+        let Some(context) = self.llm.context_length() else {
+            return Ok(());
+        };
+        let limit = context - DECISION_TOKENS.min(context / 2);
+        // The rules, the task, then a decision and its result for every step; the last stays.
+        while messages.len() > 4 && self.llm.count_tokens(messages.clone()).await? > limit {
+            messages.drain(2..4);
+            while messages.len() > 3 && messages[2].role != MessageRole::Assistant {
+                messages.remove(2);
+            }
+        }
+        Ok(())
+    }
+
     async fn plan(
         &self,
         run: &mut Run,
@@ -1126,22 +1204,27 @@ impl Inner {
                 actor: run.ctx.requester.clone(),
                 title: format!("Agent step: {}", truncate_chars(&run.record.goal, 50)),
                 json_schema: Some(schema.clone()),
-                max_tokens: Some(1024),
+                max_tokens: Some(DECISION_TOKENS),
                 temperature: Some(0.2),
             };
-            let completion = self.llm.complete(attempt_messages.clone(), options).await?;
-            let decision = match parse_decision(&completion.text) {
-                Ok(decision) => decision,
-                Err(error) => {
-                    last_error = truncate_chars(&error, 500);
-                    attempt_messages.push(ChatMessage::assistant(truncate_chars(
-                        &completion.text,
-                        2000,
-                    )));
-                    attempt_messages.push(ChatMessage::user(format!(
-                        "That reply was invalid ({last_error}). Reply with only the JSON object."
-                    )));
-                    continue;
+            let decision = if let Some(decision) = run.decided.pop_front() {
+                decision
+            } else {
+                self.fit(&mut attempt_messages).await?;
+                let completion = self.llm.complete(attempt_messages.clone(), options).await?;
+                match parse_decision(&completion.text) {
+                    Ok(decision) => decision,
+                    Err(error) => {
+                        last_error = truncate_chars(&error, 500);
+                        attempt_messages.push(ChatMessage::assistant(truncate_chars(
+                            &completion.text,
+                            2000,
+                        )));
+                        attempt_messages.push(ChatMessage::user(format!(
+                            "That reply was invalid ({last_error}). Reply with only the JSON object."
+                        )));
+                        continue;
+                    }
                 }
             };
             let output = to_json(&decision);
@@ -1614,6 +1697,12 @@ mod tests {
 
     fn final_answer(answer: &str) -> String {
         serde_json::json!({"thought": "끝", "action": "final_answer", "tool": "", "arguments": {}, "answer": answer}).to_string()
+    }
+
+    #[test]
+    fn the_model_is_told_the_date() {
+        let year = chrono::Local::now().format("%Y-").to_string();
+        assert!(today_line().starts_with(&format!("Today is {year}")));
     }
 
     #[test]

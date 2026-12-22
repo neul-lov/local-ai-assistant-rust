@@ -39,11 +39,11 @@ struct AgentView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField("What should the agent do?", text: $goal, axis: .vertical)
+            TextField(L("What should the agent do?"), text: $goal, axis: .vertical)
                 .lineLimit(2...5)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("agent.goal")
-            DisclosureGroup("Tools (\(selectedTools.count) of \(state.agentTools.count))") {
+            DisclosureGroup(L("Tools (\(selectedTools.count) of \(state.agentTools.count))")) {
                 ForEach(state.agentTools) { tool in
                     Toggle(isOn: Binding(
                         get: { selectedTools.contains(tool.name) },
@@ -53,12 +53,12 @@ struct AgentView: View {
                             HStack(spacing: 4) {
                                 Text(tool.name).font(.callout.monospaced())
                                 if tool.irreversible {
-                                    Text("cannot be undone").font(.caption2).foregroundStyle(.orange)
+                                    Text(L("cannot be undone")).font(.caption).foregroundStyle(.orange)
                                 } else if tool.sideEffect {
-                                    Text("writes").font(.caption2).foregroundStyle(.secondary)
+                                    Text(L("writes")).font(.caption).foregroundStyle(.secondary)
                                 }
                             }
-                            Text(tool.description).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                            Text(toolText(tool.name, tool.description)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                         }
                     }
                     .toggleStyle(.checkbox)
@@ -66,11 +66,11 @@ struct AgentView: View {
             }
             .font(.callout)
             HStack {
-                Stepper("Max steps: \(maxSteps)", value: $maxSteps, in: 1...100).font(.callout)
-                Toggle("Use this chat", isOn: $useConversation).toggleStyle(.checkbox).font(.callout)
-                    .help("Run in the current conversation (the agent can read its working notes)")
+                Stepper(L("Max steps: \(maxSteps)"), value: $maxSteps, in: 1...100).font(.callout)
+                Toggle(L("Use this chat"), isOn: $useConversation).toggleStyle(.checkbox).font(.callout)
+                    .help(L("Run in the current conversation (the agent can read its working notes)"))
                 Spacer()
-                Button("Run") { start() }
+                Button(L("Run")) { start() }
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!canRun)
             }
@@ -103,7 +103,7 @@ struct AgentView: View {
         if let id = selection, let task = state.agentTasks.first(where: { $0.id == id }) {
             AgentTaskDetailView(state: state, task: task)
         } else {
-            Text(state.agentTasks.isEmpty ? "No agent tasks yet" : "Select a task")
+            Text(state.agentTasks.isEmpty ? L("No agent tasks yet") : L("Select a task"))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -118,11 +118,11 @@ struct AgentTaskRow: View {
             Text(task.goal).lineLimit(2)
             HStack(spacing: 6) {
                 AgentStatusBadge(status: task.status)
-                Text("\(task.stepCount) steps · \(task.toolCalls) tool calls")
+                Text(L("\(task.stepCount) steps · \(task.toolCalls) tool calls"))
                 Spacer()
-                Text(task.updatedAt.formatted(date: .omitted, time: .shortened))
+                Text(task.updatedAt.shown(date: .omitted, time: .shortened))
             }
-            .font(.caption2)
+            .font(.caption)
             .foregroundStyle(.secondary)
         }
         .padding(.vertical, 2)
@@ -143,8 +143,8 @@ struct AgentStatusBadge: View {
 
     private var label: String {
         switch status {
-        case .waitingApproval: "waiting for approval"
-        default: status.rawValue
+        case .waitingApproval: L("waiting for approval")
+        default: stateText(status.rawValue)
         }
     }
 
@@ -169,33 +169,33 @@ struct AgentTaskDetailView: View {
             HStack {
                 AgentStatusBadge(status: task.status)
                 if task.tainted {
-                    Label("read untrusted content", systemImage: "exclamationmark.shield")
-                        .font(.caption2).foregroundStyle(.orange)
-                        .help("Writes now need your approval")
+                    Label(L("read untrusted content"), systemImage: "exclamationmark.shield")
+                        .font(.caption).foregroundStyle(.orange)
+                        .help(L("Writes now need your approval"))
                 }
                 Spacer()
                 if task.status.isActive {
-                    Button("Cancel", role: .destructive) { Task { await state.cancelAgent(task.id) } }
+                    Button(L("Cancel"), role: .destructive) { Task { await state.cancelAgent(task.id) } }
                 }
                 if task.status == .interrupted {
-                    Button("Resume") { Task { await state.resumeAgent(task.id) } }
+                    Button(L("Resume")) { Task { await state.resumeAgent(task.id) } }
                         .disabled(state.modelStatus?.model == nil)
                 }
             }
             Text(task.goal).font(.headline).textSelection(.enabled)
             if task.status == .waitingApproval {
-                Text("Waiting for your decision in the Task Dashboard.").font(.caption).foregroundStyle(.orange)
+                Text(L("Waiting for your decision in the Task Dashboard.")).font(.caption).foregroundStyle(.orange)
             }
             if let answer = task.answer {
-                GroupBox("Answer") {
+                GroupBox(L("Answer")) {
                     Text(answer).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             if let error = task.error {
-                Text("\(task.errorCode ?? "error"): \(error)").font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                Text("\(task.errorCode ?? L("error")): \(coreText(error))").font(.caption).foregroundStyle(.red).textSelection(.enabled)
             }
             Divider()
-            Text("Steps").font(.subheadline.bold())
+            Text(L("Steps")).font(.subheadline.bold())
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     let live = state.agentSteps[task.id] ?? []
@@ -204,7 +204,7 @@ struct AgentTaskDetailView: View {
                     } else if let detail = state.agentDetail, detail.task.id == task.id {
                         ForEach(detail.steps, id: \.seq) { step in AgentStoredStepRow(step: step) }
                     } else {
-                        Text("No steps yet").foregroundStyle(.secondary)
+                        Text(L("No steps yet")).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -221,11 +221,11 @@ struct AgentStepRow: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text("#\(step.seq)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                Text(step.phase.rawValue).font(.caption.bold())
-                Text(step.status.rawValue).font(.caption2).foregroundStyle(step.status == .failed ? .red : .secondary)
+                Text(stateText(step.phase.rawValue)).font(.caption.bold())
+                Text(stateText(step.status.rawValue)).font(.caption).foregroundStyle(step.status == .failed ? .red : .secondary)
                 if let tool = step.detail.tool { Text(tool).font(.caption.monospaced()) }
                 if step.detail.untrusted == true {
-                    Image(systemName: "exclamationmark.shield").foregroundStyle(.orange).help("Untrusted content")
+                    Image(systemName: "exclamationmark.shield").foregroundStyle(.orange).help(L("Untrusted content"))
                 }
             }
             if let thought = step.detail.thought, !thought.isEmpty {
@@ -235,10 +235,10 @@ struct AgentStepRow: View {
                 Text(Self.render(arguments)).font(.caption2.monospaced()).lineLimit(4).textSelection(.enabled)
             }
             if let error = step.detail.error {
-                Text("\(step.detail.errorCode ?? "error"): \(error)").font(.caption2).foregroundStyle(.red).lineLimit(3)
+                Text("\(step.detail.errorCode ?? L("error")): \(coreText(error))").font(.caption).foregroundStyle(.red).lineLimit(3)
             }
             if let reason = step.detail.reason {
-                Text(reason).font(.caption2).foregroundStyle(.secondary)
+                Text(coreText(reason)).font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -256,10 +256,10 @@ struct AgentStoredStepRow: View {
     var body: some View {
         HStack(spacing: 6) {
             Text("#\(step.seq)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-            Text(step.phase.rawValue).font(.caption.bold())
-            Text(step.status.rawValue).font(.caption2).foregroundStyle(step.status == .failed ? .red : .secondary)
+            Text(stateText(step.phase.rawValue)).font(.caption.bold())
+            Text(stateText(step.status.rawValue)).font(.caption).foregroundStyle(step.status == .failed ? .red : .secondary)
             if let tool = step.tool { Text(tool).font(.caption.monospaced()) }
-            if let code = step.errorCode { Text(code).font(.caption2).foregroundStyle(.red) }
+            if let code = step.errorCode { Text(code).font(.caption).foregroundStyle(.red) }
         }
     }
 }

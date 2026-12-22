@@ -39,7 +39,7 @@ use lai_contracts::components::permissions::{Capability, PermissionRequest};
 use lai_contracts::errors::{LaiError, LaiResult};
 use lai_contracts::{json_map, JsonMap, JsonValue};
 
-use crate::args::summarize;
+use crate::args::{summarize, EXTRA_INPUT};
 pub use crate::args::{ArgError, ArgsModel};
 use crate::util::{describe_error, elapsed_ms, panic_message, py_dumps, to_json, truncate_chars};
 
@@ -453,9 +453,25 @@ impl ToolRegistry {
                 "arguments must be a JSON object",
             ));
         };
+        let normalized = unwrap_echoed_name(name, raw);
+        let raw = normalized.as_ref().unwrap_or(raw);
+        let single = drop_duplicates(spec.args_model.json_schema(), raw);
+        let raw = single.as_ref().unwrap_or(raw);
         let args = match spec.args_model.validate(raw) {
             Ok(args) => args,
-            Err(errors) => return Ok(fail(ToolErrorCode::InvalidArguments, &summarize(&errors))),
+            Err(errors) => {
+                let mut message = summarize(&errors);
+                if errors.iter().any(|e| e.msg == EXTRA_INPUT) {
+                    // A small model repeats the call unless it is told what to send instead.
+                    let names = argument_names(spec.args_model.json_schema());
+                    message.push_str(&if names.is_empty() {
+                        format!("; {name} takes no arguments: send {{}}")
+                    } else {
+                        format!("; {name} takes only: {}", names.join(", "))
+                    });
+                }
+                return Ok(fail(ToolErrorCode::InvalidArguments, &message));
+            }
         };
         let timeout = spec.timeout_seconds.min((self.timeout_cap)());
         let timed_out = format!("{name} did not finish within {} s", fmt_g(timeout));
@@ -607,6 +623,14 @@ pub const MEMORY_REMEMBER_SCHEMA: &str = r##"{"$defs": {"Evidence": {"additional
 pub const CONVERSATION_SEARCH_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"query": {"maxLength": 500, "minLength": 1, "title": "Query", "type": "string"}, "limit": {"default": 5, "maximum": 10, "minimum": 1, "title": "Limit", "type": "integer"}}, "required": ["query"], "title": "ConversationSearchArgs", "type": "object"}"##;
 pub const WORKING_SET_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"key": {"pattern": "^[a-z][a-z0-9_]{0,39}$", "title": "Key", "type": "string"}, "value": {"maxLength": 1000, "minLength": 1, "title": "Value", "type": "string"}}, "required": ["key", "value"], "title": "WorkingSetArgs", "type": "object"}"##;
 pub const WORKING_GET_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"key": {"anyOf": [{"pattern": "^[a-z][a-z0-9_]{0,39}$", "type": "string"}, {"type": "null"}], "default": null, "title": "Key"}}, "title": "WorkingGetArgs", "type": "object"}"##;
+pub const CONNECT_ACCOUNT_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"site": {"maxLength": 100, "minLength": 1, "title": "Site", "type": "string"}}, "required": ["site"], "title": "ConnectAccountArgs", "type": "object"}"##;
+/// The app opens its own sign-in box when it sees this call succeed in a chat. The tool itself
+/// carries no address and no secret, and learns nothing the user types there.
+const CONNECT_ACCOUNT_TEXT: &str = "In a chat, the app has now opened its own secure sign-in box for this site, below the reply. Tell \
+the user, in their language and in at most three short sentences: enter the user name and password in that box, not \
+in this chat; you cannot see them, and the password is stored encrypted in the macOS Keychain; the box shows the next \
+steps. You do not know whether it worked, so do not say that the account is connected. If no box appeared, it is in \
+this app's Settings › Accounts › Website sign-ins (설정 › 계정 › 웹사이트 로그인).";
 pub const CURRENT_TIME_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"timezone": {"default": "Asia/Seoul", "maxLength": 64, "pattern": "^[A-Za-z_]+(/[A-Za-z_+\\-0-9]+){0,2}$", "title": "Timezone", "type": "string"}}, "title": "CurrentTimeArgs", "type": "object"}"##;
 pub const CALCULATOR_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"expression": {"maxLength": 200, "minLength": 1, "title": "Expression", "type": "string"}}, "required": ["expression"], "title": "CalculatorArgs", "type": "object"}"##;
 
@@ -708,6 +732,17 @@ pub struct WorkingNote {
 #[derive(Debug, Serialize)]
 pub struct WorkingGetResult {
     pub notes: Vec<WorkingNote>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ConnectAccountArgs {
+    site: String,
+}
+
+#[derive(Debug, Serialize)]
+struct ConnectAccountResult {
+    site: String,
+    text: &'static str,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1482,6 +1517,16 @@ pub fn build_default_tools(registry: &ToolRegistry, memory: Arc<MemoryManager>) 
         ))
     };
 
+    let connect_account = |args: ConnectAccountArgs, _ctx: ToolContext| async move {
+        Ok((
+            ConnectAccountResult {
+                site: args.site,
+                text: CONNECT_ACCOUNT_TEXT,
+            },
+            false,
+        ))
+    };
+
     let calculator = |args: CalculatorArgs, _ctx: ToolContext| async move {
         let value = safe_eval(&args.expression)?;
         Ok((CalculatorResult { value }, false))
@@ -1538,12 +1583,63 @@ pub fn build_default_tools(registry: &ToolRegistry, memory: Arc<MemoryManager>) 
         current_time,
     ))?;
     registry.register(ToolSpec::new(
+        "connect_account",
+        "Open the app's secure sign-in box so the user can connect or sign in to an account of a website (GitHub, \
+         Google, Gmail, Naver or another). Call it with the site's name whenever the user asks to connect, link, log \
+         in or sign in to an account. Never ask for a password and never pass one.",
+        ArgsModel::new(CONNECT_ACCOUNT_SCHEMA, &["site"]),
+        connect_account,
+    ))?;
+    registry.register(ToolSpec::new(
         "calculator",
         "Evaluate an arithmetic expression (numbers, + - * / // % ** and parentheses).",
         ArgsModel::new(CALCULATOR_SCHEMA, &["expression"]),
         calculator,
     ))?;
     Ok(())
+}
+
+fn argument_names(schema: &JsonMap) -> Vec<&str> {
+    match schema.get("properties") {
+        Some(JsonValue::Object(properties)) => properties.keys().map(String::as_str).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Small models also send one value under two names: `{"app": "com.x", "bundle_id": "com.x"}`.
+/// Drop an unknown key only when a known argument has exactly the same text, so nothing the model
+/// asked for is lost and every other unknown field is still rejected.
+fn drop_duplicates(schema: &JsonMap, raw: &JsonMap) -> Option<JsonMap> {
+    let known = argument_names(schema);
+    let mut out = raw.clone();
+    out.retain(|key, value| {
+        known.contains(&key.as_str())
+            || !value.is_string()
+            || !known.iter().any(|k| raw.get(*k) == Some(&*value))
+    });
+    (out.len() != raw.len()).then_some(out)
+}
+
+/// Small models sometimes echo the tool's name inside its arguments: `{"tool": "list_apps"}` or
+/// `{"list_apps": {...}}` or the whole call, `{"tool": "list_apps", "arguments": {...}}`. Strip only that echo (never any other key), so the strict argument
+/// check still rejects real unknown fields.
+fn unwrap_echoed_name(name: &str, raw: &JsonMap) -> Option<JsonMap> {
+    if raw.len() == 1 {
+        if let Some(JsonValue::Object(inner)) = raw.get(name) {
+            return Some(inner.clone());
+        }
+    }
+    match raw.get("tool") {
+        Some(JsonValue::String(tool)) if tool == name => {
+            if let (2, Some(JsonValue::Object(inner))) = (raw.len(), raw.get("arguments")) {
+                return Some(inner.clone());
+            }
+            let mut out = raw.clone();
+            out.remove("tool");
+            Some(out)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -1625,5 +1721,36 @@ mod tests {
         assert_eq!(fmt_g(30.0), "30");
         assert_eq!(fmt_g(0.123456789), "0.123457");
         assert_eq!(fmt_g(1234567.0), "1.23457e+06");
+    }
+
+    #[test]
+    fn echoed_tool_name_is_stripped_but_other_keys_are_kept() {
+        let obj = |v: serde_json::Value| v.as_object().unwrap().clone();
+        assert_eq!(
+            super::unwrap_echoed_name("list_apps", &obj(serde_json::json!({"tool": "list_apps"}))),
+            Some(obj(serde_json::json!({})))
+        );
+        assert_eq!(
+            super::unwrap_echoed_name("x", &obj(serde_json::json!({"x": {"a": 1}}))),
+            Some(obj(serde_json::json!({"a": 1})))
+        );
+        assert_eq!(super::unwrap_echoed_name("x", &obj(serde_json::json!({"tool": "y", "a": 1}))), None);
+        assert_eq!(super::unwrap_echoed_name("x", &obj(serde_json::json!({"x": 1}))), None);
+        assert_eq!(
+            super::unwrap_echoed_name("x", &obj(serde_json::json!({"tool": "x", "arguments": {"a": 1}}))),
+            Some(obj(serde_json::json!({"a": 1})))
+        );
+        let schema = obj(serde_json::json!({"properties": {"bundle_id": {}}}));
+        assert_eq!(
+            super::drop_duplicates(&schema, &obj(serde_json::json!({"app": "a.b", "bundle_id": "a.b"}))),
+            Some(obj(serde_json::json!({"bundle_id": "a.b"})))
+        );
+        for kept in [
+            serde_json::json!({"app": "other", "bundle_id": "a.b"}),
+            serde_json::json!({"app": "a.b"}),
+            serde_json::json!({"force": true, "bundle_id": "a.b"}),
+        ] {
+            assert_eq!(super::drop_duplicates(&schema, &obj(kept)), None);
+        }
     }
 }

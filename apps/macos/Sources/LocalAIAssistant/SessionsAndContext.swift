@@ -2,70 +2,144 @@ import LAIAssistantKit
 import LAICoreClient
 import SwiftUI
 
-/// Conversation picker with rename (chat.sessions / chat.rename_session).
+/// Conversations: open, rename, delete one or all.
 struct SessionMenu: View {
     @Bindable var state: AppState
-    @State private var renaming = false
-    @State private var title = ""
+    @State private var shown = false
 
     var body: some View {
-        Menu {
-            if state.sessions.isEmpty { Text("No conversations yet") }
-            ForEach(state.sessions.prefix(30)) { session in
-                Button {
-                    Task { await state.switchSession(session.id) }
-                } label: {
-                    if session.id == state.sessionID {
-                        Label(Self.title(session), systemImage: "checkmark")
-                    } else {
-                        Text(Self.title(session))
-                    }
-                }
-            }
-            if state.sessionID != nil {
-                Divider()
-                Button("Rename this conversation…") {
-                    title = state.currentSession?.title ?? ""
-                    renaming = true
-                }
-            }
-        } label: {
-            Image(systemName: "bubble.left.and.bubble.right")
+        Button { shown.toggle() } label: {
+            Image(systemName: "bubble.left.and.bubble.right").frame(width: 20, height: 20).contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Conversations")
+        .buttonStyle(.borderless)
+        .help(L("Conversations"))
+        .accessibilityLabel(L("Conversations"))
+        .accessibilityIdentifier("sessions.open")
         .disabled(!state.phase.isConnected)
-        .onAppear { Task { await state.refreshSessions() } }
-        .popover(isPresented: $renaming) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Rename conversation").font(.headline)
-                TextField("Title", text: $title)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 240)
-                    .onSubmit(save)
-                    .accessibilityIdentifier("session.title")
-                HStack {
-                    Spacer()
-                    Button("Cancel") { renaming = false }
-                    Button("Save", action: save).keyboardShortcut(.defaultAction)
-                }
-            }
-            .padding(12)
-        }
-    }
-
-    private func save() {
-        guard let id = state.sessionID else { return }
-        let value = title
-        renaming = false
-        Task { await state.renameSession(id, title: value) }
+        .popover(isPresented: $shown) { SessionList(state: state) { shown = false } }
     }
 
     static func title(_ session: ChatSessionInfo) -> String {
         if let title = session.title, !title.isEmpty { return title }
-        return "Chat · \(session.updatedAt.formatted(date: .abbreviated, time: .shortened))"
+        return L("Chat · \(session.updatedAt.shown(date: .abbreviated, time: .shortened))")
+    }
+}
+
+struct SessionList: View {
+    @Bindable var state: AppState
+    var close: () -> Void = {}
+    @State private var deleting: UUID?
+    @State private var deletingAll = false
+    @State private var renaming: UUID?
+    @State private var title = ""
+    @State private var busy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(L("Conversations")).font(.headline).padding(12)
+            Divider()
+            if state.sessions.isEmpty {
+                Text(L("No conversations yet")).foregroundStyle(.secondary).padding(12)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(state.sessions) { session in
+                            row(session)
+                            Divider()
+                        }
+                    }
+                }
+                .frame(height: min(CGFloat(state.sessions.count) * 34 + 90, 300))
+                Divider()
+                footer
+            }
+        }
+        .frame(width: 320)
+        .disabled(busy)
+        .task { await state.refreshSessions() }
+    }
+
+    @ViewBuilder private func row(_ session: ChatSessionInfo) -> some View {
+        if renaming == session.id {
+            HStack {
+                TextField(L("Title"), text: $title)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { save(session.id) }
+                    .accessibilityIdentifier("session.title")
+                Button(L("Save")) { save(session.id) }
+                Button(L("Cancel")) { renaming = nil }
+            }
+            .controlSize(.small).padding(8)
+        } else if deleting == session.id {
+            confirm(L("Delete this conversation?"),
+                    L("Its messages and the memories that came only from it are erased. This cannot be undone.")) {
+                await state.deleteSession(session.id)
+            }
+        } else {
+            HStack(spacing: 6) {
+                Button {
+                    close()
+                    Task { await state.switchSession(session.id) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark").opacity(session.id == state.sessionID ? 1 : 0)
+                        Text(SessionMenu.title(session)).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                Button { (title, renaming) = (session.title ?? "", session.id) } label: { Image(systemName: "pencil") }
+                    .help(L("Rename conversation")).accessibilityLabel(L("Rename conversation"))
+                Button { (deleting, deletingAll) = (session.id, false) } label: { Image(systemName: "trash") }
+                    .help(L("Delete conversation")).accessibilityLabel(L("Delete conversation"))
+                    .accessibilityIdentifier("session.delete")
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 10).padding(.vertical, 8)
+        }
+    }
+
+    @ViewBuilder private var footer: some View {
+        if deletingAll {
+            confirm(L("Delete all conversations?"),
+                    L("Every conversation and the memories that came only from them are erased. This cannot be undone.")) {
+                await state.deleteAllSessions()
+            }
+        } else {
+            Button(L("Delete all conversations…"), role: .destructive) { (deleting, deletingAll) = (nil, true) }
+                .buttonStyle(.borderless).foregroundStyle(.red).padding(10)
+                .accessibilityIdentifier("sessions.deleteAll")
+        }
+    }
+
+    private func confirm(_ question: String, _ detail: String, _ delete: @escaping () async -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(question).font(.callout.weight(.semibold))
+            Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                if busy { ProgressView().controlSize(.small) }
+                Spacer()
+                Button(L("Cancel")) { (deleting, deletingAll) = (nil, false) }
+                Button(L("Delete"), role: .destructive) {
+                    busy = true
+                    Task {
+                        await delete()
+                        (busy, deleting, deletingAll) = (false, nil, false)
+                    }
+                }
+                .foregroundStyle(.red)
+            }
+            .controlSize(.small)
+        }
+        .padding(10)
+        .background(Color.red.opacity(0.06))
+    }
+
+    private func save(_ id: UUID) {
+        let value = title
+        renaming = nil
+        Task { await state.renameSession(id, title: value) }
     }
 }
 
@@ -79,8 +153,8 @@ struct ContextGauge: View {
                 ProgressView(value: state.contextFill)
                     .tint(Self.color(status.level))
                     .frame(maxWidth: .infinity)
-                    .accessibilityLabel("Context window use")
-                    .accessibilityValue("\(Int(state.contextFill * 100)) percent")
+                    .accessibilityLabel(L("Context window use"))
+                    .accessibilityValue(L("\(Int(state.contextFill * 100)) percent"))
                 Text("\(status.usedTokens.formatted()) / \(status.limitTokens.formatted())")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -88,11 +162,11 @@ struct ContextGauge: View {
                 if state.isConsolidating {
                     ProgressView().controlSize(.mini)
                 } else {
-                    Button("Consolidate") { Task { await state.consolidateContext() } }
+                    Button(L("Consolidate")) { Task { await state.consolidateContext() } }
                         .buttonStyle(.borderless)
-                        .font(.caption2)
+                        .font(.caption)
                         .disabled(state.isGenerating || status.liveMessages < 2)
-                        .help("Summarize older turns and keep what matters as long-term memory")
+                        .help(L("Summarize older turns and keep what matters as long-term memory"))
                 }
             }
             .padding(.horizontal, 12)
@@ -111,10 +185,10 @@ struct ContextGauge: View {
 
     static func breakdown(_ status: ContextStatus) -> String {
         let b = status.breakdown
-        return """
+        return L("""
         System \(b.system) · Summary \(b.summary) · Handoff \(b.handoff) · Memories \(b.memories)
         Tools \(b.tools) · Screen \(b.screen) · History \(b.history) · Reserved for reply \(b.reserve)
-        Level: \(status.level.rawValue) (prepare at \(status.prepareTokens), urgent at \(status.urgentTokens))
-        """
+        Level: \(stateText(status.level.rawValue)) (prepare at \(status.prepareTokens), urgent at \(status.urgentTokens))
+        """)
     }
 }

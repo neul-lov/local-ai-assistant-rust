@@ -57,6 +57,10 @@ pub const MIGRATION_FILES: &[(&str, &str)] = &[
         "0009_embedding_reindex.sql",
         include_str!("../migrations/0009_embedding_reindex.sql"),
     ),
+    (
+        "0010_site_logins.sql",
+        include_str!("../migrations/0010_site_logins.sql"),
+    ),
 ];
 
 static FILENAME_RE: LazyLock<Regex> =

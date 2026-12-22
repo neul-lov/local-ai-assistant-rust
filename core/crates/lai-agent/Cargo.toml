@@ -15,8 +15,13 @@ chrono.workspace = true
 # IANA time zones for the `current_time` tool (Python: zoneinfo).
 chrono-tz.workspace = true
 futures.workspace = true
+# Error numbers of `iconv` (pages that are not UTF-8).
+libc.workspace = true
 log.workspace = true
 regex.workspace = true
+# Web search and page reading (web_tools).
+reqwest.workspace = true
+url.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

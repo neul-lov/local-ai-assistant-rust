@@ -82,6 +82,7 @@ async fn every_component_end_to_end_then_clean_shutdown_and_restart() {
         "screen",
         "keychain",
         "accounts",
+        "logins",
         "ui_notifications",
         "scheduler",
         "automation",

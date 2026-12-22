@@ -103,6 +103,12 @@ pub type GroupFootprint = Arc<dyn Fn(i64) -> (Option<i64>, i64) + Send + Sync>;
 /// memory, user).
 pub type ClosedCallback = Arc<dyn Fn(Uuid, String) -> BoxFuture<'static, ()> + Send + Sync>;
 
+/// Gets the cookies of a saved sign-in back when a session that used it closes.
+#[async_trait]
+pub trait LoginSink: Send + Sync {
+    async fn session_closed(&self, login_id: Uuid, applied_at: Timestamp, cookies: Vec<JsonValue>);
+}
+
 /// Create the downloads folder (0700) if needed; refuse a symlink or anything but a directory,
 /// so downloads can only land in the folder itself.
 pub fn prepare_downloads_dir(dir: &Path) -> std::io::Result<()> {
@@ -230,6 +236,8 @@ struct Session {
     url: Option<String>,
     title: Option<String>,
     busy: i64,
+    /// Saved website sign-ins applied to this session, and when.
+    logins: Vec<(Uuid, Timestamp)>,
 }
 
 impl Session {
@@ -321,6 +329,7 @@ struct Inner {
     last_measured: Mutex<(Option<i64>, i64)>,
     stopping: std::sync::atomic::AtomicBool,
     on_closed: Mutex<Vec<ClosedCallback>>,
+    login_sink: Mutex<Option<Arc<dyn LoginSink>>>,
 }
 
 #[derive(Clone)]
@@ -354,6 +363,7 @@ impl BrowserManager {
                 last_measured: Mutex::new((None, 0)),
                 stopping: std::sync::atomic::AtomicBool::new(false),
                 on_closed: Mutex::new(Vec::new()),
+                login_sink: Mutex::new(None),
             }),
         }
     }
@@ -365,6 +375,61 @@ impl BrowserManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(callback);
+    }
+
+    pub fn set_login_sink(&self, sink: Arc<dyn LoginSink>) {
+        *self
+            .inner
+            .login_sink
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(sink);
+    }
+
+    /// Put a saved sign-in's session cookies into this session's private browser context.
+    pub async fn apply_login(
+        &self,
+        session_id: Uuid,
+        login_id: Uuid,
+        cookies: JsonValue,
+    ) -> LaiResult<()> {
+        let session = self.get(session_id)?;
+        self.call(&session, "set_cookies", json_map! {"cookies" => cookies})
+            .await?;
+        lock(&session).logins.push((login_id, utc_now()));
+        Ok(())
+    }
+
+    /// Whether this session already uses the sign-in.
+    pub fn has_login(&self, session_id: Uuid, login_id: Uuid) -> bool {
+        self.get(session_id)
+            .is_ok_and(|s| lock(&s).logins.iter().any(|(id, _)| *id == login_id))
+    }
+
+    /// Before a session closes: give the sign-ins it used their renewed cookies back.
+    async fn return_logins(&self, session: &SessionRef, host: &Arc<dyn BrowserWorkerHost>) {
+        let (id, logins) = {
+            let s = lock(session);
+            (s.id, s.logins.clone())
+        };
+        let sink = self
+            .inner
+            .login_sink
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let (Some(sink), false) = (sink, logins.is_empty()) else {
+            return;
+        };
+        let args = json_map! {"session" => id.to_string()};
+        let Ok(result) = host.call("cookies", OP_TIMEOUT, args).await else {
+            return;
+        };
+        if let Some(JsonValue::Array(cookies)) = result.get("cookies") {
+            for (login_id, applied_at) in logins {
+                sink.session_closed(login_id, applied_at, cookies.clone())
+                    .await;
+            }
+        }
     }
 
     // ------------------------------------------------------------------ state
@@ -702,6 +767,7 @@ impl BrowserManager {
             url: None,
             title: None,
             busy: 0,
+            logins: Vec::new(),
         }));
         self.session_map().insert(session_id, session.clone());
         let mut origins: Vec<String> = approved.unwrap_or_default().into_iter().collect();
@@ -734,12 +800,12 @@ impl BrowserManager {
 
     /// [`Self::close_session`] with the session gate already held.
     async fn close_session_locked(&self, session_id: Uuid, reason: &str, actor: &str) -> bool {
-        let removed = self.session_map().remove(&session_id);
-        if removed.is_none() {
+        let Some(removed) = self.session_map().remove(&session_id) else {
             return false;
-        }
+        };
         if let Some(host) = self.host() {
             if host.alive() {
+                self.return_logins(&removed, &host).await;
                 let _ = host
                     .call(
                         "close",

@@ -25,8 +25,8 @@ public final class SystemUserNotifier: UserNotifier {
 
     public func post(_ notification: UIPushNotification) {
         let content = UNMutableNotificationContent()
-        content.title = String(notification.title.prefix(120))
-        content.body = String(notification.body.prefix(400))
+        content.title = String(coreText(notification.title).prefix(120))
+        content.body = String(coreText(notification.body).prefix(400))
         content.threadIdentifier = notification.kind.rawValue
         if notification.kind == .approvalRequired {
             content.interruptionLevel = .timeSensitive
@@ -101,7 +101,7 @@ extension AppState {
         } catch ConnectionError.notConnected {
             // shown through `phase`
         } catch {
-            lastError = Self.describe(error)
+            report(error)
         }
     }
 

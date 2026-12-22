@@ -35,9 +35,22 @@ struct AppearanceTab: View {
                 .padding(.vertical, 6)
                 Text(explanation).font(.caption).foregroundStyle(.secondary)
             } header: {
-                Text("Appearance")
+                Text(L("Appearance"))
             } footer: {
-                Text("Also in the menu bar popover, next to Quit.").font(.caption).foregroundStyle(.secondary)
+                Text(L("Also in the menu bar popover, next to Quit.")).font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Picker(L("App language"), selection: Binding(
+                    get: { Localization.shared.setting },
+                    set: { Localization.shared.setting = $0 }
+                )) {
+                    ForEach(LanguageSetting.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                .accessibilityIdentifier("appearance.language")
+                Text(L("Changes the app at once. The assistant answers in the language you write in."))
+                    .font(.caption).foregroundStyle(.secondary)
+            } header: {
+                Text(L("Language"))
             }
         }
         .formStyle(.grouped)
@@ -45,9 +58,9 @@ struct AppearanceTab: View {
 
     private var explanation: String {
         switch state.appearance {
-        case .system: "Follows macOS, including its automatic switch between light and dark during the day."
-        case .light: "Always light, whatever macOS uses."
-        case .dark: "Always dark, whatever macOS uses."
+        case .system: L("Follows macOS, including its automatic switch between light and dark during the day.")
+        case .light: L("Always light, whatever macOS uses.")
+        case .dark: L("Always dark, whatever macOS uses.")
         }
     }
 }

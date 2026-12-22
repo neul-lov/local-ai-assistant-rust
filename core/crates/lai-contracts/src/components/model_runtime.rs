@@ -114,7 +114,7 @@ fn d_top_k() -> i64 {
     40
 }
 fn d_context_length() -> i64 {
-    8192
+    16384
 }
 fn d_max_tokens() -> i64 {
     1024
@@ -431,6 +431,13 @@ pub struct GenerationRequest {
     /// while the generation runs.
     #[serde(default)]
     pub pace_ms: i64,
+    /// Share of the time the engine may work (percent, 100 = no limit; `inference.effort`).
+    #[serde(default = "full_duty")]
+    pub duty_percent: i64,
+}
+
+fn full_duty() -> i64 {
+    100
 }
 
 /// A streamed piece of text, or (`finished`) the final accounting for a generation.
@@ -507,10 +514,11 @@ pub trait EngineHost: Send + Sync {
     /// Stream chunks; the last one has `finished = true`. Dropping the stream cancels generation.
     async fn generate(&self, request: GenerationRequest) -> LaiResult<ChunkStream>;
     async fn cancel(&self, generation_id: Uuid);
-    /// Change the pause between generation steps of a running generation (ms). Engines without
+    /// Change the pause between generation steps of a running generation (ms) and the share of
+    /// the time the engine may work (percent). Engines without
     /// pacing ignore it; an unknown or finished generation is ignored.
-    async fn set_pace(&self, generation_id: Uuid, pace_ms: i64) {
-        let _ = (generation_id, pace_ms);
+    async fn set_pace(&self, generation_id: Uuid, pace_ms: i64, duty_percent: i64) {
+        let _ = (generation_id, pace_ms, duty_percent);
     }
     /// Exact prompt tokens of `messages` with the model's own tokenizer and chat template.
     async fn count_tokens(&self, messages: Vec<ChatMessage>) -> LaiResult<i64>;

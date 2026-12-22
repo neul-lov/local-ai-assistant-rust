@@ -943,6 +943,7 @@ impl EngineHost for SubprocessEngineHost {
                 "max_tokens": request.max_tokens,
                 "json_schema": request.json_schema,
                 "pace_ms": request.pace_ms.clamp(0, MAX_TOKEN_PAUSE_MS),
+                "duty_percent": request.duty_percent.clamp(1, 100),
             }))
             .await;
         if let Err(err) = sent {
@@ -982,7 +983,7 @@ impl EngineHost for SubprocessEngineHost {
         }
     }
 
-    async fn set_pace(&self, generation_id: Uuid, pace_ms: i64) {
+    async fn set_pace(&self, generation_id: Uuid, pace_ms: i64, duty_percent: i64) {
         if self.inner.alive() {
             let _ = self
                 .inner
@@ -990,6 +991,7 @@ impl EngineHost for SubprocessEngineHost {
                     "op": "pace",
                     "id": generation_id.to_string(),
                     "pace_ms": pace_ms.clamp(0, MAX_TOKEN_PAUSE_MS),
+                    "duty_percent": duty_percent.clamp(1, 100),
                 }))
                 .await;
         }
@@ -1076,7 +1078,11 @@ impl EngineHost for SubprocessEngineHost {
             .map(|v| match v {
                 Value::Array(xs) => xs
                     .iter()
-                    .map(|x| x.as_f64().filter(|f| f.is_finite()).ok_or_else(invalid_event))
+                    .map(|x| {
+                        x.as_f64()
+                            .filter(|f| f.is_finite())
+                            .ok_or_else(invalid_event)
+                    })
                     .collect(),
                 _ => Err(invalid_event()),
             })

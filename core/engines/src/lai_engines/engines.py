@@ -30,6 +30,43 @@ class GenParams:
     max_tokens: int
 
 
+class Throttle:
+    """Keeps an engine busy for at most ``duty`` percent of the time (``inference.effort``).
+
+    ``rest`` is called right after a piece of engine work finished (a prompt batch or one token).
+    It sleeps in proportion to how long that work took, so the share of GPU / CPU time stays the
+    same for every model and machine, and prompt processing is throttled like the reply is.
+    """
+
+    #: One rest is never longer than this (a very long batch must not look like a hang).
+    MAX_REST_SECONDS: Final[float] = 10.0
+
+    def __init__(self, duty: Callable[[], int], wait: Callable[[float], object]) -> None:
+        self._duty = duty
+        self._wait = wait
+        self._mark = time.monotonic()
+        #: Seconds rested so far.
+        self.rested = 0.0
+
+    @property
+    def active(self) -> bool:
+        return self._duty() < 100
+
+    def resume(self) -> None:
+        """Engine work starts now (time since the last ``rest`` was not engine work)."""
+        self._mark = time.monotonic()
+
+    def rest(self) -> None:
+        duty = max(1, self._duty())
+        now = time.monotonic()
+        if duty < 100:
+            self._wait(min((now - self._mark) * (100 / duty - 1), self.MAX_REST_SECONDS))
+            after = time.monotonic()
+            self.rested += after - now
+            now = after
+        self._mark = now
+
+
 @dataclass(frozen=True, slots=True)
 class LlamaCppOptions:
     """``inference.llama_cpp.*`` as the core sends them with ``load`` (validated again here)."""
@@ -131,6 +168,7 @@ class Engine(Protocol):
         params: GenParams,
         cancelled: Callable[[], bool],
         json_schema: str | None = None,
+        throttle: Throttle | None = None,
     ) -> Iterator[Event]: ...
 
     def count(self, messages: list[dict[str, str]]) -> int:
@@ -181,6 +219,10 @@ def fit_messages(
     raise ContextOverflow(f"the latest message does not fit in the {limit}-token context budget")
 
 
+#: Prompt tokens per batch while an engine is throttled.
+THROTTLED_PROMPT_BATCH: Final[int] = 256
+
+
 # --------------------------------------------------------------------------- MLX
 
 
@@ -224,9 +266,11 @@ class MlxEngine:
         params: GenParams,
         cancelled: Callable[[], bool],
         json_schema: str | None = None,
+        throttle: Throttle | None = None,
     ) -> Iterator[Event]:
         """MLX has no grammar sampler: ``json_schema`` is not enforced here; callers validate."""
         from mlx_lm import stream_generate
+        from mlx_lm.generate import generation_stream
         from mlx_lm.sample_utils import make_logits_processors, make_sampler
 
         reserve = min(params.max_tokens, self.context_length // 2)
@@ -249,6 +293,16 @@ class MlxEngine:
         )
         produced = 0
         reason = "length"
+
+        def rest() -> None:
+            # MLX queues the next step before it hands out the current one: wait for the GPU, so
+            # the rest is measured from real work and the GPU idles during it.
+            if throttle is not None and throttle.active:
+                self._mx.synchronize(generation_stream)
+                throttle.rest()
+
+        if throttle is not None:
+            throttle.resume()
         for response in stream_generate(
             self._model,
             self._tokenizer,
@@ -256,7 +310,11 @@ class MlxEngine:
             max_tokens=max_tokens,
             sampler=sampler,
             logits_processors=processors,
+            prompt_progress_callback=lambda done, _total: rest() if done and not cancelled() else None,
+            # Smaller prompt batches while throttled: shorter bursts between the rests.
+            prefill_step_size=THROTTLED_PROMPT_BATCH if throttle is not None and throttle.active else 2048,
         ):
+            rest()
             if cancelled():
                 reason = "cancelled"
                 break
@@ -311,6 +369,25 @@ class LlamaCppEngine:
         )
         self._stop_ids = {eos_id} if eos_id != -1 else set()
         self.constrains_json = True
+        self._throttle: Throttle | None = None
+        self._install_throttle()
+
+    def _install_throttle(self) -> None:
+        """Every decode (prompt batches and single tokens) is followed by the throttle's rest."""
+        import llama_cpp
+
+        context = self._llm._ctx
+        decode = context.decode
+
+        def throttled(batch: Any) -> None:
+            decode(batch)
+            throttle = self._throttle
+            if throttle is not None and throttle.active:
+                # Metal runs asynchronously: wait for it, then rest while the GPU is idle.
+                llama_cpp.llama_synchronize(context.ctx)
+                throttle.rest()
+
+        context.decode = throttled
 
     def count(self, messages: list[dict[str, str]]) -> int:
         return self._count(messages)
@@ -332,6 +409,7 @@ class LlamaCppEngine:
         params: GenParams,
         cancelled: Callable[[], bool],
         json_schema: str | None = None,
+        throttle: Throttle | None = None,
     ) -> Iterator[Event]:
         """Token-level loop: the token budget is enforced on tokens (not on decoded text) and
         text is decoded incrementally, so invalid or partial UTF-8 can never stall the budget."""
@@ -353,6 +431,9 @@ class LlamaCppEngine:
         produced = 0
         reason = "length"
         previous: list[int] = list(prompt)
+        self._throttle = throttle
+        if throttle is not None:
+            throttle.resume()
         for token in self._llm.generate(
             prompt,
             top_k=params.top_k,

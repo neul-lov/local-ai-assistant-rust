@@ -2432,6 +2432,20 @@
         "text": {
           "title": "Text",
           "type": "string"
+        },
+        "tool_task_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The agent task that ran tools for this reply (its steps were sent as agent.step events with this request's id).",
+          "title": "Tool Task Id"
         }
       },
       "required": [
@@ -4085,7 +4099,7 @@
       "additionalProperties": false,
       "properties": {
         "context_length": {
-          "default": 8192,
+          "default": 16384,
           "maximum": 262144,
           "minimum": 256,
           "title": "Context Length",
@@ -4143,6 +4157,188 @@
       ],
       "title": "LinkRelation",
       "type": "string"
+    },
+    "LoginWindowPayload": {
+      "additionalProperties": false,
+      "description": "The open sign-in window.",
+      "properties": {
+        "choices": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Choices",
+          "type": "array"
+        },
+        "code_refused": {
+          "default": false,
+          "title": "Code Refused",
+          "type": "boolean"
+        },
+        "filled_password": {
+          "title": "Filled Password",
+          "type": "boolean"
+        },
+        "filled_username": {
+          "title": "Filled Username",
+          "type": "boolean"
+        },
+        "hidden": {
+          "default": false,
+          "title": "Hidden",
+          "type": "boolean"
+        },
+        "login_id": {
+          "format": "uuid",
+          "title": "Login Id",
+          "type": "string"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Message"
+        },
+        "number": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Number"
+        },
+        "page_origin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Page Origin"
+        },
+        "sign_in_form": {
+          "title": "Sign In Form",
+          "type": "boolean"
+        },
+        "step": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Step"
+        }
+      },
+      "required": [
+        "login_id",
+        "page_origin",
+        "sign_in_form",
+        "filled_username",
+        "filled_password"
+      ],
+      "title": "LoginWindowPayload",
+      "type": "object"
+    },
+    "LoginsListResultPayload": {
+      "additionalProperties": false,
+      "description": "Answer to every ``logins.*`` request. Never holds a password or a cookie.",
+      "properties": {
+        "available": {
+          "title": "Available",
+          "type": "boolean"
+        },
+        "logins": {
+          "items": {
+            "$ref": "#/$defs/SiteLogin"
+          },
+          "title": "Logins",
+          "type": "array"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Note"
+        },
+        "window": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LoginWindowPayload"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "available",
+        "logins",
+        "window",
+        "note"
+      ],
+      "title": "LoginsListResultPayload",
+      "type": "object"
+    },
+    "LoginsListResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/LoginsListResultPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "logins.list_result",
+          "default": "logins.list_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "LoginsListResultResponse",
+      "type": "object"
     },
     "MemoryClearedPayload": {
       "additionalProperties": false,
@@ -7417,6 +7613,84 @@
       "title": "ShortcutInfo",
       "type": "object"
     },
+    "SiteLogin": {
+      "additionalProperties": false,
+      "description": "One saved website sign-in. Never holds the password or a cookie.",
+      "properties": {
+        "agent_access": {
+          "title": "Agent Access",
+          "type": "boolean"
+        },
+        "created_at": {
+          "format": "date-time",
+          "type": "string",
+          "title": "Created At"
+        },
+        "has_password": {
+          "title": "Has Password",
+          "type": "boolean"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "last_used_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Last Used At"
+        },
+        "login_url": {
+          "title": "Login Url",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "origin": {
+          "title": "Origin",
+          "type": "string"
+        },
+        "signed_in_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Signed In At"
+        },
+        "username": {
+          "title": "Username",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "login_url",
+        "origin",
+        "username",
+        "has_password",
+        "agent_access",
+        "signed_in_at",
+        "last_used_at",
+        "created_at"
+      ],
+      "title": "SiteLogin",
+      "type": "object"
+    },
     "StepStatus": {
       "enum": [
         "started",
@@ -8282,6 +8556,87 @@
       "title": "Verification",
       "type": "string"
     },
+    "WebStatusPayload": {
+      "additionalProperties": false,
+      "description": "``web.status`` / ``web.set_key`` result. Never contains the key itself.",
+      "properties": {
+        "brave_key_saved": {
+          "title": "Brave Key Saved",
+          "type": "boolean"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "provider": {
+          "enum": [
+            "wikipedia",
+            "brave",
+            "searxng"
+          ],
+          "title": "Provider",
+          "type": "string"
+        },
+        "searxng_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Searxng Url"
+        }
+      },
+      "required": [
+        "enabled",
+        "provider",
+        "brave_key_saved"
+      ],
+      "title": "WebStatusPayload",
+      "type": "object"
+    },
+    "WebStatusResultResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/WebStatusPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "web.status_result",
+          "default": "web.status_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "WebStatusResultResponse",
+      "type": "object"
+    },
     "WriteOutcome": {
       "enum": [
         "created",
@@ -8325,6 +8680,7 @@
       "context.status_result": "#/$defs/ContextStatusResultResponse",
       "dashboard.snapshot_result": "#/$defs/DashboardSnapshotResultResponse",
       "error": "#/$defs/ErrorResponse",
+      "logins.list_result": "#/$defs/LoginsListResultResponse",
       "memory.cleared": "#/$defs/MemoryClearedResponse",
       "memory.detail": "#/$defs/MemoryDetailResponse",
       "memory.embeddings_status_result": "#/$defs/MemoryEmbeddingsStatusResultResponse",
@@ -8358,7 +8714,8 @@
       "tasks.list_result": "#/$defs/TasksListResultResponse",
       "ui.acked": "#/$defs/UIAckedResponse",
       "ui.notification": "#/$defs/UINotificationEvent",
-      "ui.subscribed": "#/$defs/UISubscribedResponse"
+      "ui.subscribed": "#/$defs/UISubscribedResponse",
+      "web.status_result": "#/$defs/WebStatusResultResponse"
     },
     "propertyName": "type"
   },
@@ -8548,6 +8905,12 @@
     },
     {
       "$ref": "#/$defs/MemoryEmbeddingsStatusResultResponse"
+    },
+    {
+      "$ref": "#/$defs/WebStatusResultResponse"
+    },
+    {
+      "$ref": "#/$defs/LoginsListResultResponse"
     }
   ],
   "title": "LocalAIAssistant IPC v1 server->client message"

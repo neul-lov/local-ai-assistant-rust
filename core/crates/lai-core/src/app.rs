@@ -12,17 +12,23 @@ use lai_agent::account_tools::build_account_tools;
 use lai_agent::agent::AgentService;
 use lai_agent::automation_tools::build_automation_tools;
 use lai_agent::browser::{BrowserConfig, BrowserManager, HostFactory};
-use lai_agent::browser_tools::build_browser_tools;
+use lai_agent::browser_tools::{build_browser_tools, build_login_tools};
+use lai_agent::embedding_handlers::EmbeddingHandlers;
+use lai_agent::login_handlers::LoginHandlers;
+use lai_agent::logins::{LoginService, LoginServiceDeps};
 use lai_agent::phase3_handlers::Phase3Handlers;
 use lai_agent::phase4_handlers::Phase4Handlers;
 use lai_agent::phase5_handlers::Phase5Handlers;
 use lai_agent::phase6_handlers::Phase6Handlers;
-use lai_agent::embedding_handlers::EmbeddingHandlers;
 use lai_agent::phase7_handlers::Phase7Handlers;
 use lai_agent::runtime_handlers::{RuntimeHandlers, RuntimeHandlersConfig};
 use lai_agent::scheduler_runner::AgentSchedulerRunner;
 use lai_agent::screen_tools::build_screen_tools;
 use lai_agent::tools::{build_default_tools, ToolRegistry};
+use lai_agent::ui_tools::build_ui_tools;
+use lai_agent::web::WebService;
+use lai_agent::web_handlers::WebHandlers;
+use lai_agent::web_tools::build_web_tools;
 use lai_application::account_service::{AccountGrants, AccountService, AccountServiceDeps};
 use lai_application::automation_service::{AutomationParams, AutomationService};
 use lai_application::chat_service::ChatService;
@@ -46,26 +52,28 @@ use lai_application::settings_service::SettingsService;
 use lai_application::tasks::TaskRegistry;
 use lai_contracts::audit::AuditSink;
 use lai_contracts::components::automation::AutomationBackend;
-use lai_contracts::components::embeddings::EMBEDDINGS_DIR;
 use lai_contracts::components::browser::BrowserWorkerHost;
 use lai_contracts::components::context::ContextStore;
+use lai_contracts::components::embeddings::EMBEDDINGS_DIR;
 use lai_contracts::components::governor::{PressureLevel, PressureSource};
 use lai_contracts::components::model_runtime::{EngineHostFactory, ModelCatalog};
 use lai_contracts::components::screen::{ScreenContextSource, ScreenHelperLauncher};
 use lai_contracts::config::GovernorSourceKind;
 use lai_contracts::errors::{LaiError, LaiResult};
-use lai_contracts::storage::RecoveryAction;
 use lai_contracts::lifecycle::Component;
 use lai_contracts::security::PeerVerifier;
 use lai_contracts::storage::BackupService;
+use lai_contracts::storage::RecoveryAction;
 use lai_contracts::version::CORE_VERSION;
 use lai_contracts::{json_map, JsonValue};
 use lai_infra_accounts::{GoogleOAuth, GoogleRest, TcpLoopbackListener};
-use lai_infra_browser::{find_chromium, SubprocessBrowserHost, WorkerCommand};
+use lai_infra_browser::{
+    find_chromium, find_window_chromium, SubprocessBrowserHost, WorkerCommand,
+};
 use lai_infra_db::{
     SqliteAccountStore, SqliteAgentStore, SqliteAuditLog, SqliteChatStore, SqliteContextStore,
     SqliteDatabase, SqliteMemoryStore, SqliteModelRegistry, SqliteNotificationOutbox,
-    SqlitePermissionGrantStore, SqliteSchedulerStore, SqliteSettingsStore,
+    SqlitePermissionGrantStore, SqliteSchedulerStore, SqliteSettingsStore, SqliteSiteLoginStore,
 };
 use lai_infra_ipc::UnixSocketIpcServer;
 use lai_infra_models::{
@@ -171,7 +179,9 @@ pub struct CoreApplication {
     pub notifications: Arc<NotificationService>,
     pub screen: ScreenService,
     pub keychain: Arc<NativeKeychain>,
+    pub web: Arc<WebService>,
     pub accounts: AccountService,
+    pub logins: LoginService,
     pub scheduler: SchedulerService,
     pub automation: AutomationService,
     pub agent_store: Arc<SqliteAgentStore>,
@@ -285,7 +295,14 @@ impl CoreApplication {
         );
         governor.set_system_governor(system_governor.clone());
         let g = system_governor.clone();
-        model_service.set_pacing(Arc::new(move || g.pacing()));
+        {
+            // The user's effort on top of the governor's pacing.
+            let value = value.clone();
+            model_service.set_pacing(Arc::new(move || {
+                g.pacing()
+                    .with_effort(value("inference.effort").as_str().unwrap_or("high"))
+            }));
+        }
         let governed = system_governor.govern(value.clone());
         let governed_int = {
             let governed = governed.clone();
@@ -303,6 +320,14 @@ impl CoreApplication {
         };
         let sg = system_governor.clone();
         settings_service.add_listener(Arc::new(move |keys| sg.settings_changed(keys)));
+        // A new effort applies to the running reply too.
+        let ms = model_service.clone();
+        settings_service.add_listener(Arc::new(move |keys| {
+            if keys.iter().any(|k| k == "inference.effort") {
+                let ms = ms.clone();
+                tokio::spawn(async move { ms.apply_pacing().await });
+            }
+        }));
 
         let permissions = Arc::new(PermissionService::new(
             Arc::new(SqlitePermissionGrantStore::new(database.clone())),
@@ -319,7 +344,11 @@ impl CoreApplication {
         // 15 GB budget: a chat model reservation evicts it, and it never evicts anything itself.
         let embeddings_dir = settings.models_dir().join(EMBEDDINGS_DIR);
         let embeddings = {
-            let enabled = flag("memory.embeddings_enabled");
+            // Off with the AI engine too: the worker stops and indexing waits.
+            let enabled = {
+                let (wanted, engine) = (flag("memory.embeddings_enabled"), flag("engine.enabled"));
+                move || wanted() && engine()
+            };
             let model_id = {
                 let value = value.clone();
                 move || {
@@ -377,7 +406,9 @@ impl CoreApplication {
             let (svc, rx) = (embeddings.clone(), reindexer.clone());
             settings_service.add_listener(Arc::new(move |keys| {
                 if keys.iter().any(|k| {
-                    k == "memory.embeddings_enabled" || k == "memory.embedding_model_id"
+                    k == "memory.embeddings_enabled"
+                        || k == "memory.embedding_model_id"
+                        || k == "engine.enabled"
                 }) {
                     let (svc, rx) = (svc.clone(), rx.clone());
                     tokio::spawn(async move {
@@ -479,6 +510,37 @@ impl CoreApplication {
             clock: Arc::new(lai_contracts::base::Timestamp::now),
         });
         build_account_tools(&tools, accounts.clone())?;
+        // Website sign-ins: a visible window of its own for the user, saved sessions for tasks.
+        let window_chromium = if settings.browser.enabled {
+            find_window_chromium()
+        } else {
+            None
+        };
+        let logins = LoginService::new(LoginServiceDeps {
+            store: Arc::new(SqliteSiteLoginStore::new(database.clone())),
+            secrets: keychain.clone(),
+            window_factory: match window_chromium {
+                Some(executable) => Some(Self::browser_factory(
+                    &settings,
+                    executable,
+                    "browser-login-worker",
+                    settings.run_dir().join("sign-in"),
+                )?),
+                None => None,
+            },
+            audit: audit.clone(),
+        });
+        build_login_tools(&tools, browser.clone(), logins.clone())?;
+        browser.set_login_sink(Arc::new(logins.clone()));
+        // Web search and page reading (keyless Wikipedia by default; a Brave key in the Keychain).
+        let web = Arc::new(WebService::new(
+            {
+                let value = value.clone();
+                Arc::new(move |key: &str| value(key))
+            },
+            Some(keychain.clone() as Arc<dyn lai_contracts::components::accounts::SecretStore>),
+        ));
+        build_web_tools(&tools, web.clone())?;
         let agent_store = Arc::new(SqliteAgentStore::new(database.clone()));
         let agent = AgentService::with_limits(
             agent_store.clone(),
@@ -519,6 +581,12 @@ impl CoreApplication {
             audit.clone(),
         );
         build_automation_tools(&tools, automation.clone())?;
+        // UI-level computer control: off until the user turns it on (Settings › Tools).
+        build_ui_tools(
+            &tools,
+            automation.clone(),
+            Arc::new(flag("automation.ui_control_enabled")),
+        )?;
         let backup: Arc<dyn BackupService> = database.clone();
         let scheduler = SchedulerService::new(SchedulerDeps {
             store: Arc::new(SqliteSchedulerStore::new(database.clone())),
@@ -532,6 +600,52 @@ impl CoreApplication {
         });
         let sc = scheduler.clone();
         settings_service.add_listener(Arc::new(move |keys| sc.settings_changed(keys)));
+        // ---- AI engine power (`engine.enabled`): off stops the models, cancels replies and agent
+        // tasks, and holds scheduled AI runs; on loads the model that was loaded before.
+        {
+            let engine_on = Arc::new(flag("engine.enabled"));
+            // Read when each starts, after the settings are loaded: "off" survives restarts.
+            model_service.set_engine_source(engine_on.clone());
+            scheduler.set_ai_gate(engine_on.clone());
+            let (ms, ag, sc) = (model_service.clone(), agent.clone(), scheduler.clone());
+            let switching = Arc::new(tokio::sync::Mutex::new(()));
+            let default_model = {
+                let value = value.clone();
+                move || {
+                    value("model.default_id")
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_string)
+                }
+            };
+            settings_service.add_listener(Arc::new(move |keys| {
+                if !keys.iter().any(|k| k == "engine.enabled") {
+                    return;
+                }
+                let (ms, ag, sc) = (ms.clone(), ag.clone(), sc.clone());
+                let (engine_on, switching) = (engine_on.clone(), switching.clone());
+                let fallback = default_model();
+                tokio::spawn(async move {
+                    // One change at a time, each to the newest choice: a quick off and on would
+                    // otherwise end in the order the two finish.
+                    let _one = switching.lock().await;
+                    let on = engine_on();
+                    if on {
+                        ms.set_engine_enabled(true, fallback, "user").await;
+                        sc.set_ai_paused(false);
+                        return;
+                    }
+                    sc.set_ai_paused(true);
+                    for task_id in ag.running_ids() {
+                        if let Err(err) = ag.cancel(task_id, "engine-off").await {
+                            log_error("engine.agent_cancel_failed", &err);
+                        }
+                    }
+                    let cancelled = ms.set_engine_enabled(false, None, "user").await;
+                    log::info!("engine.off cancelled_generations={cancelled}");
+                });
+            }));
+        }
         // A level change applies at once: the scheduler re-reads its concurrency, the screen loop
         // its interval, and the browser sheds sessions over the (lower) limit.
         {
@@ -618,6 +732,7 @@ impl CoreApplication {
             Arc::new(screen.clone()),
             Arc::new(KeychainComponent(keychain.clone())),
             Arc::new(accounts.clone()),
+            Arc::new(logins.clone()),
             notifications.clone(),
             Arc::new(scheduler.clone()),
             Arc::new(automation.clone()),
@@ -648,7 +763,9 @@ impl CoreApplication {
             notifications,
             screen,
             keychain,
+            web,
             accounts,
+            logins,
             scheduler,
             automation,
             agent_store,
@@ -756,11 +873,21 @@ impl CoreApplication {
     }
 
     fn browser_host_factory(settings: &AppSettings, executable: String) -> LaiResult<HostFactory> {
-        let worker = WorkerCommand::current_exe().map_err(|e| {
+        Self::browser_factory(settings, executable, "browser-worker", settings.run_dir())
+    }
+
+    /// Hosts for one of this binary's browser worker commands.
+    fn browser_factory(
+        settings: &AppSettings,
+        executable: String,
+        command: &str,
+        run_dir: PathBuf,
+    ) -> LaiResult<HostFactory> {
+        let current = std::env::current_exe().map_err(|e| {
             LaiError::config("could not locate the core executable for the browser worker")
                 .detail("error", e.to_string())
         })?;
-        let run_dir = settings.run_dir();
+        let worker = WorkerCommand::new(current, [command]);
         let log_path = settings.browser_log_path();
         Ok(Arc::new(move || -> Arc<dyn BrowserWorkerHost> {
             Arc::new(SubprocessBrowserHost::new(
@@ -816,6 +943,8 @@ impl CoreApplication {
             self.automation.clone(),
         ));
         let p85 = Arc::new(EmbeddingHandlers::new(self.reindexer.clone()));
+        let web = Arc::new(WebHandlers::new(self.web.clone()));
+        let logins = Arc::new(LoginHandlers::new(self.logins.clone()));
         h.register_plain(&self.router)?;
         p3.register_plain(&self.router)?;
         p4.register(&self.router)?;
@@ -823,6 +952,8 @@ impl CoreApplication {
         p6.register(&self.router)?;
         p7.register(&self.router)?;
         p85.register(&self.router)?;
+        web.register(&self.router)?;
+        logins.register(&self.router)?;
         h.register_streaming(&self.router)?;
         p3.register_streaming(&self.router)?;
         Ok(())

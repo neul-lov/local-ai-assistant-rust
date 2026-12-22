@@ -13,6 +13,8 @@ public struct ChatLine: Identifiable, Equatable, Sendable {
     public var finishReason: FinishReason?
     public var completionTokens: Int?
     public var durationMs: Double?
+    /// The agent task that ran tools (web search, apps, ...) for this reply; its steps are in `agentSteps`.
+    public var toolTaskID: UUID?
 
     public init(
         id: UUID = UUID(), role: Role, text: String, streaming: Bool = false, finishReason: FinishReason? = nil,
@@ -54,6 +56,10 @@ public final class AppState {
     private var generationToken: UUID?
     /// True while a new-session or memory-clear transition is in flight (blocks sends).
     private var isResettingConversation = false
+    /// A "new chat" request is in flight (the button is disabled meanwhile).
+    public private(set) var isStartingNewChat = false
+    /// Bumped when the chat input should take keyboard focus (e.g. "new chat" on an empty chat).
+    public private(set) var focusInputRequests = 0
 
     // settings, permissions, memory
     public private(set) var settings: [String: JSONValue] = [:]
@@ -70,6 +76,14 @@ public final class AppState {
     public internal(set) var agentTools: [ToolInfo] = []
     /// Live steps per task, as broadcast by the core (most recent last, capped per task).
     public internal(set) var agentSteps: [UUID: [AgentStepEventPayload]] = [:]
+    public internal(set) var webStatus: WebStatusPayload?
+    /// Website sign-ins (actions in AppState+Logins.swift).
+    public internal(set) var logins: LoginsListResultPayload?
+    /// The sign-in box a chat asked for (`connect_account`); shown in the chat.
+    public var accountRequest: AccountRequest?
+    /// The sign-in that box started, and when.
+    public internal(set) var boxSignIn: UUID?
+    public internal(set) var boxStartedAt = Date.distantFuture
     public internal(set) var agentDetail: AgentTaskDetail?
     public internal(set) var memoryHits: [MemoryHit] = []
     public internal(set) var memoryDetail: MemoryDetail?
@@ -189,16 +203,21 @@ public final class AppState {
             let value = try await work()
             return value
         } catch {
-            lastError = Self.describe(error)
+            report(error)
             return nil
         }
     }
 
     public static func describe(_ error: Error) -> String {
         if case CoreClientError.remote(let payload) = error {
-            return payload.message + (payload.retryable ? " (try again)" : "")
+            return coreText(payload.message) + (payload.retryable ? " " + L("(try again)") : "")
         }
-        return String(describing: error)
+        return coreText(String(describing: error))
+    }
+
+    /// Shows an error, unless the request was only cancelled because its view closed.
+    func report(_ error: Error) {
+        if !Task.isCancelled { lastError = Self.describe(error) }
     }
 
     public func clearError() { lastError = nil }
@@ -218,6 +237,7 @@ public final class AppState {
         await refreshBrowser()
         await refreshScreen()
         await refreshAccounts()
+        await refreshLogins()
         await refreshScheduler()
         await refreshAutomation()
     }
@@ -234,7 +254,7 @@ public final class AppState {
         } catch ConnectionError.notConnected {
             // shown through `phase`
         } catch {
-            lastError = Self.describe(error)
+            report(error)
         }
     }
 
@@ -370,10 +390,12 @@ public final class AppState {
     // MARK: chat
 
     public func loadHistory() async {
-        guard let history = await run({ [connection, sessionID] in
-            try await connection.call(CoreRequests.ChatHistory.self, ChatHistoryPayload(sessionID: sessionID, limit: 200))
+        let requested = sessionID
+        guard let history = await run({ [connection] in
+            try await connection.call(CoreRequests.ChatHistory.self, ChatHistoryPayload(sessionID: requested, limit: 200))
         }) else { return }
-        guard !isGenerating, !isResettingConversation else { return }
+        // `sessionID` is another one when the user already opened the next conversation.
+        guard !isGenerating, !isResettingConversation, sessionID == requested else { return }
         sessionID = history.session?.id
         transcript = history.messages.compactMap { record in
             switch record.role {
@@ -384,14 +406,27 @@ public final class AppState {
         }
     }
 
+    /// Starts a new conversation. When the current one is still empty there is nothing to start:
+    /// the input just takes focus, so repeated presses never create empty conversations.
     public func newSession() async {
+        guard !isStartingNewChat else { return }
+        if transcript.isEmpty && !isGenerating {
+            focusInputRequests += 1
+            return
+        }
+        isStartingNewChat = true
         isResettingConversation = true
-        defer { isResettingConversation = false }
+        defer {
+            isResettingConversation = false
+            isStartingNewChat = false
+        }
         await stopGeneration()
+        dropIdleSignInBox()
         guard let session = await run({ [connection] in try await connection.call(CoreRequests.ChatNewSession.self, ChatNewSessionPayload()).session }) else { return }
         sessionID = session.id
         transcript = []
         contextStatus = nil
+        focusInputRequests += 1
         await refreshSessions()
     }
 
@@ -405,11 +440,22 @@ public final class AppState {
         contextStatus = nil
     }
 
+    /// Without this the next message would go to the newest conversation that is left.
+    func startEmptySession() async {
+        guard let session = await run({ [connection] in
+            try await connection.call(CoreRequests.ChatNewSession.self, ChatNewSessionPayload()).session
+        }) else { return }
+        sessionID = session.id
+        transcript = []
+        contextStatus = nil
+    }
+
     /// Shows another conversation (stopping a reply that is still streaming).
     public func switchSession(_ id: UUID) async {
         guard id != sessionID || transcript.isEmpty else { return }
         isResettingConversation = true
         await stopGeneration()
+        dropIdleSignInBox()
         sessionID = id
         isResettingConversation = false
         await loadHistory()
@@ -474,11 +520,25 @@ public final class AppState {
                 }
             }
         }
+        let (agentEvents, agentSink) = AsyncStream<AgentEvent>.makeStream()
+        let agentConsumer = Task { @MainActor [weak self] in
+            for await event in agentEvents {
+                guard let self else { return }
+                self.apply(event)
+                if self.generationToken == token { self.openSignInBox(for: event) }
+                if self.transcript.last(where: { $0.id == replyID })?.toolTaskID == nil {
+                    self.updateLine(replyID) { $0.toolTaskID = event.taskID }
+                }
+            }
+        }
+        defer { agentSink.finish() }
         let payload = ChatSendPayload(sessionID: sessionID, text: text, overrides: overrides)
         do {
-            let reply = try await connection.chat(payload) { sink.yield($0) }
+            let reply = try await connection.chat(payload, onAgent: { agentSink.yield($0) }) { sink.yield($0) }
             sink.finish()
+            agentSink.finish()
             await consumer.value
+            await agentConsumer.value
             // A newer session/clear (or a new reply) took ownership; leave its state alone.
             guard generationToken == token else { return }
             let newSession = sessionID != reply.sessionID
@@ -493,10 +553,13 @@ public final class AppState {
                 $0.finishReason = reply.finishReason
                 $0.completionTokens = reply.completionTokens
                 $0.durationMs = reply.durationMs
+                if let task = reply.toolTaskID { $0.toolTaskID = task }
             }
         } catch {
             sink.finish()
+            agentSink.finish()
             await consumer.value
+            await agentConsumer.value
             guard generationToken == token else { return }
             let cancelled = Task.isCancelled || (error as? CoreClientError).map {
                 if case .remote(let p) = $0 { p.code == .cancelled } else { false }
@@ -506,7 +569,7 @@ public final class AppState {
                 if cancelled { $0.finishReason = .cancelled }
             }
             if !cancelled {
-                lastError = Self.describe(error)
+                report(error)
                 transcript.append(ChatLine(role: .notice, text: Self.describe(error)))
             }
             if transcript.last(where: { $0.id == replyID })?.text.isEmpty == true && !cancelled {

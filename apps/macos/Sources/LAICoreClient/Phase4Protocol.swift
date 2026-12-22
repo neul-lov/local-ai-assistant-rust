@@ -65,7 +65,8 @@ public struct BrowserMemory: WirePayload {
 public struct BrowserStatus: WirePayload {
     public var enabled: Bool
     public var available: Bool
-    public var backend: String
+    /// nil when no Chromium was found on this Mac.
+    public var backend: String?
     public var executable: String?
     public var workerPID: Int?
     public var sessions: [BrowserSessionInfo]

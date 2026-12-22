@@ -140,6 +140,10 @@ struct Inner {
     loop_task: Mutex<Option<JoinHandle<()>>>,
     recovered: AtomicBool,
     suspended: AtomicBool,
+    /// The AI engine is off: `agent_goal` runs wait (they are neither started nor failed).
+    ai_paused: AtomicBool,
+    /// Reads `engine.enabled` (false: paused) — the persisted state, valid before any listener fires.
+    ai_gate: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
 }
 
 /// The Task Scheduler service. Cheap to clone (shared state).
@@ -180,6 +184,8 @@ impl SchedulerService {
                 loop_task: Mutex::new(None),
                 recovered: AtomicBool::new(false),
                 suspended: AtomicBool::new(false),
+                ai_paused: AtomicBool::new(false),
+                ai_gate: Mutex::new(None),
             }),
         }
     }
@@ -243,6 +249,29 @@ impl SchedulerService {
 
     pub fn suspended(&self) -> bool {
         self.inner.suspended.load(Ordering::SeqCst)
+    }
+
+    /// The AI engine was turned off (true) or on (false): due `agent_goal` runs wait while it is
+    /// off and start once it is on again. Other kinds (backup, reminder) keep running.
+    pub fn set_ai_paused(&self, paused: bool) {
+        self.inner.ai_paused.store(paused, Ordering::SeqCst);
+        if !paused {
+            self.kick();
+        }
+    }
+
+    pub fn ai_paused(&self) -> bool {
+        let gate = self.inner.ai_gate.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        self.inner.ai_paused.load(Ordering::SeqCst) || gate.is_some_and(|enabled| !enabled())
+    }
+
+    /// `enabled` answers whether the AI engine is on (the `engine.enabled` setting).
+    pub fn set_ai_gate(&self, enabled: Arc<dyn Fn() -> bool + Send + Sync>) {
+        *self.inner.ai_gate.lock().unwrap_or_else(|e| e.into_inner()) = Some(enabled);
+    }
+
+    fn waits_for_ai(&self, task: &ScheduledTask) -> bool {
+        task.spec.kind == "agent_goal" && self.ai_paused()
     }
 
     // ------------------------------------------------------------------ IPC operations
@@ -573,7 +602,8 @@ impl SchedulerService {
         if self.suspended() {
             return;
         }
-        if !self.inner.recovered.load(Ordering::SeqCst) {
+        // Recovery resumes interrupted agent runs, so it waits for the AI engine too.
+        if !self.inner.recovered.load(Ordering::SeqCst) && !self.ai_paused() {
             if let Err(err) = self.recover().await {
                 warn!(target: "lai_core.application.scheduler", "scheduler recovery failed: {}", err.message);
             }
@@ -627,7 +657,7 @@ impl SchedulerService {
             let Some(slot) = task.next_run_at else {
                 continue;
             };
-            if slot > now || self.is_running(task.id) {
+            if slot > now || self.is_running(task.id) || self.waits_for_ai(&task) {
                 continue;
             }
             if battery && !run_on_battery {
@@ -683,6 +713,10 @@ impl SchedulerService {
             let Some(slot) = task.next_run_at else {
                 continue;
             };
+            if self.waits_for_ai(&task) {
+                // turning the engine on wakes the loop
+                continue;
+            }
             if slot <= now {
                 if battery && !run_on_battery && !task.spec.trigger.is_recurring() {
                     // deferred one-shot: re-check the power source periodically

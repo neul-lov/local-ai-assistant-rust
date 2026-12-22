@@ -935,8 +935,9 @@ async fn final_failure_notifies_and_audits() {
     let task = fx.service.schedule(spec, "ui").await.unwrap();
     fx.service.start().await.unwrap();
     fx.service.kick();
-    let run = fx.wait_run(task.id, TaskRunStatus::Failed).await;
+    // The task first: its run is also `failed` for a moment before the second attempt.
     let failed_task = fx.wait_task(task.id, TaskStatus::Failed).await;
+    let run = fx.wait_run(task.id, TaskRunStatus::Failed).await;
     assert_eq!(run.attempt, 2, "two attempts on the one slot row");
     assert!(run.error.as_deref().unwrap().contains("disk is full"));
     assert_eq!(failed_task.run_count, 1);
@@ -1574,4 +1575,44 @@ async fn the_governor_lowers_scheduler_concurrency_under_pressure() {
     assert_eq!(concurrency_under(None).await, 2);
     // CONSTRAINED (thermal serious, three samples): one at a time, and both still finish.
     assert_eq!(concurrency_under(Some("serious")).await, 1);
+}
+
+#[tokio::test]
+async fn engine_off_holds_agent_runs_but_not_reminders() {
+    let runner = FakeRunner::new(Duration::from_millis(10));
+    let fx = Fx::new(Some(runner.clone()), None).await;
+    let engine_on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gate = engine_on.clone();
+    fx.service
+        .set_ai_gate(Arc::new(move || gate.load(Ordering::SeqCst)));
+    let now = Timestamp::now();
+    let mut spec = TaskSpec::new(
+        "엔진 꺼짐 동안",
+        "agent_goal",
+        TaskTrigger {
+            run_at: Some(now.plus_seconds(0.1)),
+            ..TaskTrigger::default()
+        },
+    );
+    spec.arguments = json!({"goal": "요약"}).as_object().unwrap().clone();
+    let agent = fx.service.schedule(spec, "ui").await.unwrap();
+    let reminder = fx
+        .service
+        .schedule(reminder_spec("알림", now.plus_seconds(0.1)), "ui")
+        .await
+        .unwrap();
+    fx.service.start().await.unwrap();
+    fx.service.kick();
+    // The reminder runs; the agent run waits (neither started nor failed) while the engine is off.
+    fx.wait_run(reminder.id, TaskRunStatus::Succeeded).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(fx.service.ai_paused());
+    assert!(runner.started.lock().unwrap().is_empty());
+    assert!(fx.store.list_runs(Some(agent.id), 10).await.unwrap().is_empty());
+    // On again: it runs once.
+    engine_on.store(true, Ordering::SeqCst);
+    fx.service.set_ai_paused(false);
+    fx.wait_run(agent.id, TaskRunStatus::Succeeded).await;
+    assert_eq!(runner.started.lock().unwrap().len(), 1);
+    fx.service.stop().await.unwrap();
 }

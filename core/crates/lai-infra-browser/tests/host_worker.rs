@@ -25,13 +25,18 @@ use lai_contracts::base::JsonMap;
 use lai_contracts::components::browser::BrowserWorkerHost;
 use lai_contracts::errors::{ErrorKind, LaiError};
 use lai_infra_browser::page_scripts as js;
-use lai_infra_browser::{find_chromium, SubprocessBrowserHost, WorkerCommand};
+use lai_infra_browser::{
+    find_chromium, find_window_chromium, SubprocessBrowserHost, WorkerCommand,
+};
 use serde_json::{json, Value};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("browser-worker") {
         std::process::exit(lai_infra_browser::worker_main(&args[2..]));
+    }
+    if args.get(1).map(String::as_str) == Some("browser-login-worker") {
+        std::process::exit(lai_infra_browser::login_worker_main(&args[2..]));
     }
     if args.iter().any(|a| a == "--remote-debugging-pipe") {
         std::process::exit(fake_chrome(&args));
@@ -690,8 +695,16 @@ impl Env {
     }
 
     fn host_for(&self, executable: &str, log: &str) -> SubprocessBrowserHost {
+        self.worker_for("browser-worker", executable, log)
+    }
+
+    fn login_host_for(&self, executable: &str, log: &str) -> SubprocessBrowserHost {
+        self.worker_for("browser-login-worker", executable, log)
+    }
+
+    fn worker_for(&self, role: &str, executable: &str, log: &str) -> SubprocessBrowserHost {
         SubprocessBrowserHost::new(
-            WorkerCommand::new(std::env::current_exe().unwrap(), ["browser-worker"]),
+            WorkerCommand::new(std::env::current_exe().unwrap(), [role]),
             executable,
             self.run_dir(),
             self.dir.path().join("logs").join(log),
@@ -1764,6 +1777,294 @@ async fn test_real_chromium_is_gone_after_a_worker_crash() {
     host.shutdown(2.0).await;
 }
 
+/// A site with a sign-in: `/login` posts by itself once both fields are filled (the test's
+/// stand-in for the user pressing the button), `/home` tells whether the session cookie came,
+/// `/bounce` sends the browser to the same form under another origin (`localhost`).
+fn serve_login_site() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+    let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = posts.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            if reader.read_line(&mut first).is_err() {
+                continue;
+            }
+            let (mut length, mut cookie) = (0, String::new());
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                let lower = line.to_lowercase();
+                if let Some(n) = lower.strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap_or(0);
+                }
+                if lower.starts_with("cookie:") {
+                    cookie = line;
+                }
+            }
+            let mut body = vec![0; length];
+            let _ = std::io::Read::read_exact(&mut reader, &mut body);
+            let (status, extra, page) = if first.starts_with("POST /login") {
+                log.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&body).to_string());
+                let session =
+                    "set-cookie: sid=abc123; Path=/; HttpOnly; SameSite=Lax\r\nlocation: /home\r\n";
+                ("303 See Other", session.to_string(), String::new())
+            } else if first.starts_with("GET /bounce") {
+                let to = format!("location: http://localhost:{port}/login\r\n");
+                ("302 Found", to, String::new())
+            } else if first.starts_with("GET /login") {
+                let form = r#"<title>Sign in</title><form method="post" action="/login">
+<input type="email" name="user" autocomplete="username"><input type="password" name="pass"><button>Sign in</button></form>
+<script>const t = setInterval(() => { const f = document.forms[0];
+if (f.user.value && f.pass.value) { clearInterval(t); setTimeout(() => f.submit(), 1500); } }, 50);</script>"#;
+                ("200 OK", String::new(), form.to_string())
+            } else if cookie.contains("sid=abc123") {
+                let home = "<title>Home</title><h1>Signed in as tester</h1>";
+                ("200 OK", String::new(), home.to_string())
+            } else {
+                let home = "<title>Home</title><h1>Please sign in</h1>";
+                ("200 OK", String::new(), home.to_string())
+            };
+            let _ = write!(stream, "HTTP/1.1 {status}\r\ncontent-type: text/html\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{page}", page.len());
+        }
+    });
+    (base, posts)
+}
+
+async fn login_status(
+    host: &SubprocessBrowserHost,
+    what: &str,
+    done: impl Fn(&Value) -> bool,
+) -> Value {
+    let mut last = Value::Null;
+    for _ in 0..200 {
+        let status = Value::Object(call(host, "status", json!({})).await.unwrap());
+        if done(&status) {
+            return status;
+        }
+        last = status;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting: {what}: {last}");
+}
+
+/// The visible window fills the saved password into the saved origin only, and the session it
+/// ends with signs the headless browser in.
+async fn test_real_chromium_signs_in_and_hands_over_the_session() {
+    let window = find_window_chromium().expect("needs a Chromium with windows");
+    let shell = chromium().expect("needs Chromium");
+    let env = Env::new();
+    let (base, posts) = serve_login_site();
+    let begin = |path: &str| json!({"url": format!("{base}{path}"), "username": "tester@example.com", "password": "test-only-pw"});
+
+    // Another origin with the same form: nothing is filled in.
+    let host = env.login_host_for(&window, "login1.log");
+    host.start().await.unwrap();
+    call(&host, "begin", begin("/bounce")).await.unwrap();
+    let status = login_status(&host, "the other origin's form", |s| {
+        s["sign_in_form"] == true
+            && s["origin"]
+                .as_str()
+                .is_some_and(|o| o.contains("localhost"))
+    })
+    .await;
+    assert_eq!(status["filled_password"], false);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(posts.lock().unwrap().is_empty());
+    host.shutdown(10.0).await;
+
+    // The saved origin: filled in, and the answer never carries the password.
+    let host = env.login_host_for(&window, "login2.log");
+    host.start().await.unwrap();
+    call(&host, "begin", begin("/login")).await.unwrap();
+    let status = login_status(&host, "the password is filled", |s| {
+        s["filled_password"] == true
+    })
+    .await;
+    assert!(!status.to_string().contains("test-only-pw"));
+    login_status(&host, "signed in", |s| s["sign_in_form"] == false).await;
+    assert_eq!(
+        *posts.lock().unwrap(),
+        ["user=tester%40example.com&pass=test-only-pw"]
+    );
+    let done = Value::Object(call(&host, "finish", json!({})).await.unwrap());
+    assert!(!done.to_string().contains("test-only-pw"));
+    let cookies = done["cookies"].clone();
+    // (Chromium may also hold cookies of its own for google.com.)
+    let sid = |c: &Value| c["name"] == "sid" && c["domain"] == "127.0.0.1";
+    assert!(cookies.as_array().unwrap().iter().any(sid));
+    let pid = host.pid().unwrap();
+    host.shutdown(10.0).await;
+    assert!(group_members(pid).is_empty());
+
+    // The headless browser of a task: signed out before the cookies, signed in after.
+    let host = env.host_for(&shell, "task.log");
+    host.start().await.unwrap();
+    let policy = json!({"allowed": [base], "blocked": []});
+    call(&host, "configure", policy).await.unwrap();
+    call(&host, "open", json!({"session": "s"})).await.unwrap();
+    for (signed_in, text) in [(false, "Please sign in"), (true, "Signed in as tester")] {
+        if signed_in {
+            let set = json!({"session": "s", "cookies": cookies});
+            call(&host, "set_cookies", set).await.unwrap();
+        }
+        let home = json!({"session": "s", "url": format!("{base}/home")});
+        call(&host, "navigate", home).await.unwrap();
+        let page = call(&host, "snapshot", json!({"session": "s"}))
+            .await
+            .unwrap();
+        assert!(page["text"].as_str().unwrap().contains(text), "{page:?}");
+    }
+    host.shutdown(10.0).await;
+    assert!(env.browser_processes().is_empty());
+}
+
+/// A site that asks for the e-mail first, then the password, a code (`246810`), a way to confirm,
+/// and a number on the phone, before `/home`. Nothing on it submits by itself.
+fn serve_two_step_site() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = posts.clone();
+    std::thread::spawn(move || {
+        let mut asked = 0;
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            let _ = reader.read_line(&mut first);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0; length];
+            let _ = std::io::Read::read_exact(&mut reader, &mut body);
+            let body = String::from_utf8_lossy(&body).to_string();
+            let path = first.split(' ').nth(1).unwrap_or("/").to_string();
+            let to = if first.starts_with("POST") {
+                log.lock().unwrap().push(format!("{path} {body}"));
+                match path.split('?').next().unwrap() {
+                    "/login" => "/signin/password",
+                    "/signin/password" if body == "pass=test-only-pw" => "/signin/code",
+                    "/signin/password" => "/signin/password",
+                    "/signin/code" if body == "otp=246810" => "/signin/passkey",
+                    "/signin/passkey" => "/signin/options",
+                    "/signin/code" => "/signin/code?again",
+                    _ => "/signin/phone",
+                }
+            } else {
+                ""
+            };
+            asked += i32::from(path == "/phone-state");
+            let page = match path.as_str() {
+                "/login" => r#"<h1>Sign in</h1><form method="post"><input type="email" name="user" autocomplete="username"><button type="button">Show</button><button>Next</button></form><a href="/forgot">Forgot password?</a>"#,
+                "/signin/password" => r#"<h1>Welcome</h1><form method="post"><input type="password" name="pass"><button type="button">Forgot password?</button><button>Next</button></form>"#,
+                "/signin/code" => r#"<main><h1>2-Step Verification</h1><p>Type the code from your authenticator app</p><form method="post"><input type="tel" name="otp" autocomplete="one-time-code"><button>Verify</button></form></main>"#,
+                "/signin/code?again" => r#"<main><h1>2-Step Verification</h1><p role="alert">Wrong code</p><form method="post"><input type="tel" name="otp" autocomplete="one-time-code"><button>Verify</button></form></main>"#,
+                // As on GitHub: a passkey first. Animation frames enable the button of the menu and
+                // fade in the other ways, and a minimized window has none.
+                "/signin/passkey" => r#"<header><a href="/">Home</a></header><main><h1>Two-factor authentication</h1><p>Authenticate using your passkey.</p><button type="button">Use passkey</button><button type="button" id="more" disabled>More options</button>
+<ul style="display:flex"><li style="visibility:hidden;opacity:0"><form method="post"><button><span style="opacity:0">GitHub Mobile</span></button></form></li><li style="visibility:hidden;opacity:0"><a href="/totp"><span style="opacity:0">Authenticator app</span></a></li><li style="visibility:hidden;opacity:0"><a href="/recovery">2FA recovery code</a></li><li style="visibility:hidden"><a href="/hidden">Something else</a></li></ul></main><footer><a href="/terms">Terms</a></footer>
+<script>let n = 0; requestAnimationFrame(function f() { if (++n < 50) return requestAnimationFrame(f); document.getElementById("more").disabled = false })
+document.getElementById("more").onclick = () => requestAnimationFrame(() => document.querySelectorAll("li, li *").forEach((e) => { e.style.visibility = "visible"; e.style.opacity = 1 }))</script>"#,
+                "/signin/options" => r#"<main><h1>Two-factor authentication</h1><button type="button">More options</button><form method="post" style="visibility:hidden"><button style="opacity:0">Use my phone</button></form></main>"#,
+                "/signin/phone" => r#"<main><h1>Check your phone</h1><p>Tap this number on your phone</p><div style="font-size:48px">42</div><details><summary>More options</summary><a href="/sms">Text message</a></details></main>
+<script>setInterval(async () => { if (await (await fetch("/phone-state")).text() === "yes") location = "/home" }, 200)</script>"#,
+                "/phone-state" if asked > 30 => "yes",
+                "/phone-state" => "no",
+                _ => "<h1>Hello tester</h1>",
+            };
+            let (status, extra) = if to.is_empty() {
+                let cookie = if path == "/home" { "set-cookie: sid=two-step; Path=/; HttpOnly\r\n" } else { "" };
+                ("200 OK", cookie.to_string())
+            } else {
+                ("303 See Other", format!("location: {to}\r\n"))
+            };
+            let page = if to.is_empty() { page } else { "" };
+            let _ = write!(stream, "HTTP/1.1 {status}\r\ncontent-type: text/html\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{page}", page.len());
+        }
+    });
+    (base, posts)
+}
+
+/// The minimized window signs in by itself; the user only gives the code, a choice and the phone's
+/// number.
+async fn test_real_chromium_signs_in_by_itself_and_asks_for_the_second_step() {
+    let window = find_window_chromium().expect("needs a Chromium with windows");
+    let env = Env::new();
+    let (base, posts) = serve_two_step_site();
+    let host = env.login_host_for(&window, "auto.log");
+    host.start().await.unwrap();
+    let begin = json!({"url": format!("{base}/login"), "username": "tester@example.com", "password": "test-only-pw", "automatic": true});
+    call(&host, "begin", begin).await.unwrap();
+    let at = |step: &'static str| move |s: &Value| s["step"] == step;
+    let status = login_status(&host, "the code page", at("code")).await;
+    assert_eq!(status["hidden"], true);
+    assert_eq!(status["code_refused"], false);
+    assert!(status["message"].as_str().unwrap().contains("authenticator app"));
+    assert_eq!(
+        *posts.lock().unwrap(),
+        ["/login user=tester%40example.com", "/signin/password pass=test-only-pw"]
+    );
+    // A choice the page does not offer is not pressed.
+    assert!(call(&host, "answer", json!({"choice": "Delete account"})).await.is_err());
+
+    call(&host, "answer", json!({"code": "111111"})).await.unwrap();
+    let status = login_status(&host, "the code was refused", at("code")).await;
+    assert_eq!(status["code_refused"], true);
+    assert!(status["message"].as_str().unwrap().starts_with("Wrong code"));
+    call(&host, "answer", json!({"code": "246810"})).await.unwrap();
+
+    // The menu cannot open in the minimized window, but its ways are listed; its "GitHub Mobile" is not taken for a request to look at the phone.
+    let status = login_status(&host, "all ways to sign in", |s: &Value| {
+        s["step"] == "choice" && s["choices"].as_array().is_some_and(|c| c.len() > 2)
+    })
+    .await;
+    assert_eq!(
+        status["choices"],
+        json!(["GitHub Mobile", "Authenticator app", "2FA recovery code"])
+    );
+    call(&host, "answer", json!({"choice": "GitHub Mobile"})).await.unwrap();
+
+    // A menu that opens but never fades in.
+    let mut status = Value::Null;
+    for _ in 0..3 {
+        status = Value::Object(call(&host, "status", json!({})).await.unwrap());
+        if status["step"] == "choice" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(7)).await;
+    }
+    assert_eq!(status["choices"], json!(["More options", "Use my phone"]));
+    call(&host, "answer", json!({"choice": "Use my phone"})).await.unwrap();
+
+    let status = login_status(&host, "the number", at("number")).await;
+    assert_eq!(status["number"], "42");
+    let ways = |s: &Value| s["step"] == "number" && s["choices"] == json!(["Text message"]);
+    login_status(&host, "the opened menu", ways).await;
+    let status = login_status(&host, "signed in", at("done")).await;
+    assert!(!status.to_string().contains("246810") && !status.to_string().contains("test-only-pw"));
+    let done = Value::Object(call(&host, "finish", json!({})).await.unwrap());
+    assert!(done["cookies"].as_array().unwrap().iter().any(|c| c["value"] == "two-step"));
+    call(&host, "show", json!({})).await.unwrap();
+    let status = Value::Object(call(&host, "status", json!({})).await.unwrap());
+    assert_eq!(status["hidden"], false);
+    host.shutdown(10.0).await;
+    assert!(env.browser_processes().is_empty());
+}
+
 // ============================================================================== runner
 
 type TestFn = fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>;
@@ -1788,6 +2089,8 @@ fn run_tests(argv: &[String]) -> i32 {
         test_stale_browser_from_a_crashed_core_is_swept,
         test_real_chromium_reads_pages_and_guards_forms: "needs Chromium",
         test_real_chromium_is_gone_after_a_worker_crash: "needs Chromium",
+        test_real_chromium_signs_in_and_hands_over_the_session: "needs Chromium",
+        test_real_chromium_signs_in_by_itself_and_asks_for_the_second_step: "needs Chromium",
     ];
     let ignored = argv.iter().any(|a| a == "--ignored");
     let include_ignored = argv.iter().any(|a| a == "--include-ignored");

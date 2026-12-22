@@ -67,7 +67,38 @@ impl WorkerCommand {
     }
 }
 
-/// A Chromium to drive: the configured path, a cached headless shell, then Chrome/Chromium.app.
+/// Folders with Chromium builds (`chromium-<build>`, `chromium_headless_shell-<build>`): the app's
+/// own one, which cache cleaners leave alone, then Playwright's download cache.
+const BUILD_ROOTS: [&str; 2] = [
+    "Library/Application Support/LocalAIAssistant/chromium",
+    "Library/Caches/ms-playwright",
+];
+
+/// The builds whose folder name starts with `prefix`, newest first within each root.
+fn builds(home: &Path, prefix: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for root in BUILD_ROOTS {
+        let mut here: Vec<PathBuf> = std::fs::read_dir(home.join(root))
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with(prefix))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // stable sort, like Python's sorted(..., reverse=True) on the key
+        here.sort_by_key(|p| std::cmp::Reverse(build_number(p)));
+        found.extend(here);
+    }
+    found
+}
+
+/// A Chromium to drive: the configured path, a downloaded headless shell, then Chrome/Chromium.app.
 ///
 /// Nothing is downloaded. The configured path comes from the local config file, never over IPC.
 pub fn find_chromium(configured: Option<&str>) -> Option<String> {
@@ -83,27 +114,9 @@ pub fn find_chromium_in(configured: Option<&str>, home: &Path) -> Option<String>
     if let Some(configured) = configured.filter(|c| !c.is_empty()) {
         candidates.push(expand_user(configured, home));
     }
-    let cache = home.join("Library").join("Caches").join("ms-playwright");
-    if cache.is_dir() {
-        let mut shells: Vec<PathBuf> = std::fs::read_dir(&cache)
-            .map(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .map(|e| e.path())
-                    .filter(|p| {
-                        p.file_name()
-                            .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.starts_with("chromium_headless_shell-"))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        // newest build first (stable sort, like Python's sorted(..., reverse=True) on the key)
-        shells.sort_by_key(|p| std::cmp::Reverse(build_number(p)));
-        for shell in shells {
-            candidates.push(shell.join(HEADLESS_SHELL));
-            candidates.push(shell.join(HEADLESS_SHELL_X64));
-        }
+    for shell in builds(home, "chromium_headless_shell-") {
+        candidates.push(shell.join(HEADLESS_SHELL));
+        candidates.push(shell.join(HEADLESS_SHELL_X64));
     }
     candidates.push(PathBuf::from(
         "/Applications/Chromium.app/Contents/MacOS/Chromium",
@@ -111,6 +124,38 @@ pub fn find_chromium_in(configured: Option<&str>, home: &Path) -> Option<String>
     candidates.push(PathBuf::from(
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     ));
+    candidates
+        .into_iter()
+        .find(|c| is_executable_file(c))
+        .map(|c| c.display().to_string())
+}
+
+/// A Chromium that can show a window (for signing in): a cached full build, then
+/// Chromium.app / Google Chrome.app. A headless shell cannot. Nothing is downloaded.
+pub fn find_window_chromium() -> Option<String> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    find_window_chromium_in(&home, Path::new("/Applications"))
+}
+
+/// [`find_window_chromium`] with explicit home and applications folders.
+pub fn find_window_chromium_in(home: &Path, applications: &Path) -> Option<String> {
+    let mut candidates = Vec::new();
+    for build in builds(home, "chromium-") {
+        for arch in ["chrome-mac-arm64", "chrome-mac-x64", "chrome-mac"] {
+            for app in ["Google Chrome for Testing", "Chromium"] {
+                candidates.push(
+                    build
+                        .join(arch)
+                        .join(format!("{app}.app/Contents/MacOS/{app}")),
+                );
+            }
+        }
+    }
+    for app in ["Chromium", "Google Chrome"] {
+        candidates.push(applications.join(format!("{app}.app/Contents/MacOS/{app}")));
+    }
     candidates
         .into_iter()
         .find(|c| is_executable_file(c))
@@ -677,6 +722,34 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn a_window_needs_a_full_chromium() {
+        let home = tempfile::tempdir().unwrap();
+        let apps = home.path().join("Applications");
+        let cache = home.path().join("Library/Caches/ms-playwright");
+        exe(&cache
+            .join("chromium_headless_shell-1200")
+            .join(HEADLESS_SHELL));
+        assert_eq!(find_window_chromium_in(home.path(), &apps), None);
+        exe(&apps.join("Google Chrome.app/Contents/MacOS/Google Chrome"));
+        assert!(find_window_chromium_in(home.path(), &apps)
+            .unwrap()
+            .ends_with("Google Chrome"));
+        exe(&cache.join(
+            "chromium-1243/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+        ));
+        assert!(find_window_chromium_in(home.path(), &apps)
+            .unwrap()
+            .contains("chromium-1243"));
+        exe(&home
+            .path()
+            .join("Library/Application Support/LocalAIAssistant/chromium/chromium-1200")
+            .join("chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"));
+        assert!(find_window_chromium_in(home.path(), &apps)
+            .unwrap()
+            .contains("LocalAIAssistant/chromium/chromium-1200"));
     }
 
     #[test]

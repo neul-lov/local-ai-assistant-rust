@@ -33,6 +33,7 @@ from lai_engines.engines import (
     Engine,
     Finished,
     GenParams,
+    Throttle,
     open_embedder,
     open_engine,
 )
@@ -49,6 +50,13 @@ def clamp_pace(value: object) -> int:
     return max(0, min(MAX_PACE_MS, value))
 
 
+def clamp_duty(value: object) -> int:
+    """The engine's share of the time in percent: an integer, clamped to 5..100; else 100."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 100
+    return max(5, min(100, value))
+
+
 class Worker:
     def __init__(self, event_fd: int) -> None:
         self._out = os.fdopen(event_fd, "w", encoding="utf-8", buffering=1)
@@ -59,6 +67,8 @@ class Worker:
         self._cancel: dict[str, threading.Event] = {}
         #: Pause between generation steps, per running generation (ms; changed by ``pace``).
         self._pace: dict[str, int] = {}
+        #: Share of the time the engine may work, per running generation (percent; ``pace``).
+        self._duty: dict[str, int] = {}
         self._pace_lock = threading.Lock()
         self._engine_lock = threading.Lock()
 
@@ -132,13 +142,21 @@ class Worker:
             traceback.print_exc(file=sys.stderr)
             self.emit({"ev": "count_failed", "id": count_id, "error": f"{type(exc).__name__}: {exc}"[:2000]})
 
+    def _busy(self) -> bool:
+        """Whether a reply is still being made. A thread that has just sent its last event is only
+        about to end: the core may ask for the next reply before it has."""
+        thread = self._gen_thread
+        if thread is not None:
+            thread.join(timeout=0.2)
+        return thread is not None and thread.is_alive()
+
     def generate(self, cmd: dict[str, Any]) -> None:
         gen_id = str(cmd["id"])
         engine = self._engine
         if engine is None:
             self.emit({"ev": "gen_failed", "id": gen_id, "code": "MODEL_NOT_LOADED", "error": "no model"})
             return
-        if self._gen_thread is not None and self._gen_thread.is_alive():
+        if self._busy():
             self.emit({"ev": "gen_failed", "id": gen_id, "code": "CONFLICT", "error": "engine busy"})
             return
         cancel = threading.Event()
@@ -154,16 +172,22 @@ class Worker:
         json_schema = str(schema) if schema else None
         with self._pace_lock:
             self._pace[gen_id] = clamp_pace(cmd.get("pace_ms"))
+            self._duty[gen_id] = clamp_duty(cmd.get("duty_percent"))
+
+        def duty() -> int:
+            with self._pace_lock:
+                return self._duty.get(gen_id, 100)
 
         def run() -> None:
             paused = 0.0
+            throttle = Throttle(duty, cancel.wait)  # a cancel ends a rest at once
             try:
                 with self._engine_lock:
                     # The engines generate lazily: the next step is computed only when the loop
                     # asks for it, so waiting here suspends the engine itself (llama.cpp: no work
                     # at all; MLX: the one step it already queued finishes, then the GPU idles).
                     # The KV cache and the sampler state stay as they are.
-                    for event in engine.generate(messages, params, cancel.is_set, json_schema):
+                    for event in engine.generate(messages, params, cancel.is_set, json_schema, throttle):
                         if isinstance(event, Finished):
                             done: dict[str, Any] = {
                                 "ev": "done",
@@ -174,6 +198,8 @@ class Worker:
                             }
                             if paused > 0:
                                 done["paused_ms"] = round(paused * 1000)
+                            if throttle.rested > 0:
+                                done["rested_ms"] = round(throttle.rested * 1000)
                             self.emit(done)
                         else:
                             self.emit({"ev": "chunk", "id": gen_id, "text": event.text})
@@ -183,6 +209,7 @@ class Worker:
                                 started = time.monotonic()
                                 cancel.wait(pause)  # a cancel ends the pause at once
                                 paused += time.monotonic() - started
+                                throttle.resume()  # the pause was not engine work
             except ContextOverflow as exc:
                 self.emit({"ev": "gen_failed", "id": gen_id, "code": "CONTEXT_OVERFLOW", "error": str(exc)})
             except Exception as exc:  # noqa: BLE001
@@ -194,6 +221,7 @@ class Worker:
                 self._cancel.pop(gen_id, None)
                 with self._pace_lock:
                     self._pace.pop(gen_id, None)
+                    self._duty.pop(gen_id, None)
 
         self._gen_thread = threading.Thread(target=run, name=f"gen-{gen_id[:8]}", daemon=True)
         self._gen_thread.start()
@@ -204,7 +232,7 @@ class Worker:
         if embedder is None:
             self.emit({"ev": "embed_failed", "id": embed_id, "error": "no embedding model"})
             return
-        if self._gen_thread is not None and self._gen_thread.is_alive():
+        if self._busy():
             self.emit({"ev": "embed_failed", "id": embed_id, "error": "engine busy"})
             return
         cancel = threading.Event()
@@ -228,11 +256,12 @@ class Worker:
         self._gen_thread.start()
 
     def pace(self, cmd: dict[str, Any]) -> None:
-        """Change the pause between steps of a running generation (unknown ids are ignored)."""
+        """Change the pause and the duty of a running generation (unknown ids are ignored)."""
         gen_id = str(cmd.get("id"))
         with self._pace_lock:
             if gen_id in self._pace:
                 self._pace[gen_id] = clamp_pace(cmd.get("pace_ms"))
+                self._duty[gen_id] = clamp_duty(cmd.get("duty_percent"))
 
     def cancel(self, cmd: dict[str, Any]) -> None:
         event = self._cancel.get(str(cmd["id"]))

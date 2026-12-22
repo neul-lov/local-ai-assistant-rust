@@ -1574,6 +1574,19 @@
           "minLength": 1,
           "title": "Text",
           "type": "string"
+        },
+        "use_tools": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Let the assistant use tools (web search, apps, ...) for this message when it needs them. Omitted: the chat.tools_enabled setting decides; false never uses tools.",
+          "title": "Use Tools"
         }
       },
       "required": [
@@ -1942,7 +1955,7 @@
       "additionalProperties": false,
       "properties": {
         "context_length": {
-          "default": 8192,
+          "default": 16384,
           "maximum": 262144,
           "minimum": 256,
           "title": "Context Length",
@@ -2012,6 +2025,495 @@
       ],
       "title": "LinkRelation",
       "type": "string"
+    },
+    "LoginRefPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "LoginRefPayload",
+      "type": "object"
+    },
+    "LoginsAnswerPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "choice": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Choice"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "show_window": {
+          "default": false,
+          "title": "Show Window",
+          "type": "boolean"
+        }
+      },
+      "title": "LoginsAnswerPayload",
+      "type": "object"
+    },
+    "LoginsAnswerRequest": {
+      "additionalProperties": false,
+      "description": "``logins.answer``: a verification code or a choice for the page the sign-in waits at, or show its window.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/LoginsAnswerPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "logins.answer",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "LoginsAnswerRequest",
+      "type": "object"
+    },
+    "LoginsDeleteRequest": {
+      "additionalProperties": false,
+      "description": "``logins.delete``: remove a sign-in with its password and session.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/LoginRefPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "logins.delete",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "LoginsDeleteRequest",
+      "type": "object"
+    },
+    "LoginsFinishPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "cancel": {
+          "default": false,
+          "title": "Cancel",
+          "type": "boolean"
+        }
+      },
+      "title": "LoginsFinishPayload",
+      "type": "object"
+    },
+    "LoginsFinishRequest": {
+      "additionalProperties": false,
+      "description": "``logins.finish``: keep the window's session in the Keychain, or cancel.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/LoginsFinishPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "logins.finish",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "LoginsFinishRequest",
+      "type": "object"
+    },
+    "LoginsListRequest": {
+      "additionalProperties": false,
+      "description": "``logins.list``: the saved website sign-ins and the open sign-in window.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/EmptyPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "logins.list",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "LoginsListRequest",
+      "type": "object"
+    },
+    "LoginsSavePayload": {
+      "additionalProperties": false,
+      "description": "``password`` goes to the Keychain only; null keeps the saved one.",
+      "properties": {
+        "agent_access": {
+          "title": "Agent Access",
+          "type": "boolean"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "login_url": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Login Url",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "password": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Password"
+        },
+        "username": {
+          "maxLength": 320,
+          "title": "Username",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "login_url",
+        "username",
+        "agent_access"
+      ],
+      "title": "LoginsSavePayload",
+      "type": "object"
+    },
+    "LoginsSaveRequest": {
+      "additionalProperties": false,
+      "description": "``logins.save``: add or change a website sign-in; the password goes to the Keychain only.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/LoginsSavePayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "logins.save",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "LoginsSaveRequest",
+      "type": "object"
+    },
+    "LoginsSignInRequest": {
+      "additionalProperties": false,
+      "description": "``logins.sign_in``: open the visible sign-in window and fill in the saved user name and password.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/LoginRefPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "logins.sign_in",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "LoginsSignInRequest",
+      "type": "object"
+    },
+    "LoginsSignOutRequest": {
+      "additionalProperties": false,
+      "description": "``logins.sign_out``: forget the saved session (the password stays).",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/LoginRefPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "logins.sign_out",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "LoginsSignOutRequest",
+      "type": "object"
     },
     "MemoryClearRequest": {
       "additionalProperties": false,
@@ -5223,6 +5725,139 @@
       ],
       "title": "UISubscribeRequest",
       "type": "object"
+    },
+    "WebSetKeyPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key"
+        },
+        "provider": {
+          "const": "brave",
+          "title": "Provider",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider"
+      ],
+      "title": "WebSetKeyPayload",
+      "type": "object"
+    },
+    "WebSetKeyRequest": {
+      "additionalProperties": false,
+      "description": "``web.set_key``: save (or with key null remove) the Brave Search API key in the Keychain.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/WebSetKeyPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "web.set_key",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "WebSetKeyRequest",
+      "type": "object"
+    },
+    "WebStatusRequest": {
+      "additionalProperties": false,
+      "description": "``web.status``: whether web search is on, which provider answers, whether a Brave key is saved.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/EmptyPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "web.status",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "WebStatusRequest",
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -5254,6 +5889,13 @@
       "context.consolidate": "#/$defs/ContextConsolidateRequest",
       "context.status": "#/$defs/ContextStatusRequest",
       "dashboard.snapshot": "#/$defs/DashboardSnapshotRequest",
+      "logins.answer": "#/$defs/LoginsAnswerRequest",
+      "logins.delete": "#/$defs/LoginsDeleteRequest",
+      "logins.finish": "#/$defs/LoginsFinishRequest",
+      "logins.list": "#/$defs/LoginsListRequest",
+      "logins.save": "#/$defs/LoginsSaveRequest",
+      "logins.sign_in": "#/$defs/LoginsSignInRequest",
+      "logins.sign_out": "#/$defs/LoginsSignOutRequest",
       "memory.clear": "#/$defs/MemoryClearRequest",
       "memory.delete": "#/$defs/MemoryDeleteRequest",
       "memory.embeddings_status": "#/$defs/MemoryEmbeddingsStatusRequest",
@@ -5296,7 +5938,9 @@
       "tasks.cancel": "#/$defs/TaskCancelRequest",
       "tasks.list": "#/$defs/TasksListRequest",
       "ui.ack": "#/$defs/UIAckRequest",
-      "ui.subscribe": "#/$defs/UISubscribeRequest"
+      "ui.subscribe": "#/$defs/UISubscribeRequest",
+      "web.set_key": "#/$defs/WebSetKeyRequest",
+      "web.status": "#/$defs/WebStatusRequest"
     },
     "propertyName": "type"
   },
@@ -5507,6 +6151,33 @@
     },
     {
       "$ref": "#/$defs/MemoryReindexEmbeddingsRequest"
+    },
+    {
+      "$ref": "#/$defs/WebStatusRequest"
+    },
+    {
+      "$ref": "#/$defs/WebSetKeyRequest"
+    },
+    {
+      "$ref": "#/$defs/LoginsListRequest"
+    },
+    {
+      "$ref": "#/$defs/LoginsSaveRequest"
+    },
+    {
+      "$ref": "#/$defs/LoginsDeleteRequest"
+    },
+    {
+      "$ref": "#/$defs/LoginsSignInRequest"
+    },
+    {
+      "$ref": "#/$defs/LoginsAnswerRequest"
+    },
+    {
+      "$ref": "#/$defs/LoginsFinishRequest"
+    },
+    {
+      "$ref": "#/$defs/LoginsSignOutRequest"
     }
   ],
   "title": "LocalAIAssistant IPC v1 client->server message"

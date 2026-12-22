@@ -22,31 +22,31 @@ enum TaskEditorMode: Identifiable {
 }
 
 func schedulerKindTitle(_ kind: String, kinds: [TaskKindInfo] = []) -> String {
-    if let match = kinds.first(where: { $0.id == kind }) { return match.title }
+    if let match = kinds.first(where: { $0.id == kind }) { return coreText(match.title) }
     switch kind {
-    case "agent_goal": return "Agent goal"
-    case "backup": return "Database backup"
-    case "reminder": return "Reminder"
+    case "agent_goal": return L("Agent goal")
+    case "backup": return L("Database backup")
+    case "reminder": return L("Reminder")
     default: return kind
     }
 }
 
 func describeInterval(_ seconds: Int) -> String {
-    if seconds % 86400 == 0 { return seconds == 86400 ? "day" : "\(seconds / 86400) days" }
-    if seconds % 3600 == 0 { return "\(seconds / 3600) h" }
-    if seconds % 60 == 0 { return "\(seconds / 60) min" }
-    return "\(seconds) s"
+    if seconds % 86400 == 0 { return seconds == 86400 ? L("day") : L("\(seconds / 86400) days") }
+    if seconds % 3600 == 0 { return L("\(seconds / 3600) h") }
+    if seconds % 60 == 0 { return L("\(seconds / 60) min") }
+    return L("\(seconds) s")
 }
 
 func describeTrigger(_ trigger: TaskTrigger) -> String {
     if let at = trigger.runAt {
-        return "Once at \(at.formatted(date: .abbreviated, time: .shortened))"
+        return L("Once at \(at.shown(date: .abbreviated, time: .shortened))")
     }
     if let seconds = trigger.intervalSeconds {
-        return "Every \(describeInterval(seconds))"
+        return L("Every \(describeInterval(seconds))")
     }
     if let cron = trigger.cron {
-        return "Cron “\(cron)” (\(trigger.timezone))"
+        return L("Cron “\(cron)” (\(trigger.timezone))")
     }
     return "—"
 }
@@ -55,14 +55,14 @@ func describeResult(_ value: JSONValue) -> String {
     switch value {
     case .null: return "—"
     case .string(let s): return s
-    case .bool(let b): return b ? "yes" : "no"
+    case .bool(let b): return b ? L("yes") : L("no")
     case .number(let n): return n.rounded() == n ? String(Int(n)) : String(n)
-    case .array(let a): return "\(a.count) item(s)"
+    case .array(let a): return L("\(a.count) item(s)")
     case .object(let o):
         if let answer = o["answer"]?.stringValue, !answer.isEmpty { return answer }
-        if o["notified"]?.boolValue == true { return "Notification posted" }
+        if o["notified"]?.boolValue == true { return L("Notification posted") }
         if let path = o["path"]?.stringValue { return path }
-        if let title = o["title"]?.stringValue, o["note_id"] != nil { return "Note “\(title)”" }
+        if let title = o["title"]?.stringValue, o["note_id"] != nil { return L("Note “\(title)”") }
         return o.keys.sorted().map { "\($0): \(describeResult(o[$0] ?? .null))" }.joined(separator: ", ")
     }
 }
@@ -78,25 +78,25 @@ struct ScheduledTasksTab: View {
     var body: some View {
         Form {
             Section {
-                SettingToggle(state: state, key: "scheduler.enabled", title: "Run scheduled tasks")
-                SettingInt(state: state, key: "scheduler.max_concurrent_tasks", title: "At the same time", range: 1...4)
-                SettingToggle(state: state, key: "scheduler.run_on_battery", title: "Run on battery power")
+                SettingToggle(state: state, key: "scheduler.enabled", title: L("Run scheduled tasks"))
+                SettingInt(state: state, key: "scheduler.max_concurrent_tasks", title: L("At the same time"), range: 1...4)
+                SettingToggle(state: state, key: "scheduler.run_on_battery", title: L("Run on battery power"))
             } footer: {
-                Text("When off, scheduling stops but tasks are kept. On battery power with “Run on battery power” off, repeating tasks record the slot as skipped and move on, and one-shot tasks wait until the Mac is on power or they expire. Tasks running now are in the dashboard.")
+                Text(L("When off, scheduling stops but tasks are kept. On battery power with “Run on battery power” off, repeating tasks record the slot as skipped and move on, and one-shot tasks wait until the Mac is on power or they expire. Tasks running now are in the dashboard."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
                 HStack {
-                    Text("Your tasks").font(.headline)
+                    Text(L("Your tasks")).font(.headline)
                     Spacer()
                     Button {
                         editor = .create
                     } label: {
-                        Label("New task", systemImage: "plus")
+                        Label(L("New task"), systemImage: "plus")
                     }
                 }
                 if state.schedulerTasks.isEmpty {
-                    Text("No scheduled tasks yet. Create a reminder, a database backup, or an agent goal that runs once or on a schedule.")
+                    Text(L("No scheduled tasks yet. Create a reminder, a database backup, or an agent goal that runs once or on a schedule."))
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 ForEach(state.schedulerTasks) { task in
@@ -120,21 +120,21 @@ struct ScheduledTasksTab: View {
             TaskRunsSheet(state: state, task: task)
         }
         .confirmationDialog(
-            "Cancel this task?",
+            L("Cancel this task?"),
             isPresented: Binding(
                 get: { taskToCancel != nil },
                 set: { if !$0 { taskToCancel = nil } }
             )
         ) {
-            Button("Cancel task", role: .destructive) {
+            Button(L("Cancel task"), role: .destructive) {
                 if let task = taskToCancel {
                     Task { _ = await state.cancelScheduledTask(task.id) }
                 }
                 taskToCancel = nil
             }
-            Button("Keep", role: .cancel) { taskToCancel = nil }
+            Button(L("Keep"), role: .cancel) { taskToCancel = nil }
         } message: {
-            Text("“\(taskToCancel?.spec.name ?? "")” will not run again and a run in progress is stopped. This cannot be undone.")
+            Text(L("“\(taskToCancel?.spec.name ?? "")” will not run again and a run in progress is stopped. This cannot be undone."))
         }
     }
 }
@@ -147,8 +147,8 @@ private struct ScheduledTaskRow: View {
     let onCancel: () -> Void
 
     private var statusText: String {
-        if task.paused { return "Paused" }
-        return task.status.rawValue.replacingOccurrences(of: "_", with: " ")
+        if task.paused { return L("Paused") }
+        return stateText(task.status.rawValue)
     }
 
     private var statusColor: Color {
@@ -168,23 +168,23 @@ private struct ScheduledTaskRow: View {
                 Spacer()
                 Text(statusText.capitalized).font(.caption).foregroundStyle(statusColor)
             }
-            Text("\(schedulerKindTitle(task.spec.kind, kinds: state.schedulerKinds)) · \(describeTrigger(task.spec.trigger)) · priority \(task.spec.priority)")
+            Text(L("\(schedulerKindTitle(task.spec.kind, kinds: state.schedulerKinds)) · \(describeTrigger(task.spec.trigger)) · priority \(task.spec.priority)"))
                 .font(.caption).foregroundStyle(.secondary)
             Text(nextRunLine).font(.caption).foregroundStyle(.secondary)
             if let error = task.lastError {
-                Text("Last error: \(error)").font(.caption).foregroundStyle(.red).lineLimit(2)
+                Text(L("Last error: \(coreText(error))")).font(.caption).foregroundStyle(.red).lineLimit(2)
             }
             HStack {
                 if task.status != .cancelled {
-                    Button(task.paused ? "Resume" : "Pause") {
+                    Button(task.paused ? L("Resume") : L("Pause")) {
                         Task { _ = await state.setScheduledTaskPaused(task, paused: !task.paused) }
                     }
-                    Button("Edit", action: onEdit)
+                    Button(L("Edit"), action: onEdit)
                 }
-                Button("Runs", action: onRuns)
+                Button(L("Runs"), action: onRuns)
                 Spacer()
                 if task.status != .cancelled {
-                    Button("Cancel", role: .destructive, action: onCancel)
+                    Button(L("Cancel"), role: .destructive, action: onCancel)
                 }
             }
             .buttonStyle(.borderless)
@@ -195,12 +195,12 @@ private struct ScheduledTaskRow: View {
     private var nextRunLine: String {
         var parts: [String] = []
         if let next = task.nextRunAt, task.status != .cancelled && !task.paused {
-            parts.append("Next: \(next.formatted(date: .abbreviated, time: .shortened))")
+            parts.append(L("Next: \(next.shown(date: .abbreviated, time: .shortened))"))
         }
         if let last = task.lastRunAt {
-            parts.append("Last: \(last.formatted(date: .abbreviated, time: .shortened))")
+            parts.append(L("Last: \(last.shown(date: .abbreviated, time: .shortened))"))
         }
-        parts.append("Runs: \(task.runCount)")
+        parts.append(L("Runs: \(task.runCount)"))
         return parts.joined(separator: " · ")
     }
 }
@@ -208,11 +208,16 @@ private struct ScheduledTaskRow: View {
 // MARK: - Editor draft
 
 private enum TriggerKind: String, CaseIterable, Identifiable {
-    case once = "Once"
-    case interval = "Every interval"
-    case cron = "Cron"
+    case once, interval, cron
 
     var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .once: L("Once")
+        case .interval: L("Every interval")
+        case .cron: L("Cron")
+        }
+    }
 }
 
 private struct DraftError: Error {
@@ -300,20 +305,20 @@ private struct TaskDraft {
     func trigger() throws -> TaskTrigger {
         switch triggerKind {
         case .once:
-            guard runAt > Date() else { throw DraftError(message: "Pick a time in the future.") }
+            guard runAt > Date() else { throw DraftError(message: L("Pick a time in the future.")) }
             return TaskTrigger(runAt: runAt)
         case .interval:
             guard (1...31_536_000).contains(intervalSeconds) else {
-                throw DraftError(message: "Interval must be between 1 second and 1 year.")
+                throw DraftError(message: L("Interval must be between 1 second and 1 year."))
             }
             return TaskTrigger(intervalSeconds: intervalSeconds)
         case .cron:
             let parts = cron.split(whereSeparator: { $0.isWhitespace })
             guard parts.count == 5 else {
-                throw DraftError(message: "A cron expression needs 5 fields: minute hour day-of-month month day-of-week.")
+                throw DraftError(message: L("A cron expression needs 5 fields: minute hour day-of-month month day-of-week."))
             }
             guard !timezone.trimmingCharacters(in: .whitespaces).isEmpty else {
-                throw DraftError(message: "Enter an IANA time zone such as Asia/Seoul.")
+                throw DraftError(message: L("Enter an IANA time zone such as Asia/Seoul."))
             }
             return TaskTrigger(cron: cron.trimmingCharacters(in: .whitespaces), timezone: timezone.trimmingCharacters(in: .whitespaces))
         }
@@ -323,19 +328,19 @@ private struct TaskDraft {
         switch kind {
         case "reminder":
             let title = reminderTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !title.isEmpty else { throw DraftError(message: "Enter a reminder title.") }
-            guard title.count <= 200 else { throw DraftError(message: "The title must be at most 200 characters.") }
-            guard reminderBody.count <= 1000 else { throw DraftError(message: "The body must be at most 1000 characters.") }
+            guard !title.isEmpty else { throw DraftError(message: L("Enter a reminder title.")) }
+            guard title.count <= 200 else { throw DraftError(message: L("The title must be at most 200 characters.")) }
+            guard reminderBody.count <= 1000 else { throw DraftError(message: L("The body must be at most 1000 characters.")) }
             return ["title": .string(title), "body": .string(reminderBody)]
         case "agent_goal":
             let trimmed = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { throw DraftError(message: "Enter the goal for the agent task.") }
-            guard trimmed.count <= 4000 else { throw DraftError(message: "The goal must be at most 4000 characters.") }
+            guard !trimmed.isEmpty else { throw DraftError(message: L("Enter the goal for the agent task.")) }
+            guard trimmed.count <= 4000 else { throw DraftError(message: L("The goal must be at most 4000 characters.")) }
             var args: [String: JSONValue] = ["goal": .string(trimmed)]
             let session = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
             if !session.isEmpty {
                 guard UUID(uuidString: session) != nil else {
-                    throw DraftError(message: "The session id must be a UUID, or left empty.")
+                    throw DraftError(message: L("The session id must be a UUID, or left empty."))
                 }
                 args["session_id"] = .string(session.lowercased())
             }
@@ -344,12 +349,12 @@ private struct TaskDraft {
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty }
             if !tools.isEmpty {
-                guard tools.count <= 32 else { throw DraftError(message: "List at most 32 tools.") }
+                guard tools.count <= 32 else { throw DraftError(message: L("List at most 32 tools.")) }
                 args["allowed_tools"] = .array(tools.map { .string($0) })
             }
             if limitSteps {
                 guard (1...100).contains(maxSteps) else {
-                    throw DraftError(message: "Steps must be between 1 and 100.")
+                    throw DraftError(message: L("Steps must be between 1 and 100."))
                 }
                 args["max_steps"] = .number(Double(maxSteps))
             }
@@ -357,18 +362,18 @@ private struct TaskDraft {
         case "backup":
             return [:]
         default:
-            throw DraftError(message: "Choose a task kind.")
+            throw DraftError(message: L("Choose a task kind."))
         }
     }
 
     func spec() throws -> TaskSpec {
         guard !trimmedName.isEmpty, trimmedName.count <= 128 else {
-            throw DraftError(message: "Enter a name (at most 128 characters).")
+            throw DraftError(message: L("Enter a name (at most 128 characters)."))
         }
-        guard (1...5).contains(priority) else { throw DraftError(message: "Priority must be 1–5.") }
-        guard (1...5).contains(maxAttempts) else { throw DraftError(message: "Attempts must be 1–5.") }
-        guard (0...86_400).contains(backoffSeconds) else { throw DraftError(message: "Backoff must be 0–86400 seconds.") }
-        guard maxRuntimeSeconds > 0 else { throw DraftError(message: "The runtime limit must be positive.") }
+        guard (1...5).contains(priority) else { throw DraftError(message: L("Priority must be 1–5.")) }
+        guard (1...5).contains(maxAttempts) else { throw DraftError(message: L("Attempts must be 1–5.")) }
+        guard (0...86_400).contains(backoffSeconds) else { throw DraftError(message: L("Backoff must be 0–86400 seconds.")) }
+        guard maxRuntimeSeconds > 0 else { throw DraftError(message: L("The runtime limit must be positive.")) }
         let key = idempotencyKey.trimmingCharacters(in: .whitespacesAndNewlines)
         return TaskSpec(
             name: trimmedName,
@@ -430,22 +435,22 @@ private struct TaskEditorSheet: View {
 
     private var kindOptions: [(id: String, title: String)] {
         if state.schedulerKinds.isEmpty {
-            return [("reminder", "Reminder"), ("backup", "Database backup"), ("agent_goal", "Agent goal")]
+            return ["reminder", "backup", "agent_goal"].map { ($0, schedulerKindTitle($0)) }
         }
-        return state.schedulerKinds.map { ($0.id, $0.title) }
+        return state.schedulerKinds.map { ($0.id, coreText($0.title)) }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(editingTaskID == nil ? "New scheduled task" : "Edit scheduled task").font(.title3.bold())
+                Text(editingTaskID == nil ? L("New scheduled task") : L("Edit scheduled task")).font(.title3.bold())
                 Spacer()
             }
             .padding([.horizontal, .top], 16)
             Form {
-                Section("Task") {
-                    TextField("Name", text: $draft.name)
-                    Picker("Kind", selection: $draft.kind) {
+                Section(L("Task")) {
+                    TextField(L("Name"), text: $draft.name)
+                    Picker(L("Kind"), selection: $draft.kind) {
                         ForEach(kindOptions, id: \.id) { option in
                             Text(option.title).tag(option.id)
                         }
@@ -454,33 +459,33 @@ private struct TaskEditorSheet: View {
                     kindFields
                 }
                 Section {
-                    Picker("Runs", selection: $draft.triggerKind) {
+                    Picker(L("Runs"), selection: $draft.triggerKind) {
                         ForEach(TriggerKind.allCases) { kind in
-                            Text(kind.rawValue).tag(kind)
+                            Text(kind.title).tag(kind)
                         }
                     }
                     .pickerStyle(.segmented)
                     triggerFields
                 } header: {
-                    Text("When")
+                    Text(L("When"))
                 } footer: {
-                    Text("Missed slots are not replayed: after a restart or a long sleep the next occurrence after now runs. A slot that already ran is never run twice.")
+                    Text(L("Missed slots are not replayed: after a restart or a long sleep the next occurrence after now runs. A slot that already ran is never run twice."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Section("Options") {
-                    Picker("Priority", selection: $draft.priority) {
+                Section(L("Options")) {
+                    Picker(L("Priority"), selection: $draft.priority) {
                         ForEach(1...5, id: \.self) { value in Text("\(value)").tag(value) }
                     }
-                    Toggle("Start paused", isOn: $draft.paused)
-                    Toggle("Expires", isOn: $draft.expiresOn)
+                    Toggle(L("Start paused"), isOn: $draft.paused)
+                    Toggle(L("Expires"), isOn: $draft.expiresOn)
                     if draft.expiresOn {
-                        DatePicker("Expires at", selection: $draft.expiresAt, displayedComponents: [.date, .hourAndMinute])
+                        DatePicker(L("Expires at"), selection: $draft.expiresAt, displayedComponents: [.date, .hourAndMinute])
                     }
-                    Stepper("Attempts: \(draft.maxAttempts)", value: $draft.maxAttempts, in: 1...5)
-                    Stepper("Wait between attempts: \(draft.backoffSeconds) s", value: $draft.backoffSeconds, in: 0...3600, step: 10)
-                    Stepper("Runtime limit: \(draft.maxRuntimeSeconds) s", value: $draft.maxRuntimeSeconds, in: 5...86_400, step: 5)
+                    Stepper(L("Attempts: \(draft.maxAttempts)"), value: $draft.maxAttempts, in: 1...5)
+                    Stepper(L("Wait between attempts: \(draft.backoffSeconds) s"), value: $draft.backoffSeconds, in: 0...3600, step: 10)
+                    Stepper(L("Runtime limit: \(draft.maxRuntimeSeconds) s"), value: $draft.maxRuntimeSeconds, in: 5...86_400, step: 5)
                     if editingTaskID == nil {
-                        TextField("Idempotency key (optional)", text: $draft.idempotencyKey)
+                        TextField(L("Idempotency key (optional)"), text: $draft.idempotencyKey)
                     }
                 }
                 if let error {
@@ -492,8 +497,8 @@ private struct TaskEditorSheet: View {
             .formStyle(.grouped)
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }
-                Button(saving ? "Saving…" : "Save") { save() }
+                Button(L("Cancel")) { dismiss() }
+                Button(saving ? L("Saving…") : L("Save")) { save() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(saving || draft.trimmedName.isEmpty)
             }
@@ -506,25 +511,25 @@ private struct TaskEditorSheet: View {
     private var kindFields: some View {
         switch draft.kind {
         case "reminder":
-            TextField("Reminder title", text: $draft.reminderTitle)
-            TextField("Body (optional)", text: $draft.reminderBody, axis: .vertical).lineLimit(2...4)
-            Text("Shown as a notification in the app at the scheduled time.")
+            TextField(L("Reminder title"), text: $draft.reminderTitle)
+            TextField(L("Body (optional)"), text: $draft.reminderBody, axis: .vertical).lineLimit(2...4)
+            Text(L("Shown as a notification in the app at the scheduled time."))
                 .font(.caption).foregroundStyle(.secondary)
         case "agent_goal":
-            TextField("Goal", text: $draft.goal, axis: .vertical).lineLimit(2...5)
-            Text("The agent runs this on its own. Any tool with side effects still asks for your approval; a scheduled task cannot approve anything by itself, so those steps fail safely.")
+            TextField(L("Goal"), text: $draft.goal, axis: .vertical).lineLimit(2...5)
+            Text(L("The agent runs this on its own. Any tool with side effects still asks for your approval; a scheduled task cannot approve anything by itself, so those steps fail safely."))
                 .font(.caption).foregroundStyle(.secondary)
-            TextField("Session id (optional UUID)", text: $draft.sessionID)
-            TextField("Allowed tools, comma separated (optional)", text: $draft.allowedTools)
-            Toggle("Limit steps", isOn: $draft.limitSteps)
+            TextField(L("Session id (optional UUID)"), text: $draft.sessionID)
+            TextField(L("Allowed tools, comma separated (optional)"), text: $draft.allowedTools)
+            Toggle(L("Limit steps"), isOn: $draft.limitSteps)
             if draft.limitSteps {
-                Stepper("Max steps: \(draft.maxSteps)", value: $draft.maxSteps, in: 1...100)
+                Stepper(L("Max steps: \(draft.maxSteps)"), value: $draft.maxSteps, in: 1...100)
             }
         case "backup":
-            Text("Creates a verified backup of the assistant's SQLite database. No options.")
+            Text(L("Creates a verified backup of the assistant's SQLite database. No options."))
                 .font(.caption).foregroundStyle(.secondary)
         default:
-            Text("Unknown task kind.").foregroundStyle(.red)
+            Text(L("Unknown task kind.")).foregroundStyle(.red)
         }
     }
 
@@ -532,15 +537,15 @@ private struct TaskEditorSheet: View {
     private var triggerFields: some View {
         switch draft.triggerKind {
         case .once:
-            DatePicker("Run at", selection: $draft.runAt, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+            DatePicker(L("Run at"), selection: $draft.runAt, in: Date()..., displayedComponents: [.date, .hourAndMinute])
         case .interval:
-            Stepper("Every \(describeInterval(draft.intervalSeconds)) (\(draft.intervalSeconds) s)", value: $draft.intervalSeconds, in: 1...31_536_000, step: 60)
-            Text("Fixed cadence measured from each run's slot; missed slots are skipped, not replayed.")
+            Stepper(L("Every \(describeInterval(draft.intervalSeconds)) (\(draft.intervalSeconds) s)"), value: $draft.intervalSeconds, in: 1...31_536_000, step: 60)
+            Text(L("Fixed cadence measured from each run's slot; missed slots are skipped, not replayed."))
                 .font(.caption).foregroundStyle(.secondary)
         case .cron:
-            TextField("Cron (minute hour day-of-month month day-of-week)", text: $draft.cron)
-            TextField("Time zone (IANA, e.g. Asia/Seoul)", text: $draft.timezone)
-            Text("Example: “0 7 * * 1-5” runs at 07:00 on weekdays.")
+            TextField(L("Cron (minute hour day-of-month month day-of-week)"), text: $draft.cron)
+            TextField(L("Time zone (IANA, e.g. Asia/Seoul)"), text: $draft.timezone)
+            Text(L("Example: “0 7 * * 1-5” runs at 07:00 on weekdays."))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -557,7 +562,7 @@ private struct TaskEditorSheet: View {
                         onSaved()
                         dismiss()
                     } else {
-                        error = state.lastError ?? "Could not save the task."
+                        error = state.lastError ?? L("Could not save the task.")
                     }
                     saving = false
                 }
@@ -567,7 +572,7 @@ private struct TaskEditorSheet: View {
                 Task {
                     let saved = await state.createScheduledTask(spec)
                     if saved == nil {
-                        error = state.lastError ?? "Could not create the task."
+                        error = state.lastError ?? L("Could not create the task.")
                     } else {
                         onSaved()
                         dismiss()
@@ -596,37 +601,37 @@ private struct TaskRunsSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Run history").font(.title3.bold())
+                    Text(L("Run history")).font(.title3.bold())
                     Text(task.spec.name).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Refresh") { Task { await load() } }
-                Button("Close") { dismiss() }
+                Button(L("Refresh")) { Task { await load() } }
+                Button(L("Close")) { dismiss() }
             }
             .padding(16)
             Divider()
             if loading {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if runs.isEmpty {
-                Text("This task has not run yet.").foregroundStyle(.secondary)
+                Text(L("This task has not run yet.")).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(runs) { run in
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
-                            Text(run.status.rawValue.capitalized).font(.callout.bold())
+                            Text(stateText(run.status.rawValue).capitalized).font(.callout.bold())
                                 .foregroundStyle(color(for: run.status))
                             Spacer()
-                            Text("Attempt \(run.attempt)").font(.caption).foregroundStyle(.secondary)
+                            Text(L("Attempt \(run.attempt)")).font(.caption).foregroundStyle(.secondary)
                         }
-                        Text("Slot \(run.scheduledFor.formatted(date: .abbreviated, time: .standard)) · started \(run.startedAt.formatted(date: .omitted, time: .standard))")
+                        Text(L("Slot \(run.scheduledFor.shown(date: .abbreviated, time: .standard)) · started \(run.startedAt.shown(date: .omitted, time: .standard))"))
                             .font(.caption).foregroundStyle(.secondary)
                         if let finished = run.finishedAt {
                             let seconds = max(0, finished.timeIntervalSince(run.startedAt))
-                            Text("Finished in \(String(format: "%.1f", seconds)) s").font(.caption).foregroundStyle(.secondary)
+                            Text(L("Finished in \(String(format: "%.1f", seconds)) s")).font(.caption).foregroundStyle(.secondary)
                         }
                         if let error = run.error {
-                            Text(error).font(.caption).foregroundStyle(.red)
+                            Text(coreText(error)).font(.caption).foregroundStyle(.red)
                         }
                         let summary = describeResult(run.result)
                         if summary != "—" {
@@ -667,83 +672,83 @@ struct AutomationTab: View {
         Form {
             Section {
                 if let status = state.automationStatus {
-                    LabeledContent("Helper", value: helperText(status))
-                    LabeledContent("Allowed actions", value: "\(status.adapterCount)")
-                    LabeledContent("User activity", value: activityText(status))
+                    LabeledContent(L("Helper"), value: helperText(status))
+                    LabeledContent(L("Allowed actions"), value: "\(status.adapterCount)")
+                    LabeledContent(L("User activity"), value: activityText(status))
                     if status.pausedForUser {
-                        Label("Paused: you are using the keyboard or mouse", systemImage: "pause.circle")
+                        Label(L("Paused: you are using the keyboard or mouse"), systemImage: "pause.circle")
                             .foregroundStyle(.orange)
                     }
                     if let error = status.lastError {
-                        Text(error).font(.caption).foregroundStyle(.red)
+                        Text(coreText(error)).font(.caption).foregroundStyle(.red)
                     }
                 } else {
-                    Text("Checking…").foregroundStyle(.secondary)
+                    Text(L("Checking…")).foregroundStyle(.secondary)
                 }
-                Button("Refresh") { Task { await state.refreshAutomation() } }
+                Button(L("Refresh")) { Task { await state.refreshAutomation() } }
             } header: {
-                Text("Computer control")
+                Text(L("Computer control"))
             } footer: {
-                Text("Automation waits until you have been idle for a moment before any action. While you type or move the mouse it pauses, and if you keep going the action is refused with USER_ACTIVE — nothing runs. It is also paused while the Mac sleeps.")
+                Text(L("Automation waits until you have been idle for a moment before any action. While you type or move the mouse it pauses, and if you keep going the action is refused with USER_ACTIVE — nothing runs. It is also paused while the Mac sleeps."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
                 if let status = state.automationStatus {
                     permissionRow(
-                        title: "Accessibility (read idle time only)",
+                        title: L("Accessibility (read idle time only)"),
                         granted: status.permissionState.accessibility,
                         target: "accessibility"
                     )
                     permissionRow(
-                        title: "Automation for Notes",
+                        title: L("Automation for Notes"),
                         granted: status.permissionState.automationTargets.contains("com.apple.Notes"),
                         target: "com.apple.Notes"
                     )
-                    Text("Accessibility is only used to read how many seconds ago you last touched the keyboard or mouse. Nothing is typed, clicked, recorded, or sent to the model.")
+                    Text(L("Accessibility is only used to read how many seconds ago you last touched the keyboard or mouse. Nothing is typed, clicked, recorded, or sent to the model."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             } header: {
-                Text("macOS permissions")
+                Text(L("macOS permissions"))
             }
             Section {
                 if state.automationAdapters.isEmpty {
-                    Text("Loading the allowlist…").foregroundStyle(.secondary)
+                    Text(L("Loading the allowlist…")).foregroundStyle(.secondary)
                 }
                 ForEach(state.automationAdapters) { adapter in
                     VStack(alignment: .leading, spacing: 2) {
-                        Label(adapter.title, systemImage: icon(for: adapter.id))
-                        Text(adapter.description).font(.caption).foregroundStyle(.secondary)
-                        Text(adapter.id.rawValue + (adapter.requiresPermission.map { " · needs \($0)" } ?? ""))
+                        Label(coreText(adapter.title), systemImage: icon(for: adapter.id))
+                        Text(coreText(adapter.description)).font(.caption).foregroundStyle(.secondary)
+                        Text(adapter.id.rawValue + (adapter.requiresPermission.map { " · " + L("needs \($0)") } ?? ""))
                             .font(.caption2.monospaced()).foregroundStyle(.secondary)
                     }
                 }
-                Text("There is no arbitrary script, shell or synthetic-input action. Agent tasks must get your approval before any action runs: open_app and create_note per app, and run_shortcut with a fresh confirmation every single time (a shortcut can do anything).")
+                Text(L("There is no arbitrary script, shell or synthetic-input action. Agent tasks must get your approval before any action runs: open_app and create_note per app, and run_shortcut with a fresh confirmation every single time (a shortcut can do anything)."))
                     .font(.caption).foregroundStyle(.secondary)
             } header: {
-                Text("Allowlisted actions")
+                Text(L("Allowlisted actions"))
             }
             Section {
                 if let status = state.automationStatus {
                     if status.shortcuts.isEmpty {
-                        Text("No shortcuts found").foregroundStyle(.secondary)
+                        Text(L("No shortcuts found")).foregroundStyle(.secondary)
                     } else {
                         ForEach(status.shortcuts) { shortcut in
                             Text(shortcut.name)
                         }
                     }
-                    LabeledContent("Apps listed for open_app", value: "\(status.apps.count)")
+                    LabeledContent(L("Apps listed for open_app"), value: "\(status.apps.count)")
                 }
             } header: {
-                Text("Shortcuts and apps")
+                Text(L("Shortcuts and apps"))
             } footer: {
-                Text("Shortcuts are listed read-only. A shortcut only runs after the agent asks you to confirm that exact run.")
+                Text(L("Shortcuts are listed read-only. A shortcut only runs after the agent asks you to confirm that exact run."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
-                Text("The idle pause before an action (user_pause_seconds, default 2 s) and how long it waits for you to stop (max_wait_for_idle_seconds, default 20 s) are set in the [automation] section of config.toml.")
+                Text(L("The idle pause before an action (user_pause_seconds, default 2 s) and how long it waits for you to stop (max_wait_for_idle_seconds, default 20 s) are set in the [automation] section of config.toml."))
                     .font(.caption).foregroundStyle(.secondary)
             } header: {
-                Text("Config file")
+                Text(L("Config file"))
             }
         }
         .formStyle(.grouped)
@@ -754,14 +759,14 @@ struct AutomationTab: View {
     }
 
     private func helperText(_ status: AutomationStatus) -> String {
-        if !status.available { return "Not found" }
-        return status.helperRunning ? "Running" : "Ready (starts on demand)"
+        if !status.available { return L("Not found") }
+        return status.helperRunning ? L("Running") : L("Ready (starts on demand)")
     }
 
     private func activityText(_ status: AutomationStatus) -> String {
-        guard let idle = status.idleSeconds else { return status.available ? "Unknown" : "—" }
-        let idleText = idle >= 60 ? "\(Int(idle / 60)) min ago" : "\(Int(idle)) s ago"
-        return "Last input \(idleText)" + (status.userActive ? " · active" : " · idle")
+        guard let idle = status.idleSeconds else { return status.available ? L("Unknown") : "—" }
+        let idleText = idle >= 60 ? L("\(Int(idle / 60)) min ago") : L("\(Int(idle)) s ago")
+        return L("Last input \(idleText)") + " · " + (status.userActive ? L("active") : L("idle"))
     }
 
     private func icon(for action: AutomationActionId) -> String {
@@ -779,9 +784,9 @@ struct AutomationTab: View {
             Text(title)
             Spacer()
             if granted {
-                Text("Granted").font(.caption).foregroundStyle(.secondary)
+                Text(L("Granted")).font(.caption).foregroundStyle(.secondary)
             } else {
-                Button("Request") {
+                Button(L("Request")) {
                     Task { _ = await state.requestAutomationPermission(target) }
                 }
             }

@@ -153,9 +153,9 @@ public enum AppearanceSetting: String, CaseIterable, Sendable {
 
     public var label: String {
         switch self {
-        case .system: "System"
-        case .light: "Light"
-        case .dark: "Dark"
+        case .system: L("System")
+        case .light: L("Light")
+        case .dark: L("Dark")
         }
     }
 
@@ -191,13 +191,13 @@ public enum LoginItem {
     public static var isBundled: Bool { Bundle.main.bundleURL.pathExtension == "app" }
 
     public static var status: String {
-        guard isBundled else { return "Available when running the installed app bundle" }
+        guard isBundled else { return L("Available when running the installed app bundle") }
         switch SMAppService.mainApp.status {
-        case .enabled: return "Enabled"
-        case .notRegistered: return "Off"
-        case .requiresApproval: return "Waiting for approval in System Settings › General › Login Items"
-        case .notFound: return "App bundle not found by the system"
-        @unknown default: return "Unknown"
+        case .enabled: return L("Enabled")
+        case .notRegistered: return L("Off")
+        case .requiresApproval: return L("Waiting for approval in System Settings › General › Login Items")
+        case .notFound: return L("App bundle not found by the system")
+        @unknown default: return L("Unknown")
         }
     }
 
@@ -288,6 +288,9 @@ public enum CoreAgent {
 public enum Bytes {
     public static func format(_ bytes: Int?) -> String {
         guard let bytes else { return "–" }
-        return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .decimal)
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .decimal
+        formatter.allowsNonnumericFormatting = false // "0 KB", not "Zero KB"
+        return formatter.string(fromByteCount: Int64(bytes))
     }
 }

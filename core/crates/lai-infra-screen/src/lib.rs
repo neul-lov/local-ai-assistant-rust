@@ -252,7 +252,7 @@ fn helper_error(error: &Value) -> LaiError {
         "permission_denied" | "accessibility_required" => LaiError::permission_denied(message),
         "not_found" => LaiError::not_found(message),
         "unavailable" => LaiError::automation_unavailable(message),
-        "invalid" => LaiError::validation(message),
+        "invalid" | "refused" | "stale" | "unsupported" => LaiError::validation(message),
         "timeout" => LaiError::timeout(message),
         _ => LaiError::internal(message),
     };

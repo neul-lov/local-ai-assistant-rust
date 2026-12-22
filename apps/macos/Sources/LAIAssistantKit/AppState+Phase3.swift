@@ -25,6 +25,30 @@ extension AppState {
         return session
     }
 
+    /// Permanently erases a conversation: its messages, its agent tasks and the memories that came
+    /// only from it. The current one is replaced by an empty chat.
+    @discardableResult
+    public func deleteSession(_ id: UUID) async -> Bool {
+        let current = id == sessionID
+        guard await deleteMemory(target: .session, id: id.uuidString, reason: "deleted by the user") != nil else {
+            if current { await switchSession(id) }
+            return false
+        }
+        if current { await startEmptySession() }
+        return true
+    }
+
+    /// Erases every conversation; long-term memories with another source stay.
+    public func deleteAllSessions() async {
+        await forgetCurrentSession()
+        await refreshSessions()
+        while let next = sessions.first {
+            guard await deleteMemory(target: .session, id: next.id.uuidString, reason: "deleted by the user") != nil else { break }
+            if sessions.contains(where: { $0.id == next.id }) { break } // no progress
+        }
+        await startEmptySession()
+    }
+
     public var currentSession: ChatSessionInfo? { sessions.first { $0.id == sessionID } }
 
     // MARK: context
@@ -38,7 +62,7 @@ extension AppState {
         } catch CoreClientError.remote(let remote) where remote.code == .notFound || remote.code == .conflict {
             contextStatus = nil  // no model loaded yet, or the session is gone
         } catch {
-            lastError = Self.describe(error)
+            report(error)
         }
     }
 
@@ -82,6 +106,8 @@ extension AppState {
         case .step(let step):
             var steps = agentSteps[step.taskID] ?? []
             if let index = steps.firstIndex(where: { $0.seq == step.seq }) {
+                var step = step // the last event of a call leaves its arguments out
+                step.detail.arguments = step.detail.arguments ?? steps[index].detail.arguments
                 steps[index] = step
             } else {
                 steps.append(step)
@@ -245,6 +271,35 @@ extension AppState {
             await refreshAgents()
         }
         return report
+    }
+
+    /// Erases every long-term memory; conversations stay.
+    public func deleteAllMemories() async {
+        var gone: Set<UUID> = []
+        while true {
+            let query = MemoryQuery(text: "", kinds: nil, statuses: MemoryStatus.allCases, includeSensitive: true, limit: 100)
+            guard let hits = await run({ [connection] in
+                try await connection.call(Phase3Requests.MemorySearch.self, MemorySearchPayload(query: query)).hits
+            }) else { break }
+            let left = hits.map(\.memory.uid).filter { !gone.contains($0) }
+            if left.isEmpty { break }
+            for uid in left {
+                gone.insert(uid)
+                do {
+                    _ = try await connection.call(Phase3Requests.MemoryDelete.self,
+                                                  MemoryDeletePayload(target: .memory, targetID: uid.uuidString.lowercased(), reason: "deleted by the user"))
+                } catch CoreClientError.remote(let remote) where remote.code == .notFound {
+                    continue // went with a memory it was derived from
+                } catch {
+                    lastError = Self.describe(error)
+                    await refreshMemoryStats()
+                    return
+                }
+            }
+        }
+        memoryHits = []
+        memoryDetail = nil
+        await refreshMemoryStats()
     }
 
     @discardableResult

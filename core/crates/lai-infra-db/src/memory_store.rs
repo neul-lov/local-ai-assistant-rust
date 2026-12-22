@@ -766,7 +766,7 @@ impl MemoryTx for Tx<'_> {
     }
 
     fn set_run_stage(&self, run_id: Uuid, stage: &str, state: Option<JsonMap>) -> LaiResult<()> {
-        match state {
+        let changed = match state {
             None => self.conn.execute(
                 "UPDATE consolidation_runs SET stage = ?, updated_at = ? WHERE id = ?",
                 params![stage, iso(&self.now), run_id.to_string()],
@@ -782,6 +782,10 @@ impl MemoryTx for Tx<'_> {
             ),
         }
         .db()?;
+        // Its conversation was deleted meanwhile: nothing of it may be written any more.
+        if changed == 0 {
+            return Err(LaiError::not_found("the consolidation run is gone"));
+        }
         Ok(())
     }
 }

@@ -18,6 +18,10 @@ struct ChatView: View {
                        openAgents: openAgents, openMemory: openMemory)
             ContextGauge(state: state)
             Divider()
+            if state.phase.isConnected, !state.engineEnabled {
+                EngineOffBanner(state: state)
+                Divider()
+            }
             transcript
             if let error = state.lastError {
                 ErrorBanner(message: error) { state.clearError() }
@@ -37,19 +41,49 @@ struct ChatView: View {
                         EmptyChatHint(state: state)
                     }
                     ForEach(state.transcript) { line in
-                        ChatBubble(line: line).id(line.id)
+                        VStack(alignment: .leading, spacing: 6) {
+                            if line.role == .assistant, line.toolTaskID != nil {
+                                ToolActivityView(state: state, line: line)
+                            }
+                            ChatBubble(line: line)
+                        }
+                        .id(line.id)
                     }
                 }
                 .padding(12)
+                // Outside the lazy stack: scrolled out of sight it must keep what was typed.
+                if let request = state.accountRequest {
+                    ConnectAccountView(state: state, request: request)
+                        .id(request.id)
+                        .padding([.horizontal, .bottom], 12)
+                    Color.clear.frame(height: 1).id(Self.signInEnd)
+                }
             }
+            .onChange(of: state.accountRequest?.id) { showSignIn(proxy) }
+            .onChange(of: state.logins?.window?.step) { showSignIn(proxy) }
+            .onChange(of: state.boxSignIn) { showSignIn(proxy) }
             .onChange(of: state.transcript.last?.text) {
+                if state.accountRequest != nil { return showSignIn(proxy) }
+                if let last = state.transcript.last { proxy.scrollTo(last.id, anchor: .bottom) }
+            }
+            .onChange(of: state.transcript.last.map { state.toolSteps(for: $0).count }) {
                 if let last = state.transcript.last { proxy.scrollTo(last.id, anchor: .bottom) }
             }
         }
     }
 
+    private static let signInEnd = "signInEnd"
+
+    private func showSignIn(_ proxy: ScrollViewProxy) {
+        guard state.accountRequest != nil else { return }
+        Task { @MainActor in // after the box has its new height
+            try? await Task.sleep(for: .milliseconds(80))
+            withAnimation { proxy.scrollTo(Self.signInEnd, anchor: .bottom) }
+        }
+    }
+
     private var canSend: Bool {
-        state.phase.isConnected && (state.modelStatus?.state == .ready || state.modelStatus?.state == .generating)
+        state.phase.isConnected && state.engineEnabled && (state.modelStatus?.state == .ready || state.modelStatus?.state == .generating)
     }
 
     private var input: some View {
@@ -58,6 +92,7 @@ struct ChatView: View {
                 .textFieldStyle(.plain)
                 .lineLimit(1...6)
                 .focused($inputFocused)
+                .onChange(of: state.focusInputRequests) { inputFocused = true }
                 .onSubmit(send)
                 .disabled(!state.phase.isConnected)
                 .accessibilityIdentifier("chat.input")
@@ -68,7 +103,8 @@ struct ChatView: View {
                     Image(systemName: "stop.circle.fill").font(.title2)
                 }
                 .buttonStyle(.plain)
-                .help("Stop generating")
+                .help(L("Stop (also stops any tools the reply is using)"))
+                .accessibilityLabel(L("Stop"))
                 .keyboardShortcut(".", modifiers: .command)
             } else {
                 Button(action: send) {
@@ -76,16 +112,18 @@ struct ChatView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !canSend)
-                .help("Send (Return)")
+                .help(L("Send (Return)"))
+                .accessibilityLabel(L("Send"))
             }
         }
         .padding(10)
     }
 
     private var placeholder: String {
-        if !state.phase.isConnected { return "Waiting for the core…" }
-        if state.modelStatus?.model == nil { return "Load a model to start chatting" }
-        return "Message the assistant"
+        if !state.phase.isConnected { return L("Waiting for the core…") }
+        if !state.engineEnabled { return L("The AI engine is off") }
+        if state.modelStatus?.model == nil { return L("Load a model to start chatting") }
+        return L("Message the assistant")
     }
 
     private func send() {
@@ -102,32 +140,119 @@ struct ChatHeader: View {
     var openSettings: () -> Void
     var openAgents: () -> Void = {}
     var openMemory: () -> Void = {}
+    /// Tests: a model name to lay out instead of the loaded model's.
+    var titleOverride: String? = nil
+
+    var body: some View {
+        // One line at every width: the model name gives way first (it truncates), then the
+        // memory figure shortens and finally becomes an icon; the buttons keep their size.
+        HStack(spacing: 6) {
+            StatusDot(state: state)
+            ModelMenu(state: state, titleOverride: titleOverride)
+                .frame(minWidth: 110, alignment: .leading)
+                .layoutPriority(0)
+            Spacer(minLength: 2)
+            MemoryFigure(state: state).layoutPriority(1)
+            HStack(spacing: 2) {
+                EnginePowerButton(state: state)
+                EffortMenu(state: state)
+                SessionMenu(state: state)
+                headerButton("square.and.pencil", L("New chat")) { Task { await state.newSession() } }
+                    .disabled(state.isStartingNewChat)
+                headerButton("list.bullet.rectangle.portrait", L("Agent tasks"), action: openAgents)
+                headerButton("brain", L("Long-term memory"), action: openMemory)
+                headerButton("gauge.with.dots.needle.33percent", L("Task dashboard"), action: openDashboard)
+                headerButton("gearshape", L("Settings"), action: openSettings)
+            }
+            .fixedSize()
+            .layoutPriority(2)
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+    }
+
+    private func headerButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).frame(width: 20, height: 20).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
+/// Model memory in use / budget, shortened to fit (full → short → icon, the figure in its tooltip).
+struct MemoryFigure: View {
+    let state: AppState
+
+    var body: some View {
+        if let used = state.dashboard?.resources {
+            let bytes = used.measuredModelBytes ?? used.reservedBytes
+            let help = L("Model memory: \(Bytes.format(bytes)) in use of a \(Bytes.format(used.budgetBytes)) budget (hard cap 15 GB)")
+            ViewThatFits(in: .horizontal) {
+                Text("\(Bytes.format(bytes)) / \(Bytes.format(used.budgetBytes))")
+                Text(L("\(Self.short(bytes))/\(Self.short(used.budgetBytes)) GB"))
+                Image(systemName: "memorychip")
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .help(help)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(help)
+        }
+    }
+
+    static func short(_ bytes: Int) -> String {
+        let gb = Double(bytes) / 1_000_000_000
+        return gb >= 10 ? String(format: "%.0f", gb) : String(format: "%.1f", gb)
+    }
+}
+
+/// Turns the AI engine on or off. Off unloads the model, stops the embedding worker and cancels
+/// agent tasks; nothing loads a model again until it is turned back on.
+struct EnginePowerButton: View {
+    let state: AppState
+
+    var body: some View {
+        let on = state.engineEnabled
+        let label = on ? L("AI engine on — turn off (unloads the model and stops all AI work)") : L("AI engine off — turn on")
+        Button {
+            Task { await state.setEngineEnabled(!on) }
+        } label: {
+            Image(systemName: "power")
+                .foregroundStyle(on ? Color.green : Color.secondary)
+                .frame(width: 20, height: 20).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .disabled(!state.phase.isConnected)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("engine.power")
+    }
+}
+
+/// Shown while the AI engine is off.
+struct EngineOffBanner: View {
+    let state: AppState
 
     var body: some View {
         HStack(spacing: 8) {
-            StatusDot(state: state)
-            ModelMenu(state: state)
-            Spacer()
-            if let used = state.dashboard?.resources {
-                Text("\(Bytes.format(used.measuredModelBytes ?? used.reservedBytes)) / \(Bytes.format(used.budgetBytes))")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .help("Model memory: measured (or reserved) / budget (hard cap 15 GB)")
+            Image(systemName: "power.circle").foregroundStyle(.secondary).font(.title3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("AI engine is off")).font(.callout.weight(.semibold))
+                Text(L("No model is loaded and no AI work runs, scheduled tasks wait."))
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            SessionMenu(state: state)
-            Button { Task { await state.newSession() } } label: { Image(systemName: "square.and.pencil") }
-                .buttonStyle(.borderless).help("New chat")
-            Button(action: openAgents) { Image(systemName: "list.bullet.rectangle.portrait") }
-                .buttonStyle(.borderless).help("Agent tasks")
-            Button(action: openMemory) { Image(systemName: "brain") }
-                .buttonStyle(.borderless).help("Long-term memory")
-            Button(action: openDashboard) { Image(systemName: "gauge.with.dots.needle.33percent") }
-                .buttonStyle(.borderless).help("Task dashboard")
-            Button(action: openSettings) { Image(systemName: "gearshape") }
-                .buttonStyle(.borderless).help("Settings")
+            Spacer(minLength: 4)
+            Button(L("Turn on")) { Task { await state.setEngineEnabled(true) } }
+                .controlSize(.small)
+                .accessibilityIdentifier("engine.turnOn")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .background(Color.secondary.opacity(0.08))
     }
 }
 
@@ -136,7 +261,7 @@ struct StatusDot: View {
 
     var color: Color {
         guard state.phase.isConnected else { return .red }
-        if state.dashboard?.suspended == true { return .gray }
+        if !state.engineEnabled || state.dashboard?.suspended == true { return .gray }
         switch state.modelStatus?.state {
         case .ready: return .green
         case .generating, .loading, .unloading: return .blue
@@ -147,18 +272,19 @@ struct StatusDot: View {
 
     var body: some View {
         Circle().fill(color).frame(width: 8, height: 8)
-            .help(state.phase.isConnected ? (state.modelStatus?.state.rawValue ?? "") : state.phase.label)
+            .help(state.phase.isConnected ? (stateText(state.modelStatus?.state.rawValue ?? "")) : state.phase.label)
     }
 }
 
 struct ModelMenu: View {
     @Bindable var state: AppState
+    var titleOverride: String? = nil
 
     var body: some View {
         Menu {
             let available = state.models.filter(\.available)
             if available.isEmpty {
-                Text("No local models found")
+                Text(L("No local models found"))
             }
             ForEach(available) { model in
                 Button {
@@ -171,33 +297,39 @@ struct ModelMenu: View {
                     }
                 }
             }
+            if !state.engineEnabled {
+                Divider()
+                Text(L("The AI engine is off"))
+            }
             if state.modelStatus?.model != nil {
                 Divider()
-                Button("Unload model") { Task { await state.unloadModel() } }
+                Button(L("Unload model")) { Task { await state.unloadModel() } }
             }
         } label: {
             HStack(spacing: 4) {
                 if state.modelBusy { ProgressView().controlSize(.small) }
-                Text(title).lineLimit(1)
+                Text(titleOverride ?? title).lineLimit(1).truncationMode(.middle)
             }
         }
         .menuStyle(.borderlessButton)
-        .fixedSize()
+        .help(titleOverride ?? title)
+        .accessibilityLabel(L("Model: \(titleOverride ?? title)"))
         .disabled(!state.phase.isConnected || state.modelBusy)
     }
 
     private var title: String {
         guard state.phase.isConnected else { return state.phase.label }
+        if !state.engineEnabled { return L("AI engine off") }
         guard let status = state.modelStatus else { return "…" }
         if let model = status.model {
             switch status.state {
-            case .loading: return "Loading \(model.displayName)…"
-            case .crashed: return "\(model.displayName) (restarting)"
-            case .failed: return "\(model.displayName) (stopped)"
+            case .loading: return L("Loading \(model.displayName)…")
+            case .crashed: return L("\(model.displayName) (restarting)")
+            case .failed: return L("\(model.displayName) (stopped)")
             default: return model.displayName
             }
         }
-        return "No model loaded"
+        return L("No model loaded")
     }
 }
 
@@ -216,16 +348,17 @@ struct ChatBubble: View {
                 if isUser { Spacer(minLength: 40) }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(line.text.isEmpty && line.streaming ? "…" : line.text)
+                        .lineSpacing(2)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if line.role == .assistant, !line.streaming, let footer {
-                        Text(footer).font(.caption2).foregroundStyle(.secondary)
+                        Text(footer).font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
                 .background(
-                    RoundedRectangle(cornerRadius: 10)
+                    RoundedRectangle(cornerRadius: 12)
                         .fill(isUser ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12))
                 )
                 if !isUser { Spacer(minLength: 40) }
@@ -235,10 +368,10 @@ struct ChatBubble: View {
 
     private var footer: String? {
         var parts: [String] = []
-        if line.finishReason == .cancelled { parts.append("stopped") }
-        if line.finishReason == .length { parts.append("length limit") }
+        if line.finishReason == .cancelled { parts.append(L("stopped")) }
+        if line.finishReason == .length { parts.append(L("length limit")) }
         if let tokens = line.completionTokens, let ms = line.durationMs, ms > 0 {
-            parts.append(String(format: "%d tokens · %.1f tok/s", tokens, Double(tokens) / (ms / 1000)))
+            parts.append(L("\(tokens) tokens · \(String(format: "%.1f", Double(tokens) / (ms / 1000))) tok/s"))
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -250,12 +383,12 @@ struct EmptyChatHint: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Local AI Assistant").font(.headline)
-            Text("Everything runs on this Mac. Models stay loaded in the background when this window closes.")
+            Text(L("Everything runs on this Mac. Models stay loaded in the background when this window closes."))
                 .font(.callout).foregroundStyle(.secondary)
             if state.phase.isConnected, state.modelStatus?.model == nil {
                 Text(state.models.contains(where: \.available)
-                     ? "Pick a model from the menu above."
-                     : "No model found. Put a GGUF file or MLX model folder in \(state.modelsDir ?? "the models folder"), or add one in Settings › Model.")
+                     ? L("Pick a model from the menu above.")
+                     : L("No model found. Put a GGUF file or MLX model folder in \(state.modelsDir ?? L("the models folder")), or add one in Settings › Model."))
                     .font(.callout)
             }
         }

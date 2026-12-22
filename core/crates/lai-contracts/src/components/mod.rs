@@ -8,6 +8,7 @@ pub mod context;
 pub mod embeddings;
 pub mod governor;
 pub mod llm;
+pub mod logins;
 pub mod memory;
 pub mod model_runtime;
 pub mod native_ui;
