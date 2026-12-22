@@ -78,7 +78,7 @@
   const phone = (s) => /(check|open|use) your (phone|device|mobile)|sent (you )?(a )?(push )?(notification|request)|notification (was |has been )?sent|approve (the|this|your)? ?(sign|request|login)|github mobile|(휴대전화|휴대폰|스마트폰|기기)[^.]{0,40}(확인|알림|승인|열|탭)|알림[^.]{0,20}(보냈|전송|확인|누르)/i.test(s);
 
   // ---- buttons and links the user may pick from
-  const label = (el) => flat(el.innerText || el.value || attr(el, "aria-label"));
+  const label = (el) => flat(el.innerText || el.value || attr(el, "aria-label") || el.textContent);
   const all = (root, selector) => [...root.querySelectorAll(selector),
     ...Array.from(root.querySelectorAll("*")).filter((el) => el.shadowRoot).flatMap((el) => all(el.shadowRoot, selector))];
   const main = Array.from(document.querySelectorAll("main, [role=main]")).find(visible);
@@ -86,9 +86,23 @@
   // A way to sign in counts wherever the page puts it; other links only outside its frame (menus, footer).
   const way = /passkey|security key|authenticat|recovery|backup|mobile|phone|sms|text message|e-?mail|\bcall\b|2fa|one.?time|try another|other (way|option|method)|more options|패스키|보안 ?키|인증|복구|백업|휴대|문자|전화|이메일|일회용|다른 (방법|옵션)|옵션/i;
   const framed = (el) => { const f = el.closest("header, footer, nav"); return (f && !(main && main.contains(f))) || (main && !main.contains(el) && el.getRootNode() === document); };
-  const pressable = all(document, "button, summary, input[type=submit], input[type=button], [role=button], [role=link], [role=menuitem], [role=option], a[href], a[role]")
+  // A passkey needs its own system dialog, which a hidden window cannot show: offered only as the last resort.
+  const key = /passkey|패스키/i;
+  const more = /^(show |view |see )?(more|other|additional) (options|ways|methods)|try another way|^(다른|추가|더 많은) ?(방법|옵션)|옵션 더 ?보기/i;
+  const outermost = (el, _, list) => !list.some((outer) => outer !== el && outer.contains(el));
+  const pressables = all(document, "button, summary, input[type=submit], input[type=button], [role=button], [role=link], [role=menuitem], [role=option], a[href], a[role]");
+  const pressable = pressables
     .filter((el) => visible(el) && (!framed(el) || (verifying && way.test(label(el)))))
-    .filter((el, _, list) => !list.some((outer) => outer !== el && outer.contains(el)));
+    .filter(outermost);
+  // A menu that fades in stays shut in a minimized window, which draws no frames (GitHub). When the page
+  // shows no way but a passkey, the ways it has laid out without showing them count too.
+  const usable_way = (el) => way.test(label(el)) && !key.test(label(el)) && !more.test(label(el));
+  if (verifying && !pass && !pressable.some(usable_way)) {
+    pressable.push(...pressables.filter((el) => {
+      const r = el.getBoundingClientRect();
+      return !pressable.includes(el) && r.width > 1 && r.height > 1 && !el.disabled && usable_way(el);
+    }).filter(outermost));
+  }
   // What the page says, without the names of its buttons ("GitHub Mobile" is not a request to look at the phone).
   const names_of = new Set(pressable.map(label));
   const says = body.split("\n").map(flat).filter((s) => s && !names_of.has(s)).join("\n");
@@ -109,7 +123,6 @@
     if (picked) { picked.click(); out.chosen = true; }
     return out;
   }
-  const more = /^(show |view |see )?(more|other|additional) (options|ways|methods)|try another way|^(다른|추가|더 많은) ?(방법|옵션)|옵션 더 ?보기/i;
   const toggles = pressable.filter((el) => more.test(label(el)) && el.tagName !== "A" && type(el) !== "submit");
   const open = (el) => attr(el, "aria-expanded") === "true" || (el.tagName === "SUMMARY" && el.parentElement.open);
   const toggle = (verifying || out.number || out.approve) && toggles.find((el) => !open(el)
@@ -117,8 +130,6 @@
   if (a.expand && toggle) { toggle.click(); out.expanded = true; }
   let choices = [...new Set(pressable.filter((el) => !(toggles.includes(el) && open(el))).map(label)
     .filter((s) => s.length > 1 && s.length <= 80))];
-  // A passkey needs its own system dialog, which a hidden window cannot show: offered only as the last resort.
-  const key = /passkey|패스키/i;
   if (choices.some((s) => way.test(s) && !key.test(s))) choices = choices.filter((s) => !key.test(s));
   out.choices = choices.slice(0, 12);
   out.ways = verifying && !out.sign_in_form && choices.some((s) => way.test(s));
