@@ -122,7 +122,7 @@ struct ToolStepRow: View {
             let url = arg("url").flatMap { URL(string: $0)?.host() } ?? arg("url") ?? ""
             return L("Read a page on \(url)")
         case "current_time": return L("Checked the time")
-        case "account_sign_in_help": return L("Looked up how to sign in")
+        case "connect_account": return L("Opened the sign-in box")
         case "calculator": return L("Calculated \(arg("expression") ?? "")")
         case "memory_search": return L("Searched long-term memory for “\(arg("query") ?? "")”")
         case "list_apps": return L("Listed apps")
@@ -143,7 +143,7 @@ struct ToolStepRow: View {
         case "memory_search": L("memory")
         case "current_time": L("time")
         case "calculator": L("calculator")
-        case "account_sign_in_help": L("account")
+        case "connect_account": L("account")
         case "list_apps", "open_app", "create_note": L("apps")
         case let t where t.hasPrefix("ui_"): L("computer control")
         default: tool.isEmpty ? nil : tool

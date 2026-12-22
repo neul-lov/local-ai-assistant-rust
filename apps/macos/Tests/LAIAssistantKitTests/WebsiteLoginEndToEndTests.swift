@@ -54,14 +54,15 @@ struct WebsiteLoginEndToEndTests {
 
         try await withHarness { h in
             let state = try await h.connectedApp()
-            #expect(await state.saveLogin(LoginsSavePayload(id: nil, name: "Local test", loginURL: "http://127.0.0.1:\(port)/login",
-                                                            username: "tester@example.com", password: "test-only-pw", agentAccess: true)))
+            // As the sign-in box of a chat does it: save, then open the window.
+            let opened = await state.connectAccount(LoginsSavePayload(id: nil, name: "Local test", loginURL: "http://127.0.0.1:\(port)/login",
+                                                                      username: "tester@example.com", password: "test-only-pw", agentAccess: true))
             let login = try #require(state.logins?.logins.first)
+            #expect(opened == login.id)
             let id = login.id.uuidString.lowercased()
             #expect(login.hasPassword && login.signedInAt == nil)
             #expect(inKeychain("com.localaiassistant.accounts.login.\(id)"))
 
-            await state.signIn(login.id)
             #expect(state.lastError == nil)
             try await waitFor("the form was sent", timeout: 30) {
                 await state.refreshLogins()

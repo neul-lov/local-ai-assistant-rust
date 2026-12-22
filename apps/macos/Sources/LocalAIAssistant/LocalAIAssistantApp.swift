@@ -74,10 +74,33 @@ final class WindowManager {
     private var settings: NSWindow?
     private var agents: NSWindow?
     private var memory: NSWindow?
+    private var account: NSWindow?
 
     init(state: AppState) {
         self.state = state
         followLanguage()
+        followAccountRequests()
+    }
+
+    /// Opens the sign-in box when a chat asks for one.
+    private func followAccountRequests() {
+        withObservationTracking { _ = state.accountRequest } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.showAccountRequest()
+                self?.followAccountRequests()
+            }
+        }
+    }
+
+    private func showAccountRequest() {
+        guard let request = state.accountRequest else { return }
+        account?.close()
+        let window = makeWindow(title: L("Connect an account"),
+                                root: ConnectAccountView(state: state, request: request) { [weak self] in self?.account?.close() },
+                                size: NSSize(width: 440, height: 300))
+        window.styleMask = [.titled, .closable]
+        account = window
+        present(window)
     }
 
     /// Renames the open windows when the app's language changes.
@@ -95,6 +118,7 @@ final class WindowManager {
         settings?.title = L("Settings")
         agents?.title = L("Agent Tasks")
         memory?.title = L("Long-term Memory")
+        account?.title = L("Connect an account")
     }
 
     func toggleChatPanel() {

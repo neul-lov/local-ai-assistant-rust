@@ -82,6 +82,8 @@ extension AppState {
         case .step(let step):
             var steps = agentSteps[step.taskID] ?? []
             if let index = steps.firstIndex(where: { $0.seq == step.seq }) {
+                var step = step // the last event of a call leaves its arguments out
+                step.detail.arguments = step.detail.arguments ?? steps[index].detail.arguments
                 steps[index] = step
             } else {
                 steps.append(step)

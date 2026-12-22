@@ -33,7 +33,7 @@ pub const CHAT_TOOLS: &[&str] = &[
     "web_read",
     "current_time",
     "calculator",
-    "account_sign_in_help",
+    "connect_account",
     "memory_search",
     "list_apps",
     "open_app",
@@ -58,8 +58,8 @@ fn router_prompt(tools: &[String]) -> String {
     if tools.iter().any(|t| t == "calculator") {
         can.push("calculate exactly");
     }
-    if tools.iter().any(|t| t == "account_sign_in_help") {
-        can.push("tell how to connect or sign in to the user's accounts in this app (GitHub, Google, Gmail and other websites, with Chromium)");
+    if tools.iter().any(|t| t == "connect_account") {
+        can.push("open the secure sign-in box to connect or sign in to the user's accounts (GitHub, Google, Gmail and other websites, with Chromium)");
     }
     if tools.iter().any(|t| t == "memory_search") {
         can.push("look up what the user told the assistant earlier (memories)");
@@ -78,11 +78,23 @@ fn router_prompt(tools: &[String]) -> String {
          The tools can: {}.\n\
          Answer {{\"use_tools\": true}} when the message asks for something only these tools can \
          do or know (current information, a web lookup, a page, the time or date, an exact \
-         calculation, an action in an app). Answer {{\"use_tools\": false}} for greetings, small \
+         calculation, an action in an app, connecting or signing in to an account). Answer {{\"use_tools\": false}} for greetings, small \
          talk, opinions, writing, translation, explanations of general knowledge, or anything \
          answerable from the conversation alone.\nReply with the JSON object only.",
         can.join("; ")
     )
+}
+
+/// A small model often takes "connect my GitHub account" for a how-to question it can answer from
+/// memory. This only lets the task look at its tools; whether to call one is still decided there.
+fn is_about_signing_in(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let any = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    any(&["로그인", "sign in", "sign me in", "log in", "log me in", "login"])
+        || (any(&["연결", "연동", "connect", "link"])
+            && any(&[
+                "계정", "account", "깃허브", "github", "구글", "google", "지메일", "gmail", "네이버", "naver",
+            ]))
 }
 
 fn role_name(role: ChatRole) -> &'static str {
@@ -165,6 +177,9 @@ impl ChatTools {
         if tools.is_empty() {
             return Ok(false);
         }
+        if tools.iter().any(|t| t == "connect_account") && is_about_signing_in(text) {
+            return Ok(true);
+        }
         let earlier = recent_turns(history, 2_000);
         let mut user = String::new();
         if !earlier.is_empty() {
@@ -222,7 +237,7 @@ impl ChatTools {
              tool results, so keep the answer short. Use web_search for anything current; read \
              the most relevant result with web_read when the snippets are not enough. Do not call \
              tools that are not needed. When the user wants to connect or sign in to an account, \
-             call account_sign_in_help first and do not open a browser or search the web for it.",
+             call connect_account with the site's name and then stop; do not open a browser or search the web for it.",
         );
         if !earlier.is_empty() {
             context.push_str(&format!(
@@ -340,6 +355,21 @@ mod tests {
         let p = router_prompt(&["current_time".to_string()]);
         assert!(p.contains("current date"));
         assert!(!p.contains("search the web"));
+    }
+
+    #[test]
+    fn asking_to_connect_an_account_needs_tools() {
+        for text in [
+            "내 깃허브 계정 크로니움 사용해서 연결해줘",
+            "네이버 로그인하고 싶어",
+            "Connect my GitHub",
+            "Log in to Google",
+        ] {
+            assert!(is_about_signing_in(text), "{text}");
+        }
+        for text in ["안녕", "문장을 자연스럽게 연결해줘", "깃허브가 뭐야?"] {
+            assert!(!is_about_signing_in(text), "{text}");
+        }
     }
 
     #[test]

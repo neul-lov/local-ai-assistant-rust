@@ -240,7 +240,7 @@ async fn registry_allowlist_and_no_dangerous_tools() {
         "working_memory_set",
         "working_memory_get",
         "current_time",
-        "account_sign_in_help",
+        "connect_account",
         "calculator",
     ]
     .iter()

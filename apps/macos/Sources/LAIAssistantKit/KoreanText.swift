@@ -77,7 +77,21 @@ enum KoreanText {
         "Searched the web for “{1}”": "웹에서 “{1}” 검색",
         "Read a page on {1}": "{1}의 페이지 읽음",
         "Checked the time": "시간 확인",
-        "Looked up how to sign in": "로그인 방법 확인",
+        "Opened the sign-in box": "로그인 창 열기",
+        "Connect an account": "계정 연결",
+        "Google may refuse to sign in inside a browser an app controls. If it does, use “Link Google account” in Settings › Accounts for Gmail and Calendar.":
+            "Google은 앱이 제어하는 브라우저에서의 로그인을 거부할 수 있습니다. 그럴 때는 설정 › 계정의 “Google 계정 연결”로 Gmail과 캘린더를 연결하세요.",
+        "Connect {1}": "{1} 연결",
+        "Type them here, not in the chat. The password is encrypted in the macOS Keychain and the AI never sees it. It is used only to fill in the sign-in page at the address above.":
+            "대화창이 아니라 여기에 입력하세요. 비밀번호는 macOS 키체인에 암호화되어 저장되고 AI는 볼 수 없습니다. 위 주소의 로그인 페이지를 채울 때만 쓰입니다.",
+        "Password (optional: you can type it in the window)": "비밀번호 (선택, 창에서 직접 입력해도 됩니다)",
+        "Email or user name": "이메일 또는 사용자 이름",
+        "Sign in": "로그인",
+        "{1} is connected": "{1} 계정이 연결되었습니다",
+        "Agent tasks can now ask to open it signed in. Each task needs your approval.":
+            "이제 에이전트 작업이 로그인된 상태로 열어도 되는지 물어볼 수 있습니다. 작업마다 승인이 필요합니다.",
+        "Already signed in. Sign in again to replace the session.": "이미 로그인되어 있습니다. 다시 로그인하면 세션이 바뀝니다.",
+        "The Chromium window was closed before the sign-in finished.": "로그인이 끝나기 전에 Chromium 창이 닫혔습니다.",
         "account": "계정",
         "Calculated {1}": "{1} 계산",
         "Searched long-term memory for “{1}”": "장기 기억에서 “{1}” 검색",
@@ -963,6 +977,6 @@ enum KoreanText {
         "working_memory_set": "이 작업의 임시 메모를 저장합니다.",
         "calculator": "산술식을 계산합니다.",
         "current_time": "현재 날짜와 시간을 확인합니다.",
-        "account_sign_in_help": "이 앱에서 계정에 로그인하는 방법을 알려 줍니다.",
+        "connect_account": "계정에 로그인하는 보안 입력 창을 엽니다. 비밀번호는 AI에게 전달되지 않습니다.",
     ]
 }

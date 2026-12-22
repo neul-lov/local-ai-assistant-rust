@@ -125,7 +125,7 @@ All writes: MemoryManager (the only API) ─▶ SqliteMemoryStore (SQLite = sing
   crash, started steps become `unknown_outcome` and tasks `interrupted`; resuming replays the completed steps to
   the model and tells it which outcomes are unknown.
 * **Tools** are a fixed allowlist of built-ins (memory search/remember, conversation search, working memory,
-  clock, calculator, sign-in help). No shell, code, file-system or network tool exists. Arguments are validated by strict
+  clock, calculator, opening the sign-in box). No shell, code, file-system or network tool exists. Arguments are validated by strict
   models (no coercion, no extra keys), every call has a timeout and a typed error code, tools cannot call tools,
   and after untrusted content was read, side-effecting tools need the user's approval. Approval requests carry
   the task id, the user's goal and a preview of the exact call. Tools marked irreversible always ask, can
