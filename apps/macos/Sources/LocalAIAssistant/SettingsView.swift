@@ -10,16 +10,19 @@ struct SettingsView: View {
     @Bindable var state: AppState
 
     var body: some View {
+        // Appearance works without the core; every other tab edits the core's settings.
+        let offline = !state.phase.isConnected
         TabView {
-            ModelSettingsTab(state: state).tabItem { Label("Model", systemImage: "cpu") }
-            ScreenPrivacyTab(state: state).tabItem { Label("Screen privacy", systemImage: "eye.slash") }
-            AccountsTab(state: state).tabItem { Label("Accounts", systemImage: "person.crop.circle") }
-            PermissionsTab(state: state).tabItem { Label("Permissions", systemImage: "hand.raised") }
-            ResourcesTab(state: state).tabItem { Label("Resources", systemImage: "memorychip") }
-            MemoryTab(state: state).tabItem { Label("Memory", systemImage: "brain") }
-            ScheduledTasksTab(state: state).tabItem { Label("Scheduled", systemImage: "calendar.badge.clock") }
-            AutomationTab(state: state).tabItem { Label("Automation", systemImage: "gearshape.2") }
-            StartupTab(state: state).tabItem { Label("Startup", systemImage: "power") }
+            AppearanceTab(state: state).tabItem { Label("Appearance", systemImage: "circle.lefthalf.filled") }
+            ModelSettingsTab(state: state).disabled(offline).tabItem { Label("Model", systemImage: "cpu") }
+            ScreenPrivacyTab(state: state).disabled(offline).tabItem { Label("Screen privacy", systemImage: "eye.slash") }
+            AccountsTab(state: state).disabled(offline).tabItem { Label("Accounts", systemImage: "person.crop.circle") }
+            PermissionsTab(state: state).disabled(offline).tabItem { Label("Permissions", systemImage: "hand.raised") }
+            ResourcesTab(state: state).disabled(offline).tabItem { Label("Resources", systemImage: "memorychip") }
+            MemoryTab(state: state).disabled(offline).tabItem { Label("Memory", systemImage: "brain") }
+            ScheduledTasksTab(state: state).disabled(offline).tabItem { Label("Scheduled", systemImage: "calendar.badge.clock") }
+            AutomationTab(state: state).disabled(offline).tabItem { Label("Automation", systemImage: "gearshape.2") }
+            StartupTab(state: state).disabled(offline).tabItem { Label("Startup", systemImage: "power") }
         }
         .frame(width: 620, height: 520)
         .overlay(alignment: .bottom) {
@@ -27,7 +30,6 @@ struct SettingsView: View {
                 ErrorBanner(message: error) { state.clearError() }
             }
         }
-        .disabled(!state.phase.isConnected)
         .task { await state.refreshAll() }
     }
 }
@@ -616,7 +618,7 @@ struct GovernorStatusRow: View {
         guard governor.enabled else { return .secondary }
         switch governor.level {
         case .nominal: return .green
-        case .reduced: return .yellow
+        case .reduced: return .caution
         case .constrained: return .orange
         case .critical: return .red
         }
@@ -789,9 +791,7 @@ struct StartupTab: View {
                 SettingToggle(state: state, key: "ui.start_core_with_app", title: "Start the Agent Core with the app")
                 SettingToggle(state: state, key: "ui.show_notifications", title: "Show notifications")
             }
-            Section("Appearance and shortcuts") {
-                SettingChoice(state: state, key: "ui.appearance", title: "Appearance",
-                              options: [("system", "Match system"), ("light", "Light"), ("dark", "Dark")])
+            Section("Shortcuts") {
                 SettingChoice(state: state, key: "ui.chat_hotkey", title: "Open chat",
                               options: [("control+option+space", "⌃⌥Space"), ("option+space", "⌥Space"), ("command+shift+space", "⇧⌘Space"), ("off", "Off")])
                 SettingChoice(state: state, key: "ui.dashboard_hotkey", title: "Open dashboard",

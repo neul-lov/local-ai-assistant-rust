@@ -141,7 +141,7 @@ struct StatusDot: View {
         case .ready: return .green
         case .generating, .loading, .unloading: return .blue
         case .crashed, .failed: return .orange
-        default: return .yellow
+        default: return .caution
         }
     }
 

@@ -152,7 +152,7 @@ struct AgentStatusBadge: View {
         switch status {
         case .queued, .running: .blue
         case .waitingApproval: .orange
-        case .interrupted: .yellow
+        case .interrupted: .caution
         case .succeeded: .green
         case .failed: .red
         case .cancelled: .gray

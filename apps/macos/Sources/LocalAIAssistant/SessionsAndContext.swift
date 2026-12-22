@@ -103,7 +103,7 @@ struct ContextGauge: View {
     static func color(_ level: ContextLevel) -> Color {
         switch level {
         case .ok: .green
-        case .prepare: .yellow
+        case .prepare: .caution
         case .urgent: .orange
         case .over: .red
         }

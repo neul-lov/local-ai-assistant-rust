@@ -109,6 +109,13 @@ public final class AppState {
     private var poller: Task<Void, Never>?
     private var settingsListeners: [(String, JSONValue) -> Void] = []
 
+    /// The appearance in effect (`ui.appearance`), applied to every window.
+    public private(set) var appearance: AppearanceSetting = .stored()
+    /// Chosen while the core was unreachable: sent to the core when it next reports its settings.
+    private var appearanceUnsynced = false
+    /// Where the choice is kept between launches (tests use their own suite).
+    public var appearanceDefaults: UserDefaults = .standard
+
     public init(connection: CoreConnection) {
         self.connection = connection
     }
@@ -239,6 +246,7 @@ public final class AppState {
     private func applySettings(_ values: SettingsValuesPayload) {
         settings.merge(values.values) { _, new in new }
         for definition in values.definitions { settingDefinitions[definition.key] = definition }
+        if let value = values.values[AppearanceSetting.defaultsKey] { coreAppearanceChanged(value) }
         for (key, value) in values.values { for listener in settingsListeners { listener(key, value) } }
     }
 
@@ -519,6 +527,41 @@ public final class AppState {
     // MARK: settings
 
     public func setting(_ key: String) -> JSONValue? { settings[key] }
+
+    // MARK: appearance
+
+    /// Applies `choice` at once, keeps it locally and saves it in the core's settings. Works while
+    /// the core is unreachable: the choice is then sent when the core reports its settings.
+    public func setAppearance(_ choice: AppearanceSetting) async {
+        adoptAppearance(choice)
+        guard phase.isConnected else {
+            appearanceUnsynced = true
+            return
+        }
+        if await updateSettings([AppearanceSetting.defaultsKey: .string(choice.rawValue)]) {
+            appearanceUnsynced = false
+        } else {
+            appearanceUnsynced = true
+        }
+    }
+
+    /// The core's `ui.appearance` (after load and after every update).
+    func coreAppearanceChanged(_ value: JSONValue) {
+        let core = value.stringValue.flatMap(AppearanceSetting.init(rawValue:)) ?? .system
+        if appearanceUnsynced, core != appearance {
+            let local = appearance
+            Task { await self.setAppearance(local) }
+            return
+        }
+        appearanceUnsynced = false
+        adoptAppearance(core)
+    }
+
+    private func adoptAppearance(_ choice: AppearanceSetting) {
+        appearance = choice
+        choice.store(in: appearanceDefaults)
+        choice.apply()
+    }
 
     @discardableResult
     public func updateSettings(_ values: [String: JSONValue]) async -> Bool {

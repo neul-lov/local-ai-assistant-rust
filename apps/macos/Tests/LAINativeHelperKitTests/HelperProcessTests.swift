@@ -98,7 +98,8 @@ struct HelperProcessTests {
         let reply = try helper.receive()
         let r = try #require(reply["result"] as? [String: Any], "\(reply)")
         #expect(Set(r.keys) == ["memory_pressure", "memory_total_bytes", "memory_available_bytes", "cpu_load",
-                                "thermal_state", "power_source", "battery_percent", "low_power_mode"])
+                                "thermal_state", "power_source", "battery_percent", "low_power_mode",
+                                "gpu_utilization", "gpu_other_utilization", "gpu_memory_in_use_bytes"])
         #expect(["normal", "warning", "critical"].contains(r["memory_pressure"] as? String ?? ""))
         #expect(["nominal", "fair", "serious", "critical"].contains(r["thermal_state"] as? String ?? ""))
         #expect(["ac", "battery", "unknown"].contains(r["power_source"] as? String ?? ""))

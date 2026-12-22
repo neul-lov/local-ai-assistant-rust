@@ -26,6 +26,8 @@ final class AppController {
     }
 
     func start() {
+        // The last appearance choice, before the core answers (AppState keeps it in step after).
+        state.appearance.apply()
         state.notifier = SystemUserNotifier.makeIfAvailable()
         state.start()
         power = PowerMonitor { [state] event in await state.power(event) }
@@ -37,8 +39,6 @@ final class AppController {
 
     private func apply(setting key: String, value: JSONValue) {
         switch key {
-        case "ui.appearance":
-            NSApp.appearance = AppearanceSetting(rawValue: value.stringValue ?? "system")?.nsAppearance
         case "ui.chat_hotkey":
             HotKeyCenter.shared.register(id: Self.chatHotKeyID, spec: HotKeySpec(value.stringValue ?? "off")) { [weak self] in
                 self?.windows.toggleChatPanel()
@@ -248,10 +248,37 @@ struct MenuBarContent: View {
             HStack {
                 Text(controller.state.phase.label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
+                AppearanceMenu(state: controller.state)
                 Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.borderless).font(.caption)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
         }
+    }
+}
+
+/// Light / Dark / System from the menu bar popover, next to Quit.
+struct AppearanceMenu: View {
+    @Bindable var state: AppState
+
+    var body: some View {
+        Menu {
+            Picker("Appearance", selection: Binding(
+                get: { state.appearance },
+                set: { choice in Task { await state.setAppearance(choice) } }
+            )) {
+                ForEach(AppearanceSetting.allCases, id: \.self) { choice in
+                    Label(choice.label, systemImage: choice.symbol).tag(choice)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: state.appearance.symbol)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Appearance: \(state.appearance.label)")
+        .accessibilityLabel("Appearance")
     }
 }

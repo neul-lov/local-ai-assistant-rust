@@ -134,8 +134,14 @@ public final class HotKeyCenter {
 
 // MARK: - Appearance
 
+/// `ui.appearance`: System follows macOS (and its automatic light/dark switching) live; Light and
+/// Dark pin every window of the app (menu bar popover, chat panel, dashboard, settings, agents,
+/// memory). The choice is also kept in the app's own defaults, so it applies at launch before the
+/// core answers and while the core is unreachable.
 public enum AppearanceSetting: String, CaseIterable, Sendable {
     case system, light, dark
+
+    public static let defaultsKey = "ui.appearance"
 
     public var nsAppearance: NSAppearance? {
         switch self {
@@ -143,6 +149,37 @@ public enum AppearanceSetting: String, CaseIterable, Sendable {
         case .light: NSAppearance(named: .aqua)
         case .dark: NSAppearance(named: .darkAqua)
         }
+    }
+
+    public var label: String {
+        switch self {
+        case .system: "System"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .system: "circle.lefthalf.filled"
+        case .light: "sun.max"
+        case .dark: "moon"
+        }
+    }
+
+    /// The last choice kept in `defaults` (System when none).
+    public static func stored(in defaults: UserDefaults = .standard) -> AppearanceSetting {
+        defaults.string(forKey: defaultsKey).flatMap(AppearanceSetting.init(rawValue:)) ?? .system
+    }
+
+    public func store(in defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: Self.defaultsKey)
+    }
+
+    /// Applies to every window of the app at once (`NSApp.appearance`).
+    @MainActor
+    public func apply() {
+        NSApplication.shared.appearance = nsAppearance
     }
 }
 
