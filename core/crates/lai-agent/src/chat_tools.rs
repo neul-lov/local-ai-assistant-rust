@@ -17,9 +17,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use lai_contracts::chat::{ChatRecord, ChatRole};
-use lai_contracts::components::model_runtime::ChatMessage;
 use lai_contracts::components::agent_core::{AgentPhase, AgentTaskRecord, StepStatus};
 use lai_contracts::components::llm::{CompleteOptions, LanguageModel};
+use lai_contracts::components::model_runtime::ChatMessage;
 use lai_contracts::errors::LaiResult;
 use lai_contracts::JsonValue;
 

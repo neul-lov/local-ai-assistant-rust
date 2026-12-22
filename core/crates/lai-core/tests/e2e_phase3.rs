@@ -1219,7 +1219,10 @@ async fn new_chat_reuses_only_a_blank_conversation_over_ipc() {
     // Rapid repeated "new chat" presses on an empty conversation: one conversation.
     let first = id(ok(&client, "chat.new_session", json!({"title": null})).await);
     for _ in 0..4 {
-        assert_eq!(id(ok(&client, "chat.new_session", json!({"title": null})).await), first);
+        assert_eq!(
+            id(ok(&client, "chat.new_session", json!({"title": null})).await),
+            first
+        );
     }
     // Blank conversations are not listed.
     let listed = ok(&client, "chat.sessions", json!({"limit": 100})).await;
@@ -1234,7 +1237,12 @@ async fn new_chat_reuses_only_a_blank_conversation_over_ipc() {
     let second = id(ok(&client, "chat.new_session", json!({"title": null})).await);
     assert_ne!(second, first);
     let listed = ok(&client, "chat.sessions", json!({"limit": 100})).await;
-    let ids: Vec<&Value> = listed["sessions"].as_array().unwrap().iter().map(|s| &s["id"]).collect();
+    let ids: Vec<&Value> = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| &s["id"])
+        .collect();
     assert_eq!(ids, [&first]);
     let rows: i64 = app
         .database

@@ -44,8 +44,8 @@ use lai_contracts::base::{utc_now, Timestamp};
 use lai_contracts::components::governor::InferencePacing;
 use lai_contracts::components::model_runtime::{
     ChatMessage, ChunkStream, EngineExit, EngineHost, EngineHostFactory, EngineLoadSpec,
-    EngineOptions, FinishReason, GenerationChunk, GenerationRequest, InferenceParams, MemoryEstimate,
-    ModelCatalog, ModelDescriptor, ModelState, ModelStatus, SamplingOverrides,
+    EngineOptions, FinishReason, GenerationChunk, GenerationRequest, InferenceParams,
+    MemoryEstimate, ModelCatalog, ModelDescriptor, ModelState, ModelStatus, SamplingOverrides,
 };
 use lai_contracts::config::ModelsConfig;
 use lai_contracts::errors::{ErrorKind, LaiError, LaiResult};
@@ -231,7 +231,10 @@ impl ModelService {
         };
         let running: Vec<Uuid> = resident.st().generations.iter().copied().collect();
         for id in running {
-            resident.host.set_pace(id, pacing.token_pause_ms, pacing.duty_percent).await;
+            resident
+                .host
+                .set_pace(id, pacing.token_pause_ms, pacing.duty_percent)
+                .await;
         }
     }
 
@@ -1429,7 +1432,11 @@ impl Component for ModelService {
     }
 
     async fn start(&self) -> LaiResult<()> {
-        let source = self.engine_source.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let source = self
+            .engine_source
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if let Some(enabled) = source {
             self.set_engine_enabled_initial(enabled());
         }

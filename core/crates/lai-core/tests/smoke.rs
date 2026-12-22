@@ -111,6 +111,7 @@ fn serve_ping_health_and_sigterm() {
             "screen",
             "keychain",
             "accounts",
+            "logins",
             "ui_notifications",
             "scheduler",
             "automation",

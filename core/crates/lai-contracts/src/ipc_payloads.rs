@@ -11,13 +11,12 @@ use uuid::Uuid;
 use crate::base::{JsonMap, JsonValue, Timestamp};
 use crate::chat::{ChatRecord, ChatSessionInfo, MemoryStats};
 use crate::components::accounts::{AccountInfo, AccountProvider};
-use crate::components::automation::{
-    AutomationAdapter, AutomationPermissionState, AutomationStatus,
-};
-use crate::components::scheduler::{ScheduledTask, TaskKindInfo, TaskRun};
 use crate::components::agent_core::{
     AgentPhase, AgentStepDetail, AgentTaskDetail, AgentTaskRecord, AgentTaskStatus, StepStatus,
     ToolInfo,
+};
+use crate::components::automation::{
+    AutomationAdapter, AutomationPermissionState, AutomationStatus,
 };
 use crate::components::browser::BrowserStatus;
 use crate::components::context::{ConsolidationReport, ContextStatus};
@@ -32,6 +31,7 @@ use crate::components::model_runtime::{
 use crate::components::native_ui::UIPushNotification;
 use crate::components::permissions::{GrantScope, PendingApproval, PermissionGrant};
 use crate::components::resources::ResourceSnapshot;
+use crate::components::scheduler::{ScheduledTask, TaskKindInfo, TaskRun};
 use crate::components::screen::{
     NativePermission, ScreenCaptureInfo, ScreenCaptureOutcome, ScreenStatus,
 };

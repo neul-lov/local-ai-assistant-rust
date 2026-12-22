@@ -385,8 +385,11 @@ impl LoginWorker {
 
     async fn serve(self: Arc<Self>, input: impl AsyncRead + Unpin) -> i32 {
         let started = async {
-            let (child, writer, reader) =
-                spawn_chromium(&self.executable, login_flags(&self.profile_dir), &self.profile_dir)?;
+            let (child, writer, reader) = spawn_chromium(
+                &self.executable,
+                login_flags(&self.profile_dir),
+                &self.profile_dir,
+            )?;
             *self.chrome.lock().await = Some(child);
             let cdp = Cdp::new(writer);
             *self.cdp.lock().unwrap_or_else(|e| e.into_inner()) = Some(cdp.clone());

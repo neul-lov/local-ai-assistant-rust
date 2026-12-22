@@ -10,6 +10,7 @@
 mod common;
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,19 +21,23 @@ use lai_agent::agent::{AgentService, StartOptions};
 use lai_agent::browser::{
     navigation_retry_delay, retryable_navigation_error, BrowserConfig, BrowserManager,
 };
-use lai_agent::browser_tools::build_browser_tools;
+use lai_agent::browser_tools::{build_browser_tools, build_login_tools};
+use lai_agent::logins::{LoginService, LoginServiceDeps};
 use lai_agent::tools::{build_default_tools, ToolContext, ToolRegistry};
 use lai_application::governor::{RecordedPressureSource, SystemGovernor};
 use lai_application::memory_manager::MemoryManager;
 use lai_application::permissions::PermissionService;
 use lai_application::tasks::TaskRegistry;
+use lai_contracts::components::accounts::{Secret, SecretStore};
 use lai_contracts::components::agent_core::{
     AgentPhase, AgentTaskStatus, ToolErrorCode, ToolOutcome,
 };
 use lai_contracts::components::browser::{ActionClass, BrowserWorkerHost};
+use lai_contracts::components::logins::{SiteLogin, SiteLoginStore};
 use lai_contracts::components::memory::{Principal, PrincipalKind};
 use lai_contracts::components::permissions::{GrantScope, PendingApproval};
-use lai_contracts::errors::{ErrorKind, LaiError};
+use lai_contracts::errors::{ErrorKind, LaiError, LaiResult};
+use lai_contracts::ipc_payloads::LoginsSavePayload;
 use lai_contracts::lifecycle::Component;
 use lai_contracts::settings::setting_definitions;
 use lai_contracts::{json_map, JsonMap, JsonValue};
@@ -1318,7 +1323,11 @@ async fn repeated_task_sessions_leave_no_browser_context_behind() {
         .unwrap_or(25usize);
     for round in 0..rounds {
         let task = Uuid::new_v4();
-        let id = fx.manager.open_session("agent", Some(task), None).await.unwrap();
+        let id = fx
+            .manager
+            .open_session("agent", Some(task), None)
+            .await
+            .unwrap();
         fx.manager.navigate(id, &format!("{BASE}/")).await.unwrap();
         fx.manager.snapshot(id, 300, 20_000).await.unwrap();
         if round % 3 == 0 {
@@ -1338,7 +1347,10 @@ async fn repeated_task_sessions_leave_no_browser_context_behind() {
             .iter()
             .filter(|h| h.alive.load(std::sync::atomic::Ordering::SeqCst))
             .count();
-        assert_eq!(alive, 0, "round {round}: a browser worker outlived its sessions");
+        assert_eq!(
+            alive, 0,
+            "round {round}: a browser worker outlived its sessions"
+        );
     }
     let opened = rounds + rounds.div_ceil(3);
     assert_eq!(fx.closed.lock().unwrap().len(), opened);
@@ -1426,4 +1438,285 @@ fn a_downloads_folder_that_is_a_symlink_is_refused() {
     std::fs::write(&file, b"x").unwrap();
     assert!(lai_agent::browser::prepare_downloads_dir(&file).is_err());
     lai_agent::browser::prepare_downloads_dir(&tmp.path().join("a/b")).unwrap();
+}
+
+// =============================================================================== website sign-ins
+
+const PASSWORD: &str = "correct-horse-battery";
+const COOKIE: &str = "session-cookie-value";
+
+/// The Keychain, in memory.
+#[derive(Default)]
+struct Keys(Mutex<std::collections::BTreeMap<(String, String), String>>);
+
+#[async_trait::async_trait]
+impl SecretStore for Keys {
+    async fn put(&self, s: &str, a: &str, secret: &Secret) -> LaiResult<()> {
+        let key = (s.to_string(), a.to_string());
+        self.0.lock().unwrap().insert(key, secret.expose().into());
+        Ok(())
+    }
+    async fn get(&self, s: &str, a: &str) -> LaiResult<Option<Secret>> {
+        let key = (s.to_string(), a.to_string());
+        Ok(self.0.lock().unwrap().get(&key).map(Secret::new))
+    }
+    async fn delete_service(&self, s: &str) -> LaiResult<i64> {
+        let mut m = self.0.lock().unwrap();
+        let before = m.len();
+        m.retain(|(service, _), _| service != s);
+        Ok((before - m.len()) as i64)
+    }
+}
+
+#[derive(Default)]
+struct LoginRows(Mutex<Vec<SiteLogin>>);
+
+#[async_trait::async_trait]
+impl SiteLoginStore for LoginRows {
+    async fn list(&self) -> LaiResult<Vec<SiteLogin>> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    async fn get(&self, id: Uuid) -> LaiResult<Option<SiteLogin>> {
+        Ok(self.0.lock().unwrap().iter().find(|l| l.id == id).cloned())
+    }
+    async fn insert(&self, login: &SiteLogin) -> LaiResult<()> {
+        self.0.lock().unwrap().push(login.clone());
+        Ok(())
+    }
+    async fn update(&self, login: &SiteLogin) -> LaiResult<bool> {
+        let mut rows = self.0.lock().unwrap();
+        let row = rows.iter_mut().find(|l| l.id == login.id);
+        Ok(row.map(|l| *l = login.clone()).is_some())
+    }
+    async fn delete(&self, id: Uuid) -> LaiResult<bool> {
+        let mut rows = self.0.lock().unwrap();
+        let before = rows.len();
+        rows.retain(|l| l.id != id);
+        Ok(rows.len() < before)
+    }
+}
+
+/// A scripted sign-in window.
+#[derive(Default)]
+struct FakeWindow {
+    begun: Mutex<Vec<JsonMap>>,
+    form: AtomicBool,
+    closed_by_user: AtomicBool,
+    stopped: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl BrowserWorkerHost for FakeWindow {
+    fn pid(&self) -> Option<i64> {
+        Some(1)
+    }
+    fn alive(&self) -> bool {
+        !self.stopped.load(Ordering::SeqCst)
+    }
+    async fn start(&self) -> LaiResult<JsonMap> {
+        self.stopped.store(false, Ordering::SeqCst);
+        Ok(JsonMap::new())
+    }
+    async fn call(&self, op: &str, _: f64, args: JsonMap) -> LaiResult<JsonMap> {
+        if op == "begin" {
+            self.begun.lock().unwrap().push(args);
+            return Ok(JsonMap::new());
+        }
+        let mut out = json_map! {
+            "open" => !self.closed_by_user.load(Ordering::SeqCst),
+            "origin" => "https://site.example",
+            "sign_in_form" => self.form.load(Ordering::SeqCst),
+            "filled_username" => true,
+            "filled_password" => true,
+        };
+        if op == "finish" {
+            out.insert(
+                "cookies".into(),
+                json!([{"name": "s", "value": COOKIE, "domain": "site.example", "path": "/"}]),
+            );
+        }
+        Ok(out)
+    }
+    fn process_ids(&self) -> Vec<i64> {
+        vec![1]
+    }
+    async fn shutdown(&self, _: f64) {
+        self.stopped.store(true, Ordering::SeqCst);
+    }
+}
+
+struct Logins {
+    service: LoginService,
+    keys: Arc<Keys>,
+    window: Arc<FakeWindow>,
+}
+
+fn logins(fx: &Fx) -> Logins {
+    let keys = Arc::new(Keys::default());
+    let window = Arc::new(FakeWindow::default());
+    let made = window.clone();
+    let service = LoginService::new(LoginServiceDeps {
+        store: Arc::new(LoginRows::default()),
+        secrets: keys.clone(),
+        window_factory: Some(Arc::new(move || {
+            let host: Arc<dyn BrowserWorkerHost> = made.clone();
+            host
+        })),
+        audit: fx.audit.clone(),
+    });
+    build_login_tools(&fx.tools, fx.manager.clone(), service.clone()).unwrap();
+    fx.manager.set_login_sink(Arc::new(service.clone()));
+    Logins {
+        service,
+        keys,
+        window,
+    }
+}
+
+fn site(password: Option<&str>) -> LoginsSavePayload {
+    LoginsSavePayload {
+        id: None,
+        name: "Site".into(),
+        login_url: "https://site.example/login".into(),
+        username: "noeul".into(),
+        password: password.map(str::to_string),
+        agent_access: true,
+    }
+}
+
+fn login_ctx() -> ToolContext {
+    let mut tools: Vec<String> = ALL_BROWSER.iter().map(|s| s.to_string()).collect();
+    tools.push("browser_use_login".into());
+    let task = Uuid::new_v4();
+    let principal = Principal {
+        kind: PrincipalKind::Agent,
+        name: format!("agent:{task}"),
+        session_id: None,
+        task_id: Some(task),
+    };
+    ToolContext::new(task, principal, tools, "pytest")
+}
+
+#[tokio::test]
+async fn a_password_only_ever_reaches_the_sign_in_window() {
+    let fx = Fx::new().await;
+    let l = logins(&fx);
+    l.service.save(site(Some(PASSWORD))).await.unwrap();
+    let id = l.service.list().await.unwrap().logins[0].id;
+    let mut c = login_ctx();
+
+    // Not signed in yet: the task is told so, and nothing is asked of the user.
+    let out = fx
+        .call("browser_use_login", json!({"site": "site"}), &mut c)
+        .await;
+    assert!(!out.ok && format!("{out:?}").contains("Sign in"), "{out:?}");
+    assert!(l.window.begun.lock().unwrap().is_empty());
+
+    l.service.sign_in(id).await.unwrap();
+    assert_eq!(
+        l.window.begun.lock().unwrap()[0]["password"],
+        json!(PASSWORD)
+    );
+    // The window still shows the form: nothing is kept and it stays open.
+    l.window.form.store(true, Ordering::SeqCst);
+    assert!(l.service.finish(false).await.is_err());
+    assert!(l.service.list().await.unwrap().window.unwrap().sign_in_form);
+    l.window.form.store(false, Ordering::SeqCst);
+    l.service.finish(false).await.unwrap();
+    assert!(l.window.stopped.load(Ordering::SeqCst));
+
+    let approver = fx.approve_next(true, true);
+    let out = fx
+        .call("browser_use_login", json!({"site": "site.example"}), &mut c)
+        .await;
+    assert!(out.ok, "{out:?}");
+    let pending = approver.await.unwrap();
+    // A second use in the same task needs no new approval.
+    let again = fx
+        .call("browser_use_login", json!({"site": "Site"}), &mut c)
+        .await;
+    assert!(again.ok);
+    // The session reached the browser, but neither secret nor user name reached the model,
+    // the approval, the app or the audit log.
+    let list = serde_json::to_string(&l.service.list().await.unwrap()).unwrap();
+    let audit = format!("{:?}", fx.audit.types());
+    for text in [format!("{out:?}{again:?}"), format!("{pending:?}"), audit] {
+        assert!(!text.contains(PASSWORD) && !text.contains(COOKIE) && !text.contains("noeul"));
+    }
+    assert!(!list.contains(PASSWORD) && !list.contains(COOKIE));
+    assert!(fx.audit.types().contains(&"login.use".to_string()));
+
+    // Closing the task's browser keeps the session; signing out forgets it, not the password.
+    fx.manager.close_for_task(c.task_id).await;
+    assert_eq!(l.keys.0.lock().unwrap().len(), 2);
+    l.service.sign_out(id).await.unwrap();
+    assert_eq!(l.keys.0.lock().unwrap().len(), 1);
+    l.service.delete(id).await.unwrap();
+    assert!(l.keys.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_task_cannot_use_a_sign_in_without_the_users_yes() {
+    let fx = Fx::new().await;
+    let l = logins(&fx);
+    l.service.save(site(None)).await.unwrap();
+    let id = l.service.list().await.unwrap().logins[0].id;
+    l.service.sign_in(id).await.unwrap();
+    l.service.finish(false).await.unwrap();
+
+    let mut c = login_ctx();
+    let denier = fx.approve_next(false, true);
+    let out = fx
+        .call("browser_use_login", json!({"site": "Site"}), &mut c)
+        .await;
+    assert!(!out.ok);
+    denier.await.unwrap();
+    assert!(!fx.audit.types().contains(&"login.use".to_string()));
+
+    // Closed to tasks: not even its name is given away.
+    let mut closed = site(None);
+    closed.id = Some(id);
+    closed.agent_access = false;
+    l.service.save(closed).await.unwrap();
+    let out = fx
+        .call("browser_use_login", json!({"site": "Site"}), &mut c)
+        .await;
+    assert!(!out.ok && !format!("{out:?}").contains("site.example"));
+}
+
+#[tokio::test]
+async fn a_saved_password_never_moves_to_another_site_or_user() {
+    let fx = Fx::new().await;
+    let l = logins(&fx);
+    l.service.save(site(Some(PASSWORD))).await.unwrap();
+    let id = l.service.list().await.unwrap().logins[0].id;
+    let mut edit = site(None);
+    edit.id = Some(id);
+    edit.name = "Renamed".into();
+    edit.login_url = "https://site.example/other".into();
+    l.service.save(edit.clone()).await.unwrap();
+    assert!(l.service.list().await.unwrap().logins[0].has_password);
+    edit.login_url = "https://evil.example/login".into();
+    l.service.save(edit).await.unwrap();
+    assert!(!l.service.list().await.unwrap().logins[0].has_password);
+    assert!(l.keys.0.lock().unwrap().is_empty());
+
+    let mut plain = site(Some(PASSWORD));
+    plain.login_url = "http://site.example/login".into();
+    assert!(l.service.save(plain).await.is_err());
+    assert!(!format!("{:?}", site(Some(PASSWORD))).contains(PASSWORD));
+}
+
+#[tokio::test]
+async fn closing_the_window_yourself_keeps_a_finished_sign_in() {
+    let fx = Fx::new().await;
+    let l = logins(&fx);
+    l.service.save(site(None)).await.unwrap();
+    let id = l.service.list().await.unwrap().logins[0].id;
+    l.service.sign_in(id).await.unwrap();
+    assert!(l.service.sign_in(id).await.is_err()); // one window at a time
+    l.window.closed_by_user.store(true, Ordering::SeqCst);
+    let list = l.service.list().await.unwrap();
+    assert!(list.window.is_none() && list.note.is_none());
+    assert!(list.logins[0].signed_in_at.is_some());
 }

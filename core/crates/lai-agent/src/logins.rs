@@ -61,7 +61,10 @@ pub struct LoginService {
 fn sign_in_origin(url: &str) -> LaiResult<String> {
     let origin =
         parse_origin(url).map_err(|_| LaiError::validation("the sign-in address is not valid"))?;
-    let loopback = matches!(origin.host.as_str(), "127.0.0.1" | "localhost" | "[::1]" | "::1");
+    let loopback = matches!(
+        origin.host.as_str(),
+        "127.0.0.1" | "localhost" | "[::1]" | "::1"
+    );
     let origin = origin.to_string();
     if origin.starts_with("https://") || (loopback && origin.starts_with("http://")) {
         Ok(origin)
@@ -197,7 +200,9 @@ impl LoginService {
             .iter()
             .any(|l| Some(l.id) != p.id && l.name.to_lowercase() == name.to_lowercase())
         {
-            return Err(LaiError::conflict("a sign-in with this name already exists"));
+            return Err(LaiError::conflict(
+                "a sign-in with this name already exists",
+            ));
         }
         let password = p.password.filter(|s| !s.is_empty()).map(Secret::new);
         let mut login = match p.id {
@@ -531,7 +536,10 @@ mod tests {
 
     #[test]
     fn renewed_cookies_stay_with_their_sites() {
-        let saved = vec![json!({"domain": ".google.com"}), json!({"domain": "github.com"})];
+        let saved = vec![
+            json!({"domain": ".google.com"}),
+            json!({"domain": "github.com"}),
+        ];
         let fresh = vec![
             json!({"domain": "accounts.google.com", "name": "a"}),
             json!({"domain": ".github.com", "name": "b"}),

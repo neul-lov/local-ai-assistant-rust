@@ -19,7 +19,8 @@ mod sys;
 pub mod worker;
 
 pub use host::{
-    find_chromium, find_chromium_in, find_window_chromium, find_window_chromium_in, GroupMembers, SubprocessBrowserHost, WorkerCommand,
+    find_chromium, find_chromium_in, find_window_chromium, find_window_chromium_in, GroupMembers,
+    SubprocessBrowserHost, WorkerCommand,
 };
 pub use login::login_worker_main;
 pub use worker::worker_main;

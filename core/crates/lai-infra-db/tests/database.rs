@@ -52,7 +52,10 @@ async fn startup_report() {
     let db = make_db(tmp.path());
     db.start().await.unwrap();
     let report = db.startup_report().expect("report");
-    assert_eq!(report.applied_migrations, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!(
+        report.applied_migrations,
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    );
     assert_eq!(report.schema_version, 10);
     assert_eq!(report.integrity, "ok");
     assert!(report.fts5_available && report.json1_available);

@@ -1078,7 +1078,11 @@ impl EngineHost for SubprocessEngineHost {
             .map(|v| match v {
                 Value::Array(xs) => xs
                     .iter()
-                    .map(|x| x.as_f64().filter(|f| f.is_finite()).ok_or_else(invalid_event))
+                    .map(|x| {
+                        x.as_f64()
+                            .filter(|f| f.is_finite())
+                            .ok_or_else(invalid_event)
+                    })
                     .collect(),
                 _ => Err(invalid_event()),
             })

@@ -13,22 +13,22 @@ use lai_agent::agent::AgentService;
 use lai_agent::automation_tools::build_automation_tools;
 use lai_agent::browser::{BrowserConfig, BrowserManager, HostFactory};
 use lai_agent::browser_tools::{build_browser_tools, build_login_tools};
+use lai_agent::embedding_handlers::EmbeddingHandlers;
 use lai_agent::login_handlers::LoginHandlers;
 use lai_agent::logins::{LoginService, LoginServiceDeps};
 use lai_agent::phase3_handlers::Phase3Handlers;
 use lai_agent::phase4_handlers::Phase4Handlers;
 use lai_agent::phase5_handlers::Phase5Handlers;
 use lai_agent::phase6_handlers::Phase6Handlers;
-use lai_agent::embedding_handlers::EmbeddingHandlers;
 use lai_agent::phase7_handlers::Phase7Handlers;
 use lai_agent::runtime_handlers::{RuntimeHandlers, RuntimeHandlersConfig};
 use lai_agent::scheduler_runner::AgentSchedulerRunner;
 use lai_agent::screen_tools::build_screen_tools;
+use lai_agent::tools::{build_default_tools, ToolRegistry};
 use lai_agent::ui_tools::build_ui_tools;
 use lai_agent::web::WebService;
 use lai_agent::web_handlers::WebHandlers;
 use lai_agent::web_tools::build_web_tools;
-use lai_agent::tools::{build_default_tools, ToolRegistry};
 use lai_application::account_service::{AccountGrants, AccountService, AccountServiceDeps};
 use lai_application::automation_service::{AutomationParams, AutomationService};
 use lai_application::chat_service::ChatService;
@@ -52,26 +52,28 @@ use lai_application::settings_service::SettingsService;
 use lai_application::tasks::TaskRegistry;
 use lai_contracts::audit::AuditSink;
 use lai_contracts::components::automation::AutomationBackend;
-use lai_contracts::components::embeddings::EMBEDDINGS_DIR;
 use lai_contracts::components::browser::BrowserWorkerHost;
 use lai_contracts::components::context::ContextStore;
+use lai_contracts::components::embeddings::EMBEDDINGS_DIR;
 use lai_contracts::components::governor::{PressureLevel, PressureSource};
 use lai_contracts::components::model_runtime::{EngineHostFactory, ModelCatalog};
 use lai_contracts::components::screen::{ScreenContextSource, ScreenHelperLauncher};
 use lai_contracts::config::GovernorSourceKind;
 use lai_contracts::errors::{LaiError, LaiResult};
-use lai_contracts::storage::RecoveryAction;
 use lai_contracts::lifecycle::Component;
 use lai_contracts::security::PeerVerifier;
 use lai_contracts::storage::BackupService;
+use lai_contracts::storage::RecoveryAction;
 use lai_contracts::version::CORE_VERSION;
 use lai_contracts::{json_map, JsonValue};
 use lai_infra_accounts::{GoogleOAuth, GoogleRest, TcpLoopbackListener};
-use lai_infra_browser::{find_chromium, find_window_chromium, SubprocessBrowserHost, WorkerCommand};
+use lai_infra_browser::{
+    find_chromium, find_window_chromium, SubprocessBrowserHost, WorkerCommand,
+};
 use lai_infra_db::{
-    SqliteAccountStore, SqliteSiteLoginStore, SqliteAgentStore, SqliteAuditLog, SqliteChatStore, SqliteContextStore,
+    SqliteAccountStore, SqliteAgentStore, SqliteAuditLog, SqliteChatStore, SqliteContextStore,
     SqliteDatabase, SqliteMemoryStore, SqliteModelRegistry, SqliteNotificationOutbox,
-    SqlitePermissionGrantStore, SqliteSchedulerStore, SqliteSettingsStore,
+    SqlitePermissionGrantStore, SqliteSchedulerStore, SqliteSettingsStore, SqliteSiteLoginStore,
 };
 use lai_infra_ipc::UnixSocketIpcServer;
 use lai_infra_models::{

@@ -46,8 +46,8 @@ use tokio::process::Child;
 use tokio::task::JoinSet;
 
 use crate::cdp::{Cdp, OpError, OpResult, WorkerError, DEFAULT_TIMEOUT};
-use crate::login::cookie_param;
 use crate::downloads::{self, DownloadConfig, DownloadRecord, DownloadState, Downloads};
+use crate::login::cookie_param;
 use crate::page_scripts as js;
 use crate::py::{
     or_value, os_error, py_int, py_repr_value, py_str, py_str_opt, read_record, trunc, truthy,
@@ -231,11 +231,7 @@ pub(crate) fn run_worker_process(
     };
     let code = {
         let _entered = runtime.enter();
-        runtime.block_on(serve(
-            Box::new(out),
-            parsed.executable,
-            parsed.profile_dir,
-        ))
+        runtime.block_on(serve(Box::new(out), parsed.executable, parsed.profile_dir))
     };
     runtime.shutdown_timeout(Duration::from_millis(200));
     code

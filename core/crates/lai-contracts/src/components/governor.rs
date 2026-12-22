@@ -507,7 +507,11 @@ impl InferencePacing {
     /// The token limit of one reply: at most `max_tokens`, at least [`MIN_RESPONSE_TOKENS`] (or
     /// `max_tokens` itself when that is smaller).
     pub fn max_tokens(&self, max_tokens: i64) -> i64 {
-        scaled(max_tokens, self.max_response_fraction, MIN_RESPONSE_TOKENS.min(max_tokens))
+        scaled(
+            max_tokens,
+            self.max_response_fraction,
+            MIN_RESPONSE_TOKENS.min(max_tokens),
+        )
     }
 }
 
@@ -612,7 +616,9 @@ mod tests {
             s.thermal_state = ThermalState::Critical;
         }));
         assert_eq!((l, r), (Critical, vec!["thermal=critical".to_string()]));
-        let (l, _) = classify(&sample(|s| s.memory_available_bytes = s.memory_total_bytes / 25));
+        let (l, _) = classify(&sample(|s| {
+            s.memory_available_bytes = s.memory_total_bytes / 25
+        }));
         assert_eq!(l, Critical);
         let (l, _) = classify(&sample(|s| s.cpu_load = 2.0));
         assert_eq!(l, Constrained);
@@ -664,12 +670,18 @@ mod tests {
     #[test]
     fn governed_values_never_exceed_the_users_settings() {
         let cases: &[(&str, &[i64])] = &[
-            ("memory.context_token_budget", &[4_000, 5_000, 32_000, 100_000]),
+            (
+                "memory.context_token_budget",
+                &[4_000, 5_000, 32_000, 100_000],
+            ),
             ("scheduler.max_concurrent_tasks", &[1, 2, 3, 4]),
             ("screen.capture_interval_seconds", &[0, 1, 30, 1_000, 3_600]),
             ("browser.max_sessions", &[1, 3, 8]),
             ("browser.memory_limit_mb", &[256, 300, 2048, 8192]),
-            ("resources.model_memory_budget_bytes", &[1_000_000_000, 15_000_000_000]),
+            (
+                "resources.model_memory_budget_bytes",
+                &[1_000_000_000, 15_000_000_000],
+            ),
             ("inference.max_response_length", &[1, 1024]),
         ];
         for policy in &POLICY_TABLE {
@@ -678,7 +690,11 @@ mod tests {
                     let got = governed_setting(policy, key, &json!(v)).as_i64().unwrap();
                     if *key == "screen.capture_interval_seconds" {
                         // a longer interval is less work; 0 = periodic capture paused
-                        assert!(got == 0 || got >= *v, "{key}={v} at {:?} -> {got}", policy.level);
+                        assert!(
+                            got == 0 || got >= *v,
+                            "{key}={v} at {:?} -> {got}",
+                            policy.level
+                        );
                     } else {
                         assert!(got <= *v, "{key}={v} at {:?} -> {got}", policy.level);
                         assert!(got >= 1, "{key}");
@@ -687,7 +703,11 @@ mod tests {
             }
             // the model budget is never touched: the 15 GB cap stays the ceiling
             assert_eq!(
-                governed_setting(policy, "resources.model_memory_budget_bytes", &json!(15_000_000_000_i64)),
+                governed_setting(
+                    policy,
+                    "resources.model_memory_budget_bytes",
+                    &json!(15_000_000_000_i64)
+                ),
                 json!(15_000_000_000_i64)
             );
             assert_ne!(
@@ -705,11 +725,26 @@ mod tests {
     #[test]
     fn intervals_grow_and_critical_pauses_periodic_capture() {
         let key = "screen.capture_interval_seconds";
-        assert_eq!(governed_setting(policy_for(Reduced), key, &json!(30)), json!(60));
-        assert_eq!(governed_setting(policy_for(Constrained), key, &json!(30)), json!(120));
-        assert_eq!(governed_setting(policy_for(Constrained), key, &json!(3000)), json!(3600));
-        assert_eq!(governed_setting(policy_for(Critical), key, &json!(30)), json!(0));
-        assert_eq!(governed_setting(policy_for(Critical), key, &json!(0)), json!(0));
+        assert_eq!(
+            governed_setting(policy_for(Reduced), key, &json!(30)),
+            json!(60)
+        );
+        assert_eq!(
+            governed_setting(policy_for(Constrained), key, &json!(30)),
+            json!(120)
+        );
+        assert_eq!(
+            governed_setting(policy_for(Constrained), key, &json!(3000)),
+            json!(3600)
+        );
+        assert_eq!(
+            governed_setting(policy_for(Critical), key, &json!(30)),
+            json!(0)
+        );
+        assert_eq!(
+            governed_setting(policy_for(Critical), key, &json!(0)),
+            json!(0)
+        );
     }
 
     #[test]

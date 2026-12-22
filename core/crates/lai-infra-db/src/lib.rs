@@ -30,11 +30,11 @@ pub mod sql;
 pub mod stores;
 
 pub use account_store::SqliteAccountStore;
-pub use login_store::SqliteSiteLoginStore;
 pub use agent_store::SqliteAgentStore;
 pub use connection::{detect_capabilities, open_connection, read_pragmas, SqliteCapabilities};
 pub use context_store::SqliteContextStore;
 pub use database::{is_corruption_error, SqliteDatabase};
+pub use login_store::SqliteSiteLoginStore;
 pub use memory_store::{archive_in, SqliteMemoryStore};
 pub use migrations_runner::{load_migrations, Migration, MigrationRunner};
 pub use model_registry::SqliteModelRegistry;

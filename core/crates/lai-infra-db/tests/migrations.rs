@@ -93,6 +93,8 @@ fn checksums_match_python_core() {
         "14a8a5b6e867a033af5d3f18dc5440425a69bf3fc9602f6154193ab7b3fcae57",
         // Rust only (Phase 8.5): resumable embedding reindex jobs.
         "a67a8184876fe9538614189cc402ddcac2cfaac0a1f0664b59bd576bdbb52094",
+        // Rust only: website sign-ins.
+        "413df5ace0bdca0f86704f1d61c7c7700b7b79ecbf05a5419653cfe6e015f5e5",
     ];
     let actual: Vec<String> = load_migrations()
         .unwrap()
@@ -107,7 +109,10 @@ fn fresh_database_applies_all() {
     let tmp = tempfile::tempdir().unwrap();
     let conn = conn(tmp.path());
     let runner = runner();
-    assert_eq!(runner.migrate(&conn).unwrap(), vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!(
+        runner.migrate(&conn).unwrap(),
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    );
     let tables = names(&conn, "table");
     for t in EXPECTED_TABLES {
         assert!(tables.contains(t), "missing table {t}");

@@ -447,9 +447,18 @@ pub const RESPONSE_TYPE_FOR_REQUEST: &[(&str, &str)] = &[
     ("scheduler.runs", "scheduler.runs_result"),
     ("automation.status", "automation.status_result"),
     ("automation.adapters", "automation.adapters_result"),
-    ("automation.request_permission", "automation.permission_result"),
-    ("memory.embeddings_status", "memory.embeddings_status_result"),
-    ("memory.reindex_embeddings", "memory.embeddings_status_result"),
+    (
+        "automation.request_permission",
+        "automation.permission_result",
+    ),
+    (
+        "memory.embeddings_status",
+        "memory.embeddings_status_result",
+    ),
+    (
+        "memory.reindex_embeddings",
+        "memory.embeddings_status_result",
+    ),
     ("web.status", "web.status_result"),
     ("web.set_key", "web.status_result"),
     ("logins.list", "logins.list_result"),
@@ -752,8 +761,8 @@ mod tests {
         for t in EVENT_TYPES {
             assert!(ServerMessage::TYPES.contains(t));
         }
-        assert_eq!(ServerMessage::TYPES.len(), 63);
-        assert_eq!(ClientMessage::TYPES.len(), 71);
+        assert_eq!(ServerMessage::TYPES.len(), 64);
+        assert_eq!(ClientMessage::TYPES.len(), 77);
     }
 
     #[test]

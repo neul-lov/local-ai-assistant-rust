@@ -698,7 +698,10 @@ pub fn build_login_tools(
     let preflight = move |args: BrowserUseLoginArgs, ctx: ToolContext| {
         let (browser, logins) = (b.clone(), l.clone());
         async move {
-            let login = logins.resolve_for_agent(&args.site).await.map_err(failure)?;
+            let login = logins
+                .resolve_for_agent(&args.site)
+                .await
+                .map_err(failure)?;
             if browser
                 .session_for_task(ctx.task_id)
                 .is_some_and(|s| browser.has_login(s, login.id))
@@ -724,7 +727,10 @@ pub fn build_login_tools(
     let use_login = move |args: BrowserUseLoginArgs, ctx: ToolContext| {
         let (browser, logins) = (browser.clone(), logins.clone());
         async move {
-            let login = logins.resolve_for_agent(&args.site).await.map_err(failure)?;
+            let login = logins
+                .resolve_for_agent(&args.site)
+                .await
+                .map_err(failure)?;
             let applied: LaiResult<()> = async {
                 let session_id = match browser.session_for_task(ctx.task_id) {
                     Some(id) => id,
