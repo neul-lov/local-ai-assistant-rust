@@ -4,7 +4,7 @@
 //! | Tool | Approval |
 //! |---|---|
 //! | every `ui_*` tool | an `app.control` grant for `ui:<bundle id>`: the approval names the app |
-//! | `ui_click` on something labelled send / delete / buy / pay / submit / post (also in Korean), `ui_key` return / enter | **confirm tier**: a fresh, explicitly confirmed approval every time |
+//! | `ui_click` on something labelled send / delete / buy / pay / submit / post (also in Korean) or on a button without a label, `ui_key` return / enter / space / command+delete | **confirm tier**: a fresh, explicitly confirmed approval every time |
 //!
 //! * **Off by default.** `automation.ui_control_enabled` must be on (Settings › Tools); otherwise
 //!   every call fails before anything is asked or touched. macOS Accessibility must be granted to
@@ -138,8 +138,25 @@ fn tool_failure(code: ToolErrorCode, message: &str) -> ToolError {
     ToolError::Failure(ToolFailure::new(code, message))
 }
 
-fn needs_confirm(label: Option<&str>) -> bool {
-    let Some(label) = label else { return false };
+/// A button without a label may be any of them.
+fn needs_confirm(seen: &SeenElement) -> bool {
+    match seen.label.as_deref().map(str::trim) {
+        None | Some("") => seen.role == "AXButton",
+        Some(label) => names_confirm_action(label),
+    }
+}
+
+/// Return sends or submits, Space presses the focused button, Command+Delete moves files to the
+/// Trash.
+fn key_needs_confirm(key: &str, modifiers: &[String]) -> bool {
+    match key {
+        "return" | "enter" | "space" => true,
+        "delete" | "forward_delete" => modifiers.iter().any(|m| m == "command"),
+        _ => false,
+    }
+}
+
+fn names_confirm_action(label: &str) -> bool {
     let lower = label.to_lowercase();
     let tokens: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).collect();
     CONFIRM_WORDS.iter().any(|w| {
@@ -315,7 +332,7 @@ pub fn build_ui_tools(
             pc.check_enabled()?;
             let (bundle, _) = pc.bundle_id(&args.app).await?;
             let seen = pc.seen(&ctx, &bundle, &args.element_id)?;
-            let confirm = needs_confirm(seen.label.as_deref());
+            let confirm = needs_confirm(&seen);
             pc.need(&args.app, format!("click {}", describe(&seen)), confirm).await
         }
     };
@@ -330,7 +347,7 @@ pub fn build_ui_tools(
                 async move {
                     let (bundle, _) = hc.bundle_id(&args.app).await?;
                     let seen = hc.seen(&ctx, &bundle, &args.element_id)?;
-                    hc.require(&ctx, &bundle, needs_confirm(seen.label.as_deref()))?;
+                    hc.require(&ctx, &bundle, needs_confirm(&seen))?;
                     let out = hc
                         .run(
                             "click",
@@ -411,7 +428,7 @@ pub fn build_ui_tools(
                 .chain([args.key.as_str()])
                 .collect::<Vec<_>>()
                 .join("+");
-            let confirm = matches!(args.key.as_str(), "return" | "enter");
+            let confirm = key_needs_confirm(&args.key, &args.modifiers);
             pc.need(&args.app, format!("press {combo}"), confirm).await
         }
     };
@@ -419,13 +436,13 @@ pub fn build_ui_tools(
     registry.register(
         ToolSpec::new(
             "ui_key",
-            "Press one key (with optional modifiers) in a running app, e.g. command+n for a new document, tab, escape, arrows. Letters only with command (a c v x z f n s t b i u). Return/Enter always asks the user to confirm (it may send or submit).",
+            "Press one key (with optional modifiers) in a running app, e.g. command+n for a new document, tab, escape, arrows. Letters only with command (a c v x z f n s t b i u). Return, Enter, Space and command+delete always ask the user to confirm (they may send, submit or delete).",
             ArgsModel::new(UI_KEY_SCHEMA, &[]),
             move |args: UiKeyArgs, ctx: ToolContext| {
                 let hc = hc.clone();
                 async move {
                     let (bundle, _) = hc.bundle_id(&args.app).await?;
-                    hc.require(&ctx, &bundle, matches!(args.key.as_str(), "return" | "enter"))?;
+                    hc.require(&ctx, &bundle, key_needs_confirm(&args.key, &args.modifiers))?;
                     let out = hc
                         .run(
                             "key",
@@ -489,15 +506,32 @@ pub fn build_ui_tools(
 mod tests {
     use super::*;
 
+    fn button(label: Option<&str>) -> SeenElement {
+        SeenElement {
+            role: "AXButton".into(),
+            label: label.map(str::to_string),
+        }
+    }
+
     #[test]
     fn confirm_words() {
         for label in ["Send", "Delete Message", "Buy now", "결제하기", "전송", "Place Order", "Submit form"] {
-            assert!(needs_confirm(Some(label)), "{label}");
+            assert!(needs_confirm(&button(Some(label))), "{label}");
         }
         for label in ["Sender list", "Bold", "Format", "새 문서", "Postpone"] {
-            assert!(!needs_confirm(Some(label)), "{label}");
+            assert!(!needs_confirm(&button(Some(label))), "{label}");
         }
-        assert!(!needs_confirm(None));
+        assert!(needs_confirm(&button(None)) && needs_confirm(&button(Some(" "))));
+        let field = SeenElement { role: "AXTextField".into(), label: None };
+        assert!(!needs_confirm(&field));
+    }
+
+    #[test]
+    fn keys_that_act_are_confirmed() {
+        let command = ["command".to_string()];
+        assert!(key_needs_confirm("return", &[]) && key_needs_confirm("space", &[]));
+        assert!(key_needs_confirm("delete", &command) && !key_needs_confirm("delete", &[]));
+        assert!(!key_needs_confirm("n", &command) && !key_needs_confirm("tab", &[]));
     }
 
     #[test]

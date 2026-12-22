@@ -935,8 +935,9 @@ async fn final_failure_notifies_and_audits() {
     let task = fx.service.schedule(spec, "ui").await.unwrap();
     fx.service.start().await.unwrap();
     fx.service.kick();
-    let run = fx.wait_run(task.id, TaskRunStatus::Failed).await;
+    // The task first: its run is also `failed` for a moment before the second attempt.
     let failed_task = fx.wait_task(task.id, TaskStatus::Failed).await;
+    let run = fx.wait_run(task.id, TaskRunStatus::Failed).await;
     assert_eq!(run.attempt, 2, "two attempts on the one slot row");
     assert!(run.error.as_deref().unwrap().contains("disk is full"));
     assert_eq!(failed_task.run_count, 1);

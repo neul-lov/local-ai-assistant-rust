@@ -608,6 +608,7 @@ impl CoreApplication {
             model_service.set_engine_source(engine_on.clone());
             scheduler.set_ai_gate(engine_on.clone());
             let (ms, ag, sc) = (model_service.clone(), agent.clone(), scheduler.clone());
+            let switching = Arc::new(tokio::sync::Mutex::new(()));
             let default_model = {
                 let value = value.clone();
                 move || {
@@ -621,10 +622,14 @@ impl CoreApplication {
                 if !keys.iter().any(|k| k == "engine.enabled") {
                     return;
                 }
-                let on = engine_on();
                 let (ms, ag, sc) = (ms.clone(), ag.clone(), sc.clone());
+                let (engine_on, switching) = (engine_on.clone(), switching.clone());
                 let fallback = default_model();
                 tokio::spawn(async move {
+                    // One change at a time, each to the newest choice: a quick off and on would
+                    // otherwise end in the order the two finish.
+                    let _one = switching.lock().await;
+                    let on = engine_on();
                     if on {
                         ms.set_engine_enabled(true, fallback, "user").await;
                         sc.set_ai_paused(false);

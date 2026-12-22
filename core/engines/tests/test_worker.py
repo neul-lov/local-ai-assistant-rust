@@ -6,6 +6,7 @@ import resource
 import time
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import IO, Any
@@ -14,6 +15,7 @@ import pytest
 
 from lai_engines.engines import ContextOverflow, fit_messages
 from lai_engines.fake import approx_tokens
+from lai_engines.worker import Worker
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -108,6 +110,16 @@ def test_load_failure_and_second_load(worker: WorkerProc, tmp_path: Path) -> Non
     assert load(worker, spec(tmp_path))["ev"] == "loaded"
     again = load(worker, spec(tmp_path))
     assert again == {"ev": "load_failed", "error": "a model is already loaded in this worker"}
+
+
+def test_a_reply_that_is_about_to_end_is_not_busy() -> None:
+    """The core asks for the next reply as soon as it has the last event of the one before."""
+    read_fd, write_fd = os.pipe()
+    ending = Worker(write_fd)
+    ending._gen_thread = threading.Thread(target=time.sleep, args=(0.05,))
+    ending._gen_thread.start()
+    assert not ending._busy()
+    os.close(read_fd)
 
 
 def test_busy_cancel_and_overflow(worker: WorkerProc, tmp_path: Path) -> None:

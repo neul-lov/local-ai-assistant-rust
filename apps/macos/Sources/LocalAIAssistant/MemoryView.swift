@@ -208,12 +208,12 @@ struct MemoryDetailView: View {
                 } else {
                     Text(memory.content).font(.title3).textSelection(.enabled)
                     Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 3) {
-                        row(L("Kind"), stateText(stateText(memory.kind.rawValue)))
-                        row(L("Status"), stateText(stateText(memory.status.rawValue)))
+                        row(L("Kind"), stateText(memory.kind.rawValue))
+                        row(L("Status"), stateText(memory.status.rawValue))
                         row(L("Where from"), VerificationLabel.text(memory.verification))
                         row(L("Confidence"), String(format: "%.2f", memory.confidence))
                         row(L("Importance"), String(format: "%.2f", memory.importance))
-                        row(L("Sensitivity"), stateText(stateText(memory.sensitivity.rawValue)))
+                        row(L("Sensitivity"), stateText(memory.sensitivity.rawValue))
                         row(L("Version"), "\(memory.version)")
                         if let predicate = memory.predicate { row(L("Fact"), "\(memory.subject) · \(predicate) · \(memory.object ?? "")") }
                         row(L("Updated"), memory.updatedAt.shown(date: .abbreviated, time: .shortened))

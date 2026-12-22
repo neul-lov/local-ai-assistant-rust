@@ -14,7 +14,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use lai_contracts::audit::{AuditEvent, AuditOutcome, AuditSink};
 use lai_contracts::base::{utc_now, Timestamp};
-use lai_contracts::browser_policy::parse_origin;
+use lai_contracts::browser_policy::{parse_origin, site_of};
 use lai_contracts::components::accounts::{Secret, SecretStore};
 use lai_contracts::components::browser::BrowserWorkerHost;
 use lai_contracts::components::logins::{
@@ -94,11 +94,7 @@ fn of_site(cookie: &JsonValue, origin: &str) -> bool {
     let Ok(origin) = parse_origin(origin) else {
         return false;
     };
-    let site = |host: &str| {
-        let labels: Vec<&str> = host.rsplit('.').take(2).collect();
-        labels.join(".")
-    };
-    cookie_host(cookie).is_some_and(|h| site(h) == site(&origin.host))
+    cookie_host(cookie).is_some_and(|h| site_of(h) == site_of(&origin.host))
 }
 
 /// The cookies of `fresh` that belong to the sites `saved` came from.
@@ -229,6 +225,10 @@ impl LoginService {
 
     /// Add a sign-in, or change one (`password` null keeps the saved password).
     pub async fn save(&self, p: LoginsSavePayload) -> LaiResult<()> {
+        // A sign-in still running was started for the address and the user before this change.
+        if let Some(id) = p.id {
+            self.close_window_of(id).await;
+        }
         let _changes = self.inner.changes.lock().await;
         let deps = &self.inner.deps;
         let name = p.name.trim().to_string();
@@ -627,5 +627,8 @@ mod tests {
         assert!(of("127.0.0.1", "http://127.0.0.1:8080"));
         assert!(!of(".google.com", "https://github.com"));
         assert!(of(".google.com", "https://accounts.google.com"));
+        assert!(of(".shop.co.kr", "https://nid.shop.co.kr"));
+        assert!(!of(".ads.co.kr", "https://nid.shop.co.kr"));
+        assert!(!of("10.0.0.1", "http://127.0.0.1:8080"));
     }
 }

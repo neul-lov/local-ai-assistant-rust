@@ -833,6 +833,7 @@ dependencies = [
  "indexmap",
  "lai-application",
  "lai-contracts",
+ "libc",
  "log",
  "regex",
  "reqwest",

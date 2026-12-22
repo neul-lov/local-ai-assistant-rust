@@ -390,10 +390,12 @@ public final class AppState {
     // MARK: chat
 
     public func loadHistory() async {
-        guard let history = await run({ [connection, sessionID] in
-            try await connection.call(CoreRequests.ChatHistory.self, ChatHistoryPayload(sessionID: sessionID, limit: 200))
+        let requested = sessionID
+        guard let history = await run({ [connection] in
+            try await connection.call(CoreRequests.ChatHistory.self, ChatHistoryPayload(sessionID: requested, limit: 200))
         }) else { return }
-        guard !isGenerating, !isResettingConversation else { return }
+        // `sessionID` is another one when the user already opened the next conversation.
+        guard !isGenerating, !isResettingConversation, sessionID == requested else { return }
         sessionID = history.session?.id
         transcript = history.messages.compactMap { record in
             switch record.role {

@@ -40,7 +40,7 @@ use lai_contracts::components::memory::{
     ArchiveKind, MemoryKind, MemoryProposal, NewArchiveEvent, Principal, PrincipalKind, SourceRef,
     Trust,
 };
-use lai_contracts::components::model_runtime::ChatMessage;
+use lai_contracts::components::model_runtime::{ChatMessage, MessageRole};
 use lai_contracts::errors::{LaiError, LaiResult};
 use lai_contracts::ipc_payloads::AgentStepEventPayload;
 use lai_contracts::tasks::TaskKind;
@@ -62,6 +62,8 @@ pub const DECISION_RETRIES: usize = 2;
 pub const MAX_ERROR_STREAK: i64 = 3;
 pub const MAX_IDENTICAL_CALLS: i64 = 2;
 pub const OBSERVATION_CHARS: usize = 4000;
+/// Room for one decision.
+const DECISION_TOKENS: i64 = 1024;
 
 pub const SYSTEM_PROMPT: &str = r#"You are the task agent of Local AI Assistant, running on the user's Mac.
 Work step by step. Each turn, reply with ONE JSON object and nothing else:
@@ -1164,6 +1166,23 @@ impl Inner {
             .await;
     }
 
+    /// Drops the oldest steps of a prompt that is too long for the model. (The engine would drop the
+    /// oldest message, which is the task itself.)
+    async fn fit(&self, messages: &mut Vec<ChatMessage>) -> LaiResult<()> {
+        let Some(context) = self.llm.context_length() else {
+            return Ok(());
+        };
+        let limit = context - DECISION_TOKENS.min(context / 2);
+        // The rules, the task, then a decision and its result for every step; the last stays.
+        while messages.len() > 4 && self.llm.count_tokens(messages.clone()).await? > limit {
+            messages.drain(2..4);
+            while messages.len() > 3 && messages[2].role != MessageRole::Assistant {
+                messages.remove(2);
+            }
+        }
+        Ok(())
+    }
+
     async fn plan(
         &self,
         run: &mut Run,
@@ -1185,12 +1204,13 @@ impl Inner {
                 actor: run.ctx.requester.clone(),
                 title: format!("Agent step: {}", truncate_chars(&run.record.goal, 50)),
                 json_schema: Some(schema.clone()),
-                max_tokens: Some(1024),
+                max_tokens: Some(DECISION_TOKENS),
                 temperature: Some(0.2),
             };
             let decision = if let Some(decision) = run.decided.pop_front() {
                 decision
             } else {
+                self.fit(&mut attempt_messages).await?;
                 let completion = self.llm.complete(attempt_messages.clone(), options).await?;
                 match parse_decision(&completion.text) {
                     Ok(decision) => decision,

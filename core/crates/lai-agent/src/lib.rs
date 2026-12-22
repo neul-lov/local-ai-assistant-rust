@@ -7,6 +7,7 @@ mod args;
 pub mod automation_tools;
 pub mod browser;
 pub mod browser_tools;
+pub mod charset;
 pub mod chat_tools;
 pub mod embedding_handlers;
 mod handler_util;

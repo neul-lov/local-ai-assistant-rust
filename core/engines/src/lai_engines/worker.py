@@ -142,13 +142,21 @@ class Worker:
             traceback.print_exc(file=sys.stderr)
             self.emit({"ev": "count_failed", "id": count_id, "error": f"{type(exc).__name__}: {exc}"[:2000]})
 
+    def _busy(self) -> bool:
+        """Whether a reply is still being made. A thread that has just sent its last event is only
+        about to end: the core may ask for the next reply before it has."""
+        thread = self._gen_thread
+        if thread is not None:
+            thread.join(timeout=0.2)
+        return thread is not None and thread.is_alive()
+
     def generate(self, cmd: dict[str, Any]) -> None:
         gen_id = str(cmd["id"])
         engine = self._engine
         if engine is None:
             self.emit({"ev": "gen_failed", "id": gen_id, "code": "MODEL_NOT_LOADED", "error": "no model"})
             return
-        if self._gen_thread is not None and self._gen_thread.is_alive():
+        if self._busy():
             self.emit({"ev": "gen_failed", "id": gen_id, "code": "CONFLICT", "error": "engine busy"})
             return
         cancel = threading.Event()
@@ -224,7 +232,7 @@ class Worker:
         if embedder is None:
             self.emit({"ev": "embed_failed", "id": embed_id, "error": "no embedding model"})
             return
-        if self._gen_thread is not None and self._gen_thread.is_alive():
+        if self._busy():
             self.emit({"ev": "embed_failed", "id": embed_id, "error": "engine busy"})
             return
         cancel = threading.Event()

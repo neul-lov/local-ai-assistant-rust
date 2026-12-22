@@ -484,6 +484,13 @@ async fn consolidation_run_lifecycle_and_hidden_summaries() {
     })
     .await
     .unwrap();
+    // a run whose conversation was deleted meanwhile commits nothing
+    let gone = transact(&memory, move |tx| {
+        tx.set_run_stage(Uuid::new_v4(), ConsolidationStage::Committed.as_str(), None)
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(gone.kind, ErrorKind::NotFound);
     let mut state = JsonMap::new();
     state.insert("extracted".into(), json!(2));
     let updated = store

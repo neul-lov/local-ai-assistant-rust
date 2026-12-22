@@ -135,7 +135,12 @@ impl WebService {
         if raw.is_empty() {
             return None;
         }
-        let url = Url::parse(&raw).ok()?;
+        let mut url = Url::parse(&raw).ok()?;
+        // `join` replaces what follows the last slash: an instance may live in a folder, and its
+        // address may be the search page's own.
+        let path = url.path().trim_end_matches('/').trim_end_matches("/search");
+        let path = format!("{path}/");
+        url.set_path(&path);
         matches!(url.scheme(), "http" | "https").then_some(url)
     }
 
@@ -265,7 +270,7 @@ impl WebService {
             )
             .await?;
         let kind = content_type.to_ascii_lowercase();
-        let raw = String::from_utf8_lossy(&bytes).into_owned();
+        let raw = crate::charset::decode(&bytes, &content_type);
         let (title, text) = if kind.contains("html") || kind.is_empty() {
             (html_title(&raw), html_to_text(&raw))
         } else if kind.starts_with("text/") || kind.contains("json") || kind.contains("xml") {
@@ -307,6 +312,7 @@ impl WebService {
         headers: &[(&str, String)],
         allow_private: bool,
     ) -> LaiResult<(Url, String, Vec<u8>)> {
+        let origin = url.origin();
         let mut current = url;
         for _ in 0..=MAX_REDIRECTS {
             let addrs = checked_addresses(&current, allow_private).await?;
@@ -322,8 +328,11 @@ impl WebService {
                 .get(current.clone())
                 .header(reqwest::header::ACCEPT, accept)
                 .header(reqwest::header::ACCEPT_LANGUAGE, "ko,en;q=0.8");
-            for (name, value) in headers {
-                request = request.header(*name, value);
+            // They may hold the user's key: never for a host a redirect leads to.
+            if current.origin() == origin {
+                for (name, value) in headers {
+                    request = request.header(*name, value);
+                }
             }
             let mut response = request.send().await.map_err(|e| {
                 if e.is_timeout() {
@@ -728,6 +737,45 @@ mod tests {
         let svc = WebService::new(Arc::new(|_| JsonValue::Null), None);
         assert_eq!(rt.block_on(svc.provider()).0, SearchProvider::Wikipedia);
         assert!(svc.enabled());
+    }
+
+    #[test]
+    fn a_searxng_address_may_be_a_folder() {
+        for (address, base) in [
+            ("http://127.0.0.1:8888", "http://127.0.0.1:8888/"),
+            ("https://home.example/searx", "https://home.example/searx/"),
+            ("https://home.example/searx/search", "https://home.example/searx/"),
+            ("https://home.example/search/", "https://home.example/"),
+        ] {
+            let svc = WebService::new(Arc::new(move |_| json!(address)), None);
+            assert_eq!(svc.searxng_base().unwrap().as_str(), base);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_redirect_does_not_take_the_key_along() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        async fn serve(listener: TcpListener, answer: String) -> String {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 4096];
+            let n = stream.read(&mut request).await.unwrap();
+            stream.write_all(answer.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&request[..n]).to_lowercase()
+        }
+        let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let start = format!("http://{}/", first.local_addr().unwrap());
+        let next = second.local_addr().unwrap();
+        let moved = format!("HTTP/1.1 302 Found\r\nLocation: http://{next}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let found = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_string();
+        let first = tokio::spawn(serve(first, moved));
+        let second = tokio::spawn(serve(second, found));
+        let svc = WebService::new(Arc::new(|_| JsonValue::Null), None);
+        let key = [("X-Subscription-Token", "test-key".to_string())];
+        svc.fetch_json(start.parse().unwrap(), &key, true).await.unwrap();
+        assert!(first.await.unwrap().contains("test-key"));
+        assert!(!second.await.unwrap().contains("test-key"));
     }
 
     #[test]

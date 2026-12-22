@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lai_contracts::base::JsonMap;
-use lai_contracts::browser_policy::parse_origin;
+use lai_contracts::browser_policy::{parse_origin, site_of};
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, BufReader};
 use tokio::process::Child;
@@ -297,18 +297,6 @@ impl Auto {
             })
             .unwrap_or_default();
     }
-}
-
-/// The part of a host that one owner controls: `accounts.google.com` -> `google.com`,
-/// `nid.site.co.kr` -> `site.co.kr`. Addresses and single names stay whole.
-fn site_of(host: &str) -> String {
-    let labels: Vec<&str> = host.split('.').collect();
-    let n = labels.len();
-    if n <= 2 || host.contains(':') || host.chars().all(|c| c.is_ascii_digit() || c == '.') {
-        return host.to_string();
-    }
-    let country = labels[n - 1].len() == 2 && labels[n - 2].len() <= 3;
-    labels[n - if country { 3 } else { 2 }..].join(".")
 }
 
 /// Whether a page without any form looks like the site after the sign-in, not like one more step.

@@ -847,6 +847,18 @@ fn split(url: &str) -> Result<SplitUrl, PolicyError> {
     Ok(parts)
 }
 
+/// The part of a host that one owner controls: `accounts.google.com` -> `google.com`,
+/// `nid.site.co.kr` -> `site.co.kr`. Addresses and single names stay whole.
+pub fn site_of(host: &str) -> String {
+    let labels: Vec<&str> = host.split('.').collect();
+    let n = labels.len();
+    if n <= 2 || host.contains(':') || host.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return host.to_string();
+    }
+    let country = labels[n - 1].len() == 2 && labels[n - 2].len() <= 3;
+    labels[n - if country { 3 } else { 2 }..].join(".")
+}
+
 /// The origin of an http(s) URL; a [`PolicyError`] for anything else.
 pub fn parse_origin(url: &str) -> Result<Origin, PolicyError> {
     let parts = split(url)?;
