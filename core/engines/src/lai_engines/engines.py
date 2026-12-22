@@ -447,7 +447,7 @@ class LlamaCppEmbedder:
         import llama_cpp
 
         llm = self._llm
-        llm._ctx.kv_cache_clear()
+        llm._ctx.kv_cache_clear()  # type: ignore[no-untyped-call, unused-ignore]
         batch = llama_cpp.llama_batch_init(len(tokens), 0, 1)
         try:
             batch.n_tokens = len(tokens)
@@ -466,7 +466,7 @@ class LlamaCppEmbedder:
             return [float(ptr[i]) for i in range(self.dimensions)]
         finally:
             llama_cpp.llama_batch_free(batch)
-            llm._ctx.kv_cache_clear()
+            llm._ctx.kv_cache_clear()  # type: ignore[no-untyped-call, unused-ignore]
 
     def close(self) -> None:
         self._llm.close()

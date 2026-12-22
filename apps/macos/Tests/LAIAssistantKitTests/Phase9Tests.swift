@@ -62,8 +62,8 @@ struct CoreLaunchModeTests {
     }
 }
 
-/// Live descendants of this test process (`ps`), for the subprocess leak check.
-func descendantPIDs() -> [Int32] {
+/// Every live (non-zombie) process and its parent (`ps`).
+func processParents() -> [Int32: Int32] {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/bin/ps")
     process.arguments = ["-A", "-o", "pid=,ppid=,stat="]
@@ -72,22 +72,30 @@ func descendantPIDs() -> [Int32] {
     try? process.run()
     let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     process.waitUntilExit()
-    var children: [Int32: [Int32]] = [:]
+    var parents: [Int32: Int32] = [:]
     for line in output.split(separator: "\n") {
         let parts = line.split(separator: " ", omittingEmptySubsequences: true)
         guard parts.count >= 3, let pid = Int32(parts[0]), let ppid = Int32(parts[1]), !parts[2].hasPrefix("Z") else { continue }
-        children[ppid, default: []].append(pid)
+        parents[pid] = ppid
     }
-    var found: [Int32] = []
-    var frontier = [getpid()]
+    return parents
+}
+
+/// `root` and its live descendants. The leak checks follow one core's own process tree, not every
+/// child of the test process: other suites run in parallel and have cores and helpers of their own.
+func processTree(of root: Int) -> Set<Int32> {
+    let parents = processParents()
+    guard parents[Int32(root)] != nil else { return [] }
+    var found: Set<Int32> = [Int32(root)]
+    var frontier = [Int32(root)]
     while let parent = frontier.popLast() {
-        for child in children[parent] ?? [] where child != process.processIdentifier {
-            found.append(child)
-            frontier.append(child)
-        }
+        for (child, ppid) in parents where ppid == parent && found.insert(child).inserted { frontier.append(child) }
     }
     return found
 }
+
+/// Those of `pids` that still run (also when they were orphaned to launchd).
+func stillRunning(_ pids: Set<Int32>) -> Set<Int32> { pids.intersection(processParents().keys) }
 
 /// Open file descriptors of this process.
 func openDescriptorCount() -> Int {
@@ -108,6 +116,9 @@ struct Phase9LifecycleTests {
             #expect(await state.power(.wake) != nil)
             #expect(state.phase.isConnected)
 
+            var started = processTree(of: firstPID)
+            #expect(started.contains(Int32(firstPID)))
+
             // The core crashes: the app notices, relaunches it (development mode) and reconnects.
             kill(pid_t(firstPID), SIGKILL)
             try await waitFor("relaunch", timeout: 60) {
@@ -115,9 +126,12 @@ struct Phase9LifecycleTests {
                 return state.phase.isConnected
             }
 
-            // Shutdown stops the core the app launched and leaves no subprocess.
+            // Shutdown stops the core the app launched; nothing either core started is left.
+            let secondPID = try #require(h.corePID)
+            started.formUnion(processTree(of: secondPID))
+            #expect(started.contains(Int32(secondPID)))
             await state.shutdown(terminateLaunchedCore: true)
-            try await waitFor("no subprocesses", timeout: 30) { descendantPIDs().isEmpty }
+            try await waitFor("no subprocesses", timeout: 30) { stillRunning(started).isEmpty }
             #expect(!FileManager.default.fileExists(atPath: h.paths.socketURL.path))
         }
     }
@@ -126,10 +140,12 @@ struct Phase9LifecycleTests {
         weak var weakState: AppState?
         weak var weakConnection: CoreConnection?
         let descriptorsBefore = openDescriptorCount()
+        var started: Set<Int32> = []
         try await withHarness { h in
             for round in 0..<5 {
                 let state = try await h.connectedApp()
                 await state.send("round \(round)")
+                started.formUnion(processTree(of: try #require(h.corePID)))
                 await state.shutdown(terminateLaunchedCore: round == 4)
                 weakState = state
                 weakConnection = state.connection
@@ -142,7 +158,8 @@ struct Phase9LifecycleTests {
         }
         #expect(weakState == nil, "AppState leaked (retain cycle)")
         #expect(weakConnection == nil, "CoreConnection leaked (retain cycle)")
-        #expect(descendantPIDs().isEmpty, "subprocesses left: \(descendantPIDs())")
+        #expect(!started.isEmpty)
+        #expect(stillRunning(started).isEmpty, "subprocesses left: \(stillRunning(started))")
         #expect(openDescriptorCount() <= descriptorsBefore + 2, "descriptors grew")
     }
 }

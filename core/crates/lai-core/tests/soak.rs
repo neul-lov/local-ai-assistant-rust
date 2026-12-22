@@ -68,6 +68,14 @@ async fn run_agent(client: &IpcClient) {
 }
 
 async fn reminder_round(client: &IpcClient, round: usize) {
+    // A one-shot task waits while the Mac is on battery unless scheduler.run_on_battery is on;
+    // turn it on so this test passes on an unplugged laptop (as in e2e_phase7.rs).
+    ok(
+        client,
+        "settings.update",
+        json!({"values": {"scheduler.run_on_battery": true}}),
+    )
+    .await;
     let created = ok(
         client,
         "scheduler.create",

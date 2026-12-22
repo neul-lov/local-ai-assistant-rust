@@ -167,6 +167,14 @@ async fn every_component_end_to_end_then_clean_shutdown_and_restart() {
     assert_eq!(automation["status"]["adapter_count"], 3);
 
     // ---- a scheduled reminder fires on time
+    // A one-shot task waits while the Mac is on battery unless scheduler.run_on_battery is on;
+    // turn it on so this test passes on an unplugged laptop (as in e2e_phase7.rs).
+    ok(
+        &client,
+        "settings.update",
+        json!({"values": {"scheduler.run_on_battery": true}}),
+    )
+    .await;
     let created = ok(
         &client,
         "scheduler.create",

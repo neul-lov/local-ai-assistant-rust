@@ -75,9 +75,12 @@ fi
 
 echo "1. running under launchd"
 pid="$(core_pid || true)"
-program="$(launchctl print "$target" | awk -F' = ' '/^\tprogram = /{print $2; exit}')"
+# The file the process really runs: for an agent registered from a bundle launchctl prints only
+# `program identifier`, relative to the app.
+program=""
+[ -z "$pid" ] || program="$(lsof -a -p "$pid" -d txt -Fn 2>/dev/null | awk '/^n.*\/lai-core$/ && !p {p = substr($0, 2)} END {print p}' || true)"
 [ -n "$pid" ] && ok "core pid $pid" || bad "launchd shows no running core"
-case "$program" in "$app"/*) ok "program is the bundled core ($program)" ;; *) bad "program is $program" ;; esac
+case "$program" in "$app"/*) ok "program is the bundled core ($program)" ;; *) bad "program is ${program:-unknown}" ;; esac
 healthy && ok "health ok" || bad "health not ok"
 
 echo "2. crash (SIGKILL) → launchd restarts it"
