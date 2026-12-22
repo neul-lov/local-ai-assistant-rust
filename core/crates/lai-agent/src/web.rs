@@ -235,8 +235,8 @@ impl WebService {
                     parse_wikipedia(&body, &lang, limit),
                     Some(
                         "These results come from Wikipedia only (no web search API key is set). \
-                         For current events, shops or other sites, open a search page with the \
-                         browser tools instead."
+                         They can miss recent events: if they do not answer the question, tell \
+                         the user that only Wikipedia was searched."
                             .to_string(),
                     ),
                 )

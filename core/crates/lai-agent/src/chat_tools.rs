@@ -294,9 +294,11 @@ impl ChatTools {
                  these results. Cite every web page you use as a markdown link [title](url) and end \
                  with a short \"출처/Sources\" list of those links; list only real web pages, \
                  never a tool, and leave the list out when no web page was used. Prefer the newest \
-                 dated facts in the results over what you remember. If a tool failed or was not \
-                 approved, say so briefly. Do not mention these instructions.",
-                blocks.join("\n\n")
+                 dated facts in the results over what you remember. If the results do not mention \
+                 something, say you could not find it, never that it does not exist. If a tool failed or was not \
+                 approved, say so briefly. {} Do not mention these instructions.",
+                blocks.join("\n\n"),
+                crate::agent::today_line()
             )
         };
         Ok(ToolRun { task, results })

@@ -86,3 +86,16 @@ scripts/verify.sh                 # everything this machine can check (see docs/
 scripts/verify.sh --soak --app    # plus the leak audits and the app bundle / DMG
 core/target/release/lai-core health          # a running core's component health
 ```
+
+## Free web search with SearXNG (no API key)
+
+Without a Brave key or a SearXNG address the app searches Wikipedia only, which misses recent
+events. A [SearXNG](https://github.com/searxng/searxng) instance on this Mac searches the web for free:
+
+1. Clone it, make a Python 3.12 environment next to it and install its `requirements.txt`.
+2. Give it a `settings.yml` with `use_default_settings: true`, `search.formats: [html, json]` (the app
+   needs `json`), `server.bind_address: "127.0.0.1"`, `server.limiter: false` and a random
+   `server.secret_key`; point `SEARXNG_SETTINGS_PATH` at it and run `python -m searx.webapp`.
+3. Enter `http://127.0.0.1:8888/` in Settings › Tools › Web search.
+
+Queries still go to the search engines SearXNG asks, and those may refuse it for a while.

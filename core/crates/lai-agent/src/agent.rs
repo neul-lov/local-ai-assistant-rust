@@ -75,8 +75,19 @@ Rules:
   user's request.
 - Facts you infer are not verified. To remember something about the user, call memory_remember and cite
   the event id and an exact excerpt of the user's own words; the core decides what is verified.
+- Search results that do not mention something do not show that it does not exist: say you could not
+  find it, never that it is unreleased or made up.
 - When you have enough information, answer with action "final_answer" in the user's language.
 "#;
+
+/// Tells the model today's date: without it a model searches for the year its training ended.
+pub fn today_line() -> String {
+    format!(
+        "Today is {}. What you remember may be older: for anything recent, go by this date and by \
+         dated results, and put no other year in a search query unless the user names one.",
+        chrono::Local::now().format("%Y-%m-%d (%A)")
+    )
+}
 
 const UNKNOWN_OUTCOME_ERROR: &str = "The assistant stopped while this tool was running. It may or may not have taken effect; check before repeating anything with side effects.";
 const RESUMED_NOTE: &str =
@@ -1031,7 +1042,8 @@ impl Inner {
             .collect();
         let tools = py_dumps(&JsonValue::Array(infos), false);
         let mut messages = vec![ChatMessage::system(format!(
-            "{SYSTEM_PROMPT}\nTools:\n{tools}"
+            "{SYSTEM_PROMPT}\n{}\n\nTools:\n{tools}",
+            today_line()
         ))];
         let context = self
             .contexts
@@ -1641,6 +1653,12 @@ mod tests {
 
     fn final_answer(answer: &str) -> String {
         serde_json::json!({"thought": "끝", "action": "final_answer", "tool": "", "arguments": {}, "answer": answer}).to_string()
+    }
+
+    #[test]
+    fn the_model_is_told_the_date() {
+        let year = chrono::Local::now().format("%Y-").to_string();
+        assert!(today_line().starts_with(&format!("Today is {year}")));
     }
 
     #[test]
