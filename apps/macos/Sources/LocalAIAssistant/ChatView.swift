@@ -51,13 +51,34 @@ struct ChatView: View {
                     }
                 }
                 .padding(12)
+                // Outside the lazy stack: scrolled out of sight it must keep what was typed.
+                if let request = state.accountRequest {
+                    ConnectAccountView(state: state, request: request)
+                        .id(request.id)
+                        .padding([.horizontal, .bottom], 12)
+                    Color.clear.frame(height: 1).id(Self.signInEnd)
+                }
             }
+            .onChange(of: state.accountRequest?.id) { showSignIn(proxy) }
+            .onChange(of: state.logins?.window?.step) { showSignIn(proxy) }
+            .onChange(of: state.boxSignIn) { showSignIn(proxy) }
             .onChange(of: state.transcript.last?.text) {
+                if state.accountRequest != nil { return showSignIn(proxy) }
                 if let last = state.transcript.last { proxy.scrollTo(last.id, anchor: .bottom) }
             }
             .onChange(of: state.transcript.last.map { state.toolSteps(for: $0).count }) {
                 if let last = state.transcript.last { proxy.scrollTo(last.id, anchor: .bottom) }
             }
+        }
+    }
+
+    private static let signInEnd = "signInEnd"
+
+    private func showSignIn(_ proxy: ScrollViewProxy) {
+        guard state.accountRequest != nil else { return }
+        Task { @MainActor in // after the box has its new height
+            try? await Task.sleep(for: .milliseconds(80))
+            withAnimation { proxy.scrollTo(Self.signInEnd, anchor: .bottom) }
         }
     }
 

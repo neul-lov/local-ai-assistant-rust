@@ -13,6 +13,9 @@ struct MemoryView: View {
     @State private var selection: UUID?
     @State private var adding = false
     @State private var exportSensitive = false
+    @State private var deleting: MemoryRecord?
+    @State private var confirmDeleteAll = false
+    @State private var deletingAll = false
 
     var body: some View {
         HSplitView {
@@ -20,7 +23,15 @@ struct MemoryView: View {
                 searchBar
                 Divider()
                 List(state.memoryHits, id: \.memory.uid, selection: $selection) { hit in
-                    MemoryRow(memory: hit.memory, snippet: hit.snippet).tag(hit.memory.uid)
+                    HStack {
+                        MemoryRow(memory: hit.memory, snippet: hit.snippet)
+                        Spacer(minLength: 4)
+                        Button { deleting = hit.memory } label: { Image(systemName: "trash") }
+                            .buttonStyle(.borderless)
+                            .help(L("Delete…")).accessibilityLabel(L("Delete…"))
+                            .accessibilityIdentifier("memory.delete")
+                    }
+                    .tag(hit.memory.uid)
                 }
                 .accessibilityIdentifier("memory.list")
                 Divider()
@@ -42,6 +53,14 @@ struct MemoryView: View {
         .onAppear { Task { await search() } }
         .onChange(of: selection) { _, uid in
             if let uid { Task { await state.loadMemory(uid) } }
+        }
+        .confirmationDialog(L("Delete this memory permanently?"),
+                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { memory in
+            Button(L("Delete permanently"), role: .destructive) {
+                Task { await state.deleteMemory(target: .memory, id: memory.uid.uuidString, reason: "deleted by the user") }
+            }
+        } message: { memory in
+            Text(verbatim: "“\(memory.content.prefix(120))”\n" + L("It is erased with its history. This cannot be undone."))
         }
         .sheet(isPresented: $adding) { AddMemorySheet(state: state, isPresented: $adding) }
     }
@@ -89,6 +108,25 @@ struct MemoryView: View {
                     Task { await state.exportMemories(includeArchive: true, includeSensitive: exportSensitive) }
                 }
                 .font(.caption)
+            }
+            HStack {
+                Button(L("Delete all memories…"), role: .destructive) { confirmDeleteAll = true }
+                    .buttonStyle(.borderless).foregroundStyle(.red).font(.caption)
+                    .disabled(deletingAll)
+                    .accessibilityIdentifier("memory.deleteAll")
+                if deletingAll { ProgressView().controlSize(.small) }
+            }
+            .confirmationDialog(L("Delete all long-term memories?"), isPresented: $confirmDeleteAll) {
+                Button(L("Delete permanently"), role: .destructive) {
+                    deletingAll = true
+                    Task {
+                        await state.deleteAllMemories()
+                        await search()
+                        deletingAll = false
+                    }
+                }
+            } message: {
+                Text(L("Conversations stay, and what is still said in them may be remembered again later. This cannot be undone."))
             }
             if let export = state.lastExport {
                 HStack {

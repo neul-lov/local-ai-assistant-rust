@@ -66,12 +66,42 @@ struct AccountRequestTests {
         }
     }
 
-    @Test func theBoxFits() throws {
+    @Test func theBoxFitsInTheChat() throws {
         let state = AppState(options: CoreConnection.Options(autoLaunch: false))
         for site in ["GitHub", "Google", "example"] {
-            let host = NSHostingView(rootView: ConnectAccountView(state: state, request: AccountRequest(site: site)) {})
-            #expect(host.fittingSize.width == 440)
-            #expect(host.fittingSize.height > 150 && host.fittingSize.height < 500)
+            let host = NSHostingView(rootView: ConnectAccountView(state: state, request: AccountRequest(site: site)).frame(width: 376))
+            #expect(host.fittingSize.width == 376)
+            #expect(host.fittingSize.height > 150 && host.fittingSize.height < 460)
         }
+    }
+
+    @Test func theBoxGoesWithItsConversationAndRepeatsKeepOneBox() async throws {
+        let state = AppState(options: CoreConnection.Options(autoLaunch: false))
+        let started = try step("started", site: "GitHub"), done = try step("completed")
+        for event in [started, done] { state.apply(event); state.openSignInBox(for: event) }
+        let first = try #require(state.accountRequest?.id)
+        state.openSignInBox(for: done) // nothing runs yet: a fresh form
+        #expect(state.accountRequest != nil && state.accountRequest?.id != first)
+        await state.dismissSignInBox()
+        #expect(state.accountRequest == nil && state.boxSignIn == nil)
+    }
+
+    /// The menu bar popover used to close when Settings was used.
+    @Test func theChatStaysOpenWhileOtherWindowsAreUsed() {
+        let windows = WindowManager(state: AppState(options: CoreConnection.Options(autoLaunch: false)))
+        windows.addStatusItem()
+        #expect(windows.status?.button?.image != nil)
+        // Not performClick: its tracking stops the test process's run loop.
+        if let button = windows.status?.button { button.sendAction(button.action, to: button.target) }
+        defer { if let item = windows.status { NSStatusBar.system.removeStatusItem(item) } }
+        let panel = windows.panel
+        #expect(panel?.isVisible == true && panel?.level == .normal && panel?.hidesOnDeactivate == false)
+        windows.showSettings()
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        #expect(panel?.isVisible == true)
+        for window in NSApp.windows where window.isVisible { window.orderOut(nil) }
+        windows.toggleChat()
+        #expect(windows.panel === panel && panel?.level == .floating)
+        panel?.orderOut(nil)
     }
 }

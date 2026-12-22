@@ -79,10 +79,11 @@ public final class AppState {
     public internal(set) var webStatus: WebStatusPayload?
     /// Website sign-ins (actions in AppState+Logins.swift).
     public internal(set) var logins: LoginsListResultPayload?
-    /// The sign-in box a chat asked for (`connect_account`); shown in its own window.
+    /// The sign-in box a chat asked for (`connect_account`); shown in the chat.
     public var accountRequest: AccountRequest?
-    /// The sign-in that box started.
-    var boxSignIn: UUID?
+    /// The sign-in that box started, and when.
+    public internal(set) var boxSignIn: UUID?
+    public internal(set) var boxStartedAt = Date.distantFuture
     public internal(set) var agentDetail: AgentTaskDetail?
     public internal(set) var memoryHits: [MemoryHit] = []
     public internal(set) var memoryDetail: MemoryDetail?
@@ -418,6 +419,7 @@ public final class AppState {
             isStartingNewChat = false
         }
         await stopGeneration()
+        dropIdleSignInBox()
         guard let session = await run({ [connection] in try await connection.call(CoreRequests.ChatNewSession.self, ChatNewSessionPayload()).session }) else { return }
         sessionID = session.id
         transcript = []
@@ -436,11 +438,22 @@ public final class AppState {
         contextStatus = nil
     }
 
+    /// Without this the next message would go to the newest conversation that is left.
+    func startEmptySession() async {
+        guard let session = await run({ [connection] in
+            try await connection.call(CoreRequests.ChatNewSession.self, ChatNewSessionPayload()).session
+        }) else { return }
+        sessionID = session.id
+        transcript = []
+        contextStatus = nil
+    }
+
     /// Shows another conversation (stopping a reply that is still streaming).
     public func switchSession(_ id: UUID) async {
         guard id != sessionID || transcript.isEmpty else { return }
         isResettingConversation = true
         await stopGeneration()
+        dropIdleSignInBox()
         sessionID = id
         isResettingConversation = false
         await loadHistory()

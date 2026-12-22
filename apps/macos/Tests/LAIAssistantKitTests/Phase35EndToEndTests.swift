@@ -1,5 +1,8 @@
+import SwiftUI
+import AppKit
 import Foundation
 import Testing
+@testable import LocalAIAssistant
 @testable import LAIAssistantKit
 import LAICoreClient
 
@@ -155,6 +158,70 @@ struct Phase35EndToEndTests {
             let report = await state.deleteMemory(target: .memory, id: uid.uuidString)
             #expect((report?.removed["memories"] ?? 0) >= 1, "\(state.lastError ?? "") \(String(describing: report))")
             #expect(state.memoryHits.isEmpty && state.memoryDetail == nil)
+        }
+    }
+
+    @Test func conversationsAndMemoriesAreDeletedOneByOneAndAllAtOnce() async throws {
+        try await withHarness { h in
+            let state = try await h.connectedApp()
+            await state.activate(modelID: try h.modelID(state, "tiny.gguf"), params: Harness.small)
+            for text in ["one", "two", "three"] {
+                await state.newSession()
+                await state.send(text)
+            }
+            await state.refreshSessions()
+            #expect(state.sessions.count == 3)
+            let current = try #require(state.sessionID)
+            let other = try #require(state.sessions.first { $0.id != current }?.id)
+            if let dir = ProcessInfo.processInfo.environment["LAI_TEST_PICTURES"] {
+                let host = NSHostingView(rootView: SessionList(state: state).background(Color(nsColor: .windowBackgroundColor)))
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 330), styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = host
+                try await Task.sleep(for: .milliseconds(400))
+                let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: rep)
+                try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("sessions.png"))
+                window.close()
+            }
+
+            if let dir = ProcessInfo.processInfo.environment["LAI_TEST_PICTURES"] {
+                state.accountRequest = AccountRequest(site: "GitHub")
+                let host = NSHostingView(rootView: ChatPanelContent(state: state, windows: WindowManager(state: state))
+                    .background(Color(nsColor: .windowBackgroundColor)))
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 580), styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = host
+                try await Task.sleep(for: .milliseconds(800))
+                let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: rep)
+                try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("chat-signin.png"))
+                window.close()
+                state.accountRequest = nil
+            }
+            #expect(await state.deleteSession(other))
+            #expect(state.sessionID == current && !state.transcript.isEmpty)
+            #expect(await state.deleteSession(current))
+            // An empty chat of its own: the next message must not land in the conversation that is left.
+            #expect(state.transcript.isEmpty && state.sessionID != nil && state.sessionID != current)
+            let left = try #require(state.sessions.first?.id)
+            #expect(state.sessions.count == 1 && state.sessionID != left)
+            await state.send("four")
+            await state.refreshSessions()
+            #expect(state.sessions.count == 2)
+
+            let facts = ["나는 커피를 좋아한다", "내 고양이 이름은 나비다", "나는 서울에 산다"]
+            for fact in facts { await state.remember(content: fact) }
+            await state.searchMemories("")
+            #expect(state.memoryHits.count >= 3)
+            await state.deleteAllMemories()
+            await state.searchMemories("", statuses: MemoryStatus.allCases, includeSensitive: true)
+            #expect(state.memoryHits.isEmpty, "\(state.lastError ?? "")")
+            await state.refreshSessions()
+            #expect(state.sessions.count == 2) // conversations stay
+
+            await state.deleteAllSessions()
+            #expect(state.sessions.isEmpty && state.transcript.isEmpty && state.sessionID != nil, "\(state.lastError ?? "")")
         }
     }
 }

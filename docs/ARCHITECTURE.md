@@ -7,7 +7,7 @@ and Keychain access, plus the browser worker and the Python engine worker):
 ```
 ┌──────────────────────────┐   AF_UNIX stream socket (0600, dir 0700)   ┌─────────────────────────────┐
 │ LocalAIAssistant.app     │   uint32-BE length + JSON envelope         │ Rust Agent Core (lai-core)  │
-│ SwiftUI MenuBarExtra     │ ─────────────────────────────────────────▶ │ tokio, serde                │
+│ SwiftUI in AppKit windows│ ─────────────────────────────────────────▶ │ tokio, serde                │
 │ LAICoreClient (Codable)  │   peer UID check both ways + token hello   │ SQLite (single source of    │
 └──────────────────────────┘                                            │ truth), JSON logs, audit    │
                                                                         └─────────────────────────────┘
@@ -63,7 +63,8 @@ browser → model_service → settings_service → audit_marker → database →
 * `LAIAssistantKit` (library, no views): `CoreConnection` actor (connect, launch, reconnect, relaunch),
   `AppState` (`@MainActor @Observable`, all UI state and actions), `PowerMonitor` (sleep/wake → `system.power`),
   `HotKeyCenter` (Carbon global hotkeys), appearance and login-item helpers.
-* `LocalAIAssistant` (executable): `MenuBarExtra` with the compact chat, a floating chat `NSPanel` (hotkey),
+* `LocalAIAssistant` (executable): a menu bar icon that toggles the chat `NSPanel` (also on the hotkey; it stays open
+  while other windows are used, and account sign-ins run inside the chat),
   the task dashboard and the settings window (8 tabs). Accessory app; windows never own the connection.
 
 ## Model runtime (Phase 2)

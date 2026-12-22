@@ -80,11 +80,31 @@ extension AppState {
         guard case .step(let step) = event, step.phase == .execute, step.status == .completed,
               step.detail.tool == "connect_account" else { return }
         let arguments = agentSteps[step.taskID]?.first { $0.seq == step.seq }?.detail.arguments
-        accountRequest = AccountRequest(site: AccountRequest.site(in: arguments))
+        let request = AccountRequest(site: AccountRequest.site(in: arguments))
+        // Asked again while that sign-in runs: it goes on.
+        if boxSignIn != nil, logins?.window != nil, let accountRequest,
+           accountRequest.site == request.site || (request.preset != nil && accountRequest.preset == request.preset) { return }
+        Task { await closeSignInBox() }
+        accountRequest = request
+    }
+
+    /// The sign-in ended without a session: the box shows its form again.
+    public func boxSignInEnded() { boxSignIn = nil }
+
+    public func dismissSignInBox() async {
+        accountRequest = nil
+        await closeSignInBox()
+    }
+
+    /// The box belongs to the conversation that asked for it, unless a sign-in is running in it.
+    func dropIdleSignInBox() {
+        guard logins?.window == nil else { return }
+        accountRequest = nil
+        boxSignIn = nil
     }
 
     /// The sign-in box was closed: a sign-in it started does not go on behind the user's back.
-    public func closeSignInBox() async {
+    func closeSignInBox() async {
         guard let id = boxSignIn else { return }
         boxSignIn = nil
         guard logins?.window?.loginID == id else { return }
@@ -98,6 +118,7 @@ extension AppState {
         guard await saveLogin(payload),
               let login = logins?.logins.first(where: { $0.id == payload.id || (payload.id == nil && $0.name == payload.name) })
         else { return nil }
+        boxStartedAt = Date()
         await signIn(login.id)
         guard logins?.window?.loginID == login.id else { return nil }
         boxSignIn = login.id

@@ -111,31 +111,30 @@ private struct LoginRow: View {
     }
 }
 
-/// The sign-in box a chat opens (`connect_account`), in its own window: the menu bar popover closes
-/// as soon as the Chromium window comes to the front.
+/// The sign-in box a chat opens (`connect_account`), at the end of that chat.
 struct ConnectAccountView: View {
     let state: AppState
     let request: AccountRequest
-    let close: () -> Void
     @State private var name: String
     @State private var url: String
     @State private var username: String
     @State private var password = ""
-    @State private var signingIn: UUID?
-    @State private var startedAt = Date.distantFuture
     @State private var busy = false
     @State private var problem: String?
+    @FocusState private var focus: Field?
+    private enum Field { case username, password }
 
-    init(state: AppState, request: AccountRequest, close: @escaping () -> Void) {
+    init(state: AppState, request: AccountRequest) {
         self.state = state
         self.request = request
-        self.close = close
         let saved = request.existing(in: state.logins?.logins ?? [])
         _name = State(initialValue: saved?.name ?? request.preset?.name ?? request.site)
         _url = State(initialValue: saved?.loginURL ?? request.preset?.url ?? "https://")
         _username = State(initialValue: saved?.username ?? "")
     }
 
+    private var signingIn: UUID? { state.boxSignIn }
+    private func close() { Task { await state.dismissSignInBox() } }
     private var existing: SiteLogin? { request.existing(in: state.logins?.logins ?? []) }
     private var active: SiteLogin? { state.logins?.logins.first { $0.id == signingIn } }
 
@@ -143,12 +142,12 @@ struct ConnectAccountView: View {
         VStack(alignment: .leading, spacing: 12) {
             if let login = active, let window = state.logins?.window, window.loginID == login.id {
                 SignInProgressView(state: state, login: login, window: window)
-            } else if let login = active, let at = login.signedInAt, at >= startedAt {
+            } else if let login = active, let at = login.signedInAt, at >= state.boxStartedAt {
                 Label(L("\(login.name) is connected"), systemImage: "checkmark.circle.fill")
                     .font(.headline).foregroundStyle(.green)
                 Text(L("Agent tasks can now ask to open it signed in. Each task needs your approval."))
                     .font(.callout).foregroundStyle(.secondary)
-                HStack { Spacer(); Button(L("Close"), action: close).keyboardShortcut(.defaultAction) }
+                HStack { Spacer(); Button(L("Close"), action: close) }
             } else {
                 form
             }
@@ -156,20 +155,25 @@ struct ConnectAccountView: View {
                 Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(20)
-        .frame(width: 440)
+        .textFieldStyle(.roundedBorder)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.accentColor.opacity(0.5)))
+        .accessibilityIdentifier("chat.signIn")
         .task {
             await state.refreshLogins()
             if let existing, username.isEmpty, password.isEmpty { // not over something already typed
                 (name, url, username) = (existing.name, existing.loginURL, existing.username)
             }
+            if signingIn == nil { focus = username.isEmpty ? .username : .password }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard signingIn != nil, !busy else { continue }
                 await state.refreshLogins()
-                if state.logins?.window == nil, (active?.signedInAt ?? .distantPast) < startedAt {
+                if state.logins?.window == nil, (active?.signedInAt ?? .distantPast) < state.boxStartedAt {
                     problem = state.lastError // nil: the user went back
-                    signingIn = nil
+                    state.boxSignInEnded()
                 }
             }
         }
@@ -187,12 +191,16 @@ struct ConnectAccountView: View {
             Text(L("Already signed in. Sign in again to replace the session.")).font(.caption).foregroundStyle(.secondary)
         }
         TextField(L("Email or user name"), text: $username)
+            .focused($focus, equals: .username)
+            .onSubmit { focus = .password }
             .accessibilityIdentifier("connect.username")
         SecureField(existing?.hasPassword == true && username == existing?.username
                     ? L("Password (saved; type to replace)") : L("Password"),
                     text: $password)
+            .focused($focus, equals: .password)
+            .onSubmit { if canSubmit { submit() } }
             .accessibilityIdentifier("connect.password")
-        Text(L("Type them here, not in the chat. The password is encrypted in the macOS Keychain and the AI never sees it. The app uses it only to sign in at the address above, in a hidden window."))
+        Text(L("Type them in this box, not in the message field. The password is encrypted in the macOS Keychain and the AI never sees it. The app uses it only to sign in at the address above, in a hidden window."))
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         if url.contains("google.com") {
             Text(L("Google may refuse to sign in inside a browser an app controls. If it does, use “Link Google account” in Settings › Accounts for Gmail and Calendar."))
@@ -205,26 +213,28 @@ struct ConnectAccountView: View {
         HStack {
             if busy { ProgressView().controlSize(.small) }
             Spacer()
-            Button(L("Cancel"), action: close).keyboardShortcut(.cancelAction)
-            Button(L("Sign in"), action: submit).keyboardShortcut(.defaultAction)
-                .disabled(busy || state.logins?.available != true || state.logins?.window != nil
-                    || name.trimmingCharacters(in: .whitespaces).isEmpty || username.trimmingCharacters(in: .whitespaces).isEmpty
-                    || (password.isEmpty && !(existing?.hasPassword == true && username == existing?.username)))
+            Button(L("Cancel"), action: close)
+            Button(L("Sign in"), action: submit).buttonStyle(.borderedProminent)
+                .disabled(!canSubmit)
                 .accessibilityIdentifier("connect.signIn")
         }
+    }
+
+    private var canSubmit: Bool {
+        !busy && state.logins?.available == true && state.logins?.window == nil
+            && !name.trimmingCharacters(in: .whitespaces).isEmpty && !username.trimmingCharacters(in: .whitespaces).isEmpty
+            && (!password.isEmpty || (existing?.hasPassword == true && username == existing?.username))
     }
 
     private func submit() {
         busy = true
         problem = nil
-        startedAt = Date()
         let payload = LoginsSavePayload(id: existing?.id, name: name.trimmingCharacters(in: .whitespaces), loginURL: url,
                                         username: username, password: password.isEmpty ? nil : password,
                                         agentAccess: existing?.agentAccess ?? true)
         Task {
             state.clearError()
-            signingIn = await state.connectAccount(payload)
-            if signingIn == nil { problem = state.lastError } else { password = "" }
+            if await state.connectAccount(payload) == nil { problem = state.lastError } else { password = "" }
             busy = false
         }
     }
@@ -236,6 +246,7 @@ struct SignInProgressView: View {
     let login: SiteLogin
     let window: LoginWindow
     @State private var code = ""
+    @FocusState private var codeFocused: Bool
     @State private var busy = false
 
     var body: some View {
@@ -302,9 +313,11 @@ struct SignInProgressView: View {
         }
         HStack {
             SecureField(L("Verification code"), text: $code)
+                .focused($codeFocused)
+                .onAppear { codeFocused = true }
                 .onSubmit(sendCode)
                 .accessibilityIdentifier("signIn.code")
-            Button(L("Confirm"), action: sendCode).keyboardShortcut(.defaultAction)
+            Button(L("Confirm"), action: sendCode).buttonStyle(.borderedProminent)
                 .disabled(busy || code.trimmingCharacters(in: .whitespaces).isEmpty)
         }
         Text(L("The code goes only to this site. It is not saved, and the AI never sees it."))

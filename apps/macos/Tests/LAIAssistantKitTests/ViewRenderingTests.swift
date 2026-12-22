@@ -84,8 +84,8 @@ struct ViewRenderingTests {
             let pid = state.modelStatus?.workerPID
             let windows = WindowManager(state: state)
 
-            windows.toggleChatPanel()
-            let panel = try #require(NSApp.windows.first { $0 is NSPanel && $0.title == "Local AI Assistant" })
+            windows.toggleChat()
+            let panel = try #require(windows.panel)
             #expect(panel.isVisible)
             windows.showDashboard()
             windows.showSettings()
@@ -110,7 +110,7 @@ struct ViewRenderingTests {
             #expect(state.transcript.last?.role == .assistant && state.transcript.last?.text.isEmpty == false)
 
             // Reopening reuses the same panel.
-            windows.toggleChatPanel()
+            windows.toggleChat()
             #expect(panel.isVisible)
             panel.close()
         }

@@ -82,8 +82,8 @@ enum KoreanText {
         "Google may refuse to sign in inside a browser an app controls. If it does, use “Link Google account” in Settings › Accounts for Gmail and Calendar.":
             "Google은 앱이 제어하는 브라우저에서의 로그인을 거부할 수 있습니다. 그럴 때는 설정 › 계정의 “Google 계정 연결”로 Gmail과 캘린더를 연결하세요.",
         "Connect {1}": "{1} 연결",
-        "Type them here, not in the chat. The password is encrypted in the macOS Keychain and the AI never sees it. The app uses it only to sign in at the address above, in a hidden window.":
-            "대화창이 아니라 여기에 입력하세요. 비밀번호는 macOS 키체인에 암호화되어 저장되고 AI는 볼 수 없습니다. 앱이 숨겨진 창에서 위 주소에 로그인할 때만 씁니다.",
+        "Type them in this box, not in the message field. The password is encrypted in the macOS Keychain and the AI never sees it. The app uses it only to sign in at the address above, in a hidden window.":
+            "메시지 입력란이 아니라 이 상자에 입력하세요. 비밀번호는 macOS 키체인에 암호화되어 저장되고 AI는 볼 수 없습니다. 앱이 숨겨진 창에서 위 주소에 로그인할 때만 씁니다.",
         "Password": "비밀번호",
         "Confirm on your phone": "휴대폰에서 확인하세요",
         "Tap or enter this number on your phone.": "휴대폰에서 이 번호를 누르거나 입력하세요.",
@@ -460,8 +460,19 @@ enum KoreanText {
         "idle": "유휴",
         "Granted": "허용됨",
         "Request": "요청",
+        "Delete conversation": "대화 삭제",
+        "Delete this conversation?": "이 대화를 삭제할까요?",
+        "Its messages and the memories that came only from it are erased. This cannot be undone.":
+            "대화 내용과 이 대화에서만 얻은 기억이 지워집니다. 되돌릴 수 없습니다.",
+        "Delete all conversations…": "모든 대화 삭제…",
+        "Delete all conversations?": "모든 대화를 삭제할까요?",
+        "Every conversation and the memories that came only from them are erased. This cannot be undone.":
+            "모든 대화와 그 대화에서만 얻은 기억이 지워집니다. 되돌릴 수 없습니다.",
+        "Delete all memories…": "모든 기억 삭제…",
+        "Delete all long-term memories?": "장기 기억을 모두 삭제할까요?",
+        "Conversations stay, and what is still said in them may be remembered again later. This cannot be undone.":
+            "대화는 남으며, 대화에 남은 내용은 나중에 다시 기억될 수 있습니다. 되돌릴 수 없습니다.",
         "No conversations yet": "아직 대화가 없습니다",
-        "Rename this conversation…": "이 대화의 이름 바꾸기…",
         "Conversations": "대화",
         "Rename conversation": "대화 이름 바꾸기",
         "Title": "제목",

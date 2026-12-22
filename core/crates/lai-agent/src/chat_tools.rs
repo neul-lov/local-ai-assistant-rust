@@ -132,12 +132,12 @@ fn site_to_connect(text: &str) -> Option<&'static str> {
 fn box_opened_reply(site: &str, text: &str) -> String {
     if text.chars().any(|c| ('가'..='힣').contains(&c)) {
         format!(
-            "{site} 로그인 창을 열었습니다. 비밀번호는 이 대화가 아니라 그 창에만 입력해 주세요. 2차 인증이 필요하면 같은 창에 \
-             표시됩니다.\n\n창이 보이지 않으면 설정 › 계정 › 웹사이트 로그인에서 진행하실 수 있습니다."
+            "아래에 {site} 로그인 상자를 열었습니다. 비밀번호는 메시지로 보내지 말고 그 상자에만 입력해 주세요. 2차 인증이 필요하면 같은 상자에 \
+             표시됩니다.\n\n상자가 보이지 않으면 설정 › 계정 › 웹사이트 로그인에서 진행하실 수 있습니다."
         )
     } else {
         format!(
-            "I opened the {site} sign-in box. Type the password only there, not in this chat. If the site asks for a \
+            "I opened the {site} sign-in box below. Type the password only there, not in a message. If the site asks for a \
              second step, it appears in the same box.\n\nIf you do not see the box, use Settings › Accounts › Website sign-ins."
         )
     }
@@ -473,7 +473,7 @@ mod tests {
         ] {
             assert_eq!(site_to_connect(text), None, "{text}");
         }
-        assert!(box_opened_reply("GitHub", "연결해줘").contains("로그인 창을 열었습니다"));
+        assert!(box_opened_reply("GitHub", "연결해줘").contains("로그인 상자를 열었습니다"));
         assert!(box_opened_reply("GitHub", "connect").contains("opened the GitHub"));
     }
 

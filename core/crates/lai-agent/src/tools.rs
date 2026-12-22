@@ -626,7 +626,7 @@ pub const WORKING_GET_SCHEMA: &str = r##"{"additionalProperties": false, "proper
 pub const CONNECT_ACCOUNT_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"site": {"maxLength": 100, "minLength": 1, "title": "Site", "type": "string"}}, "required": ["site"], "title": "ConnectAccountArgs", "type": "object"}"##;
 /// The app opens its own sign-in box when it sees this call succeed in a chat. The tool itself
 /// carries no address and no secret, and learns nothing the user types there.
-const CONNECT_ACCOUNT_TEXT: &str = "In a chat, the app has now opened its own secure sign-in box for this site. Tell \
+const CONNECT_ACCOUNT_TEXT: &str = "In a chat, the app has now opened its own secure sign-in box for this site, below the reply. Tell \
 the user, in their language and in at most three short sentences: enter the user name and password in that box, not \
 in this chat; you cannot see them, and the password is stored encrypted in the macOS Keychain; the box shows the next \
 steps. You do not know whether it worked, so do not say that the account is connected. If no box appeared, it is in \

@@ -123,7 +123,7 @@ async fn asking_to_connect_an_account_opens_the_box_every_time_without_the_model
         )
         .await
         .unwrap();
-        assert!(reply["text"].as_str().unwrap().contains("GitHub 로그인 창을 열었습니다"), "{reply}");
+        assert!(reply["text"].as_str().unwrap().contains("GitHub 로그인 상자를 열었습니다"), "{reply}");
         let events = events.lock().unwrap().clone();
         // The app keeps the arguments of the started step and opens the box when it completes.
         let step = |status: &str| {
