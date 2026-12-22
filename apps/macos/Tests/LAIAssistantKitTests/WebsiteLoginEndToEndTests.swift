@@ -10,11 +10,11 @@ import Testing
        .enabled(if: Repo.coreAvailable && ProcessInfo.processInfo.environment["LAI_TEST_WEBSITE_LOGIN"] == "1"))
 @MainActor
 struct WebsiteLoginEndToEndTests {
-    /// `/login` submits itself once filled in: the test's stand-in for the user pressing the button.
+    /// Password, then a code; nothing on it submits by itself.
     private static let site = """
     import http.server, sys
-    FORM = b'''<title>Sign in</title><form method="post"><input type="email" name="user"><input type="password" name="pass"></form>
-    <script>const t=setInterval(()=>{const f=document.forms[0];if(f.user.value&&f.pass.value){clearInterval(t);setTimeout(()=>f.submit(),1500)}},50)</script>'''
+    FORM = b'''<title>Sign in</title><form method="post"><input type="email" name="user"><input type="password" name="pass"><button>Sign in</button></form>'''
+    CODE = b'''<h1>Verification</h1><form method="post"><input name="otp" autocomplete="one-time-code"><button>Verify</button></form>'''
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a): pass
         def send(self, code, body=b'', **headers):
@@ -22,10 +22,12 @@ struct WebsiteLoginEndToEndTests {
             for k, v in headers.items(): self.send_header(k.replace('_', '-'), v)
             self.send_header('Content-Type', 'text/html'); self.send_header('Content-Length', str(len(body)))
             self.end_headers(); self.wfile.write(body)
-        def do_GET(self): self.send(200, FORM if self.path == '/login' else b'<h1>Signed in</h1>')
+        def do_GET(self): self.send(200, FORM if self.path == '/login' else CODE if self.path == '/verify' else b'<h1>Signed in</h1>')
         def do_POST(self):
-            ok = b'pass=test-only-pw' in self.rfile.read(int(self.headers['Content-Length']))
-            self.send(303, Set_Cookie='sid=test-session; HttpOnly', Location='/home') if ok else self.send(403)
+            body = self.rfile.read(int(self.headers['Content-Length']))
+            if b'pass=test-only-pw' in body: self.send(303, Location='/verify')
+            elif b'otp=135792' in body: self.send(303, Set_Cookie='sid=test-session; HttpOnly', Location='/home')
+            else: self.send(403)
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
     print(server.server_address[1], flush=True)
     server.serve_forever()
@@ -64,11 +66,16 @@ struct WebsiteLoginEndToEndTests {
             #expect(inKeychain("com.localaiassistant.accounts.login.\(id)"))
 
             #expect(state.lastError == nil)
-            try await waitFor("the form was sent", timeout: 30) {
+            try await waitFor("the site asks for a code", timeout: 30) {
                 await state.refreshLogins()
-                return state.logins?.window?.filledPassword == true && state.logins?.window?.signInForm == false
+                return state.logins?.window?.step == "code"
             }
-            await state.finishSignIn()
+            #expect(state.logins?.window?.hidden == true)
+            #expect(await state.answerSignIn(.code("135 792")))
+            try await waitFor("signed in without any more help", timeout: 30) {
+                await state.refreshLogins()
+                return state.logins?.window == nil
+            }
             #expect(state.lastError == nil)
             #expect(state.logins?.window == nil)
             #expect(state.logins?.logins.first?.signedInAt != nil)
@@ -80,7 +87,7 @@ struct WebsiteLoginEndToEndTests {
             while let file = files?.nextObject() as? URL {
                 guard !file.path.contains("/models/"), let data = try? Data(contentsOf: file) else { continue }
                 read += 1
-                #expect(data.range(of: Data("test-only-pw".utf8)) == nil && data.range(of: Data("test-session".utf8)) == nil, "\(file.lastPathComponent)")
+                #expect(data.range(of: Data("test-only-pw".utf8)) == nil && data.range(of: Data("test-session".utf8)) == nil && data.range(of: Data("135792".utf8)) == nil, "\(file.lastPathComponent)")
             }
             #expect(read > 1)
 

@@ -2041,6 +2041,94 @@
       "title": "LoginRefPayload",
       "type": "object"
     },
+    "LoginsAnswerPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "choice": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Choice"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "show_window": {
+          "default": false,
+          "title": "Show Window",
+          "type": "boolean"
+        }
+      },
+      "title": "LoginsAnswerPayload",
+      "type": "object"
+    },
+    "LoginsAnswerRequest": {
+      "additionalProperties": false,
+      "description": "``logins.answer``: a verification code or a choice for the page the sign-in waits at, or show its window.",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/LoginsAnswerPayload"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "logins.answer",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "request_id",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "title": "LoginsAnswerRequest",
+      "type": "object"
+    },
     "LoginsDeleteRequest": {
       "additionalProperties": false,
       "description": "``logins.delete``: remove a sign-in with its password and session.",
@@ -5801,6 +5889,7 @@
       "context.consolidate": "#/$defs/ContextConsolidateRequest",
       "context.status": "#/$defs/ContextStatusRequest",
       "dashboard.snapshot": "#/$defs/DashboardSnapshotRequest",
+      "logins.answer": "#/$defs/LoginsAnswerRequest",
       "logins.delete": "#/$defs/LoginsDeleteRequest",
       "logins.finish": "#/$defs/LoginsFinishRequest",
       "logins.list": "#/$defs/LoginsListRequest",
@@ -6080,6 +6169,9 @@
     },
     {
       "$ref": "#/$defs/LoginsSignInRequest"
+    },
+    {
+      "$ref": "#/$defs/LoginsAnswerRequest"
     },
     {
       "$ref": "#/$defs/LoginsFinishRequest"

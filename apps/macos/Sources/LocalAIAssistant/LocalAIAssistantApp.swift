@@ -99,6 +99,10 @@ final class WindowManager {
                                 root: ConnectAccountView(state: state, request: request) { [weak self] in self?.account?.close() },
                                 size: NSSize(width: 440, height: 300))
         window.styleMask = [.titled, .closable]
+        window.level = .floating // a second step must not end up behind other windows
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [state] _ in
+            Task { @MainActor in await state.closeSignInBox() }
+        }
         account = window
         present(window)
     }

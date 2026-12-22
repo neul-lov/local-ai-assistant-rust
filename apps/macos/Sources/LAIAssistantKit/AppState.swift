@@ -81,6 +81,8 @@ public final class AppState {
     public internal(set) var logins: LoginsListResultPayload?
     /// The sign-in box a chat asked for (`connect_account`); shown in its own window.
     public var accountRequest: AccountRequest?
+    /// The sign-in that box started.
+    var boxSignIn: UUID?
     public internal(set) var agentDetail: AgentTaskDetail?
     public internal(set) var memoryHits: [MemoryHit] = []
     public internal(set) var memoryDetail: MemoryDetail?

@@ -326,8 +326,16 @@ LocalAIAssistant.app ──IPC (Unix socket + token)──▶ lai-core     (the 
 
 ## Website sign-ins, effort and app language (Rust only)
 
-**Website sign-ins** (`logins.*`, `lai-agent/src/logins.rs`). The user signs in in a visible Chromium
-window (`lai-core browser-login-worker`), one at a time, in an off-the-record browser context.
+**Website sign-ins** (`logins.*`, `lai-agent/src/logins.rs`). A Chromium window
+(`lai-core browser-login-worker`) signs in, one at a time, in an off-the-record browser context. With a
+saved user name and password it stays minimized and presses the site's own buttons
+(`sign_in_page.js`); without them it is shown and the user signs in there.
+
+- What only the user can do comes back as a `step`, shown by the app: a code to type, a number to tap
+  on the phone, a request to approve, or a choice between the page's own buttons. `logins.answer`
+  returns it. This is a fixed program, not the language model: the AI sees neither the page nor the
+  answers. A code is held in memory until it is filled in on the sign-in's own site, and is never stored.
+- CAPTCHAs are not solved: the app offers to show the window. A page nobody recognizes becomes a choice.
 
 - The password and the session cookies are Keychain items; the database (`site_logins`) holds only
   name, address, user name and times. No message, log, audit event or tool result carries a

@@ -50,8 +50,15 @@ extension AppState {
 
     public func deleteLogin(_ id: UUID) async { await login(LoginsRequests.Delete.self, LoginRefPayload(id: id)) }
 
-    /// Opens the visible Chromium window at the site's sign-in page.
+    /// Signs in with the saved user name and password in a minimized Chromium window; without a
+    /// saved password the window is shown for the user to sign in.
     public func signIn(_ id: UUID) async { await login(LoginsRequests.SignIn.self, LoginRefPayload(id: id)) }
+
+    /// The user's code or choice for the page a sign-in waits at.
+    @discardableResult
+    public func answerSignIn(_ answer: SignInAnswer) async -> Bool {
+        await login(LoginsRequests.Answer.self, LoginsAnswerPayload(answer))
+    }
 
     public func signOut(_ id: UUID) async { await login(LoginsRequests.SignOut.self, LoginRefPayload(id: id)) }
 
@@ -76,14 +83,25 @@ extension AppState {
         accountRequest = AccountRequest(site: AccountRequest.site(in: arguments))
     }
 
-    /// Saves what the user typed in the sign-in box, then opens the Chromium window with it.
-    /// Returns the sign-in whose window is open, or nil (the reason is in `lastError`).
+    /// The sign-in box was closed: a sign-in it started does not go on behind the user's back.
+    public func closeSignInBox() async {
+        guard let id = boxSignIn else { return }
+        boxSignIn = nil
+        guard logins?.window?.loginID == id else { return }
+        _ = try? await connection.call(LoginsRequests.Finish.self, LoginsFinishPayload(cancel: true))
+        await refreshLogins()
+    }
+
+    /// Saves what the user typed in the sign-in box, then starts the sign-in.
+    /// Returns the sign-in that is running, or nil (the reason is in `lastError`).
     public func connectAccount(_ payload: LoginsSavePayload) async -> UUID? {
         guard await saveLogin(payload),
               let login = logins?.logins.first(where: { $0.id == payload.id || (payload.id == nil && $0.name == payload.name) })
         else { return nil }
         await signIn(login.id)
-        return logins?.window?.loginID == login.id ? login.id : nil
+        guard logins?.window?.loginID == login.id else { return nil }
+        boxSignIn = login.id
+        return login.id
     }
 
     private func adopt(_ result: LoginsListResultPayload) {

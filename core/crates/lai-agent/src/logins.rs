@@ -22,7 +22,9 @@ use lai_contracts::components::logins::{
     MAX_LOGINS, PASSWORD_ITEM, SESSION_ITEM,
 };
 use lai_contracts::errors::{LaiError, LaiResult};
-use lai_contracts::ipc_payloads::{LoginWindowPayload, LoginsListResultPayload, LoginsSavePayload};
+use lai_contracts::ipc_payloads::{
+    LoginWindowPayload, LoginsAnswerPayload, LoginsListResultPayload, LoginsSavePayload,
+};
 use lai_contracts::lifecycle::{Component, HealthCheck};
 use lai_contracts::{json_map, JsonMap, JsonValue};
 use uuid::Uuid;
@@ -158,9 +160,22 @@ impl LoginService {
         let mut open = None;
         let mut note = None;
         if let Some(active) = window.as_ref() {
+            let text = |map: &JsonMap, key: &str| {
+                map.get(key)
+                    .and_then(JsonValue::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            };
             let status = active.host.call("status", OP_TIMEOUT, JsonMap::new()).await;
             let age = utc_now().timestamp_seconds() - active.opened_at.timestamp_seconds();
             match status {
+                // An automatic sign-in got through: keep its session and close the window.
+                Ok(status) if text(&status, "step").as_deref() == Some("done") => {
+                    if let Err(err) = self.keep_session(active).await {
+                        note = Some(err.message.clone());
+                    }
+                    self.close(window.take()).await;
+                }
                 Ok(status) if flag(&status, "open") && age < LOGIN_WINDOW_TIMEOUT_SECONDS => {
                     open = Some(LoginWindowPayload {
                         login_id: active.login_id,
@@ -171,6 +186,21 @@ impl LoginService {
                         sign_in_form: flag(&status, "sign_in_form"),
                         filled_username: flag(&status, "filled_username"),
                         filled_password: flag(&status, "filled_password"),
+                        step: text(&status, "step"),
+                        number: text(&status, "number"),
+                        message: text(&status, "message"),
+                        choices: status
+                            .get("choices")
+                            .and_then(JsonValue::as_array)
+                            .map(|c| {
+                                c.iter()
+                                    .filter_map(JsonValue::as_str)
+                                    .map(str::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        code_refused: flag(&status, "code_refused"),
+                        hidden: flag(&status, "hidden"),
                     });
                 }
                 Ok(status) => {
@@ -307,8 +337,9 @@ impl LoginService {
         Ok(())
     }
 
-    /// Open the sign-in window and fill in the saved user name and password. This is the only
-    /// place a password is read back from the Keychain.
+    /// Open the sign-in window and fill in the saved user name and password. With both saved the
+    /// window stays minimized and signs in by itself; the user is asked only for what the site
+    /// wants besides them. This is the only place a password is read back from the Keychain.
     pub async fn sign_in(&self, id: Uuid) -> LaiResult<()> {
         let login = self.require(id).await?;
         let Some(factory) = &self.inner.deps.window_factory else {
@@ -340,6 +371,7 @@ impl LoginService {
                     "url" => login.login_url.clone(),
                     "username" => login.username.clone(),
                     "password" => password.as_ref().map(|p| p.expose().to_string()),
+                    "automatic" => password.is_some() && !login.username.is_empty(),
                 },
             )
             .await;
@@ -355,6 +387,28 @@ impl LoginService {
         self.audit("login.window_open", AuditOutcome::Success, &login)
             .await;
         Ok(())
+    }
+
+    /// The user's code or choice for the page an automatic sign-in waits at. The code goes to the
+    /// window only: it is not stored, audited or logged.
+    pub async fn answer(&self, p: LoginsAnswerPayload) -> LaiResult<()> {
+        let window = self.inner.window.lock().await;
+        let Some(active) = window.as_ref() else {
+            return Err(LaiError::not_found("no sign-in window is open"));
+        };
+        let (op, args) = match (p.code, p.choice, p.show_window) {
+            (Some(code), None, false) => {
+                let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+                if code.is_empty() || code.len() > 64 || code.chars().any(char::is_control) {
+                    return Err(LaiError::validation("type the verification code"));
+                }
+                ("answer", json_map! {"code" => code})
+            }
+            (None, Some(choice), false) => ("answer", json_map! {"choice" => choice}),
+            (None, None, true) => ("show", JsonMap::new()),
+            _ => return Err(LaiError::validation("give one answer")),
+        };
+        active.host.call(op, OP_TIMEOUT, args).await.map(|_| ())
     }
 
     /// The user is done in the window: keep the session (or, with `cancel`, nothing).

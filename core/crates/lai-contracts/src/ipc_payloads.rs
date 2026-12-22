@@ -964,6 +964,50 @@ pub struct LoginWindowPayload {
     pub sign_in_form: bool,
     pub filled_username: bool,
     pub filled_password: bool,
+    /// An automatic sign-in: what it waits for (`null`: the user signs in in the window).
+    /// `working`, `code`, `number`, `approve`, `choice`, `captcha`, `refused`.
+    #[serde(default)]
+    pub step: Option<String>,
+    /// `number`: the number to tap on the phone.
+    #[serde(default)]
+    pub number: Option<String>,
+    /// A few lines of what the page says (the site's words, shown to the user only).
+    #[serde(default)]
+    pub message: Option<String>,
+    /// The page's buttons and links, to answer with `logins.answer`.
+    #[serde(default)]
+    pub choices: Vec<String>,
+    /// The site did not take the last code.
+    #[serde(default)]
+    pub code_refused: bool,
+    /// The window is minimized.
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+/// `logins.answer`: what the user says to the page an automatic sign-in waits at: exactly one of
+/// a verification code, one of its `choices`, or `show_window` to go on in the window.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginsAnswerPayload {
+    /// Held in memory until it is filled in; never stored or logged.
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub choice: Option<String>,
+    #[serde(default)]
+    pub show_window: bool,
+}
+
+impl std::fmt::Debug for LoginsAnswerPayload {
+    /// Never shows the code.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginsAnswerPayload")
+            .field("code", &self.code.as_ref().map(|_| "***"))
+            .field("choice", &self.choice)
+            .field("show_window", &self.show_window)
+            .finish()
+    }
 }
 
 /// The answer to every `logins.*` request. Never holds a password or a cookie.

@@ -10,16 +10,21 @@
 //!   document of the exact origin they were saved for. The check and the fill are one script call
 //!   in that document, so a navigation in between cannot redirect them. The password is dropped
 //!   from this process's memory right after it was filled.
-//! * Nothing is submitted: the user presses the site's own sign-in button and answers any second
-//!   factor or challenge in the window.
+//! * With `automatic` the window stays minimized and this worker presses the site's own sign-in
+//!   buttons with the saved user name and password. What only the user can do is reported in
+//!   `status` (`step`): a code to type, a number to tap on the phone, a prompt to approve, or a
+//!   choice between the page's buttons. `answer` carries the user's code or choice back. A code is
+//!   filled in once, only on the sign-in's own site, and is never kept or logged.
+//! * CAPTCHAs are never solved or avoided: the window is shown and the user answers them.
+//! * Without `automatic` nothing is submitted: the user does the rest in the visible window.
 //!
-//! Ops: `begin`, `status`, `finish` (returns the session cookies), `shutdown`.
+//! Ops: `begin`, `status`, `answer`, `show`, `finish` (returns the session cookies), `shutdown`.
 
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lai_contracts::base::JsonMap;
 use lai_contracts::browser_policy::parse_origin;
@@ -35,39 +40,17 @@ use crate::worker::{run_worker_process, spawn_chromium, start_failure_text, MAX_
 const POLL: Duration = Duration::from_millis(400);
 const WORLD_NAME: &str = "lai-sign-in";
 
-/// Fills empty, visible sign-in fields of `origin` and reports what the page shows. Runs in an
-/// isolated world: page scripts cannot see the arguments or change the DOM functions used here.
-const FILL: &str = r#"
-((origin, username, password) => {
-  const visible = (el) => {
-    const r = el.getBoundingClientRect();
-    const st = getComputedStyle(el);
-    return r.width > 1 && r.height > 1 && st.visibility !== "hidden" && st.display !== "none"
-      && Number(st.opacity) !== 0 && !el.disabled && !el.readOnly && el.getAttribute("aria-hidden") !== "true";
-  };
-  const inputs = Array.from(document.querySelectorAll("input")).filter(visible);
-  const type = (el) => (el.getAttribute("type") || "text").toLowerCase();
-  const pass = inputs.find((el) => type(el) === "password" && el.autocomplete !== "new-password");
-  const out = { origin: location.origin, sign_in_form: false, filled_username: false, filled_password: false };
-  const set = (el, value) => {
-    el.focus();
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, value);
-    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-  };
-  const texts = inputs.filter((el) => ["text", "email", "tel"].includes(type(el)));
-  const hint = (el) => [el.autocomplete, el.name, el.id, el.getAttribute("aria-label"), el.placeholder].join(" ").toLowerCase();
-  const named = texts.find((el) => /(^|\s)(username|email)(\s|$)/.test(el.getAttribute("autocomplete") || ""));
-  out.sign_in_form = !!pass || !!named;
-  if (location.origin !== origin) return out;
-  const user = named
-    || texts.find((el) => type(el) === "email" || /user|login|email|identifier|account|(^|[^a-z])id([^a-z]|$)|아이디|이메일/.test(hint(el)))
-    || (pass ? texts.filter((el) => el.compareDocumentPosition(pass) & Node.DOCUMENT_POSITION_FOLLOWING).pop() : undefined);
-  if (user && username !== null && user.value === "") { set(user, username); out.filled_username = true; }
-  if (pass && password !== null && pass.value === "") { set(pass, password); out.filled_password = true; }
-  return out;
-})
-"#;
+/// One look at a page (see the file).
+const LOOK: &str = include_str!("sign_in_page.js");
+
+/// How long a page may stay as it is before the user is asked what to do on it.
+const STALL: Duration = Duration::from_secs(12);
+/// How long a site may take to answer a submitted form before the form counts as refused.
+const ANSWER_TIME: Duration = Duration::from_secs(6);
+/// Looks in a row that must show a signed-in page.
+const SETTLED: u32 = 4;
+/// A window nobody finished closes by itself (the core gives up a little earlier).
+const LIFETIME: Duration = Duration::from_secs(930);
 
 /// Chromium's command line for the visible window (after the executable). No profile data is kept,
 /// and nothing hides from a site that the window is driven by a program.
@@ -89,6 +72,10 @@ pub fn login_flags(profile_dir: &Path) -> Vec<String> {
         "--password-store=basic".into(),
         "--no-startup-window".into(),
         "--window-size=980,820".into(),
+        // A minimized window must keep running the page it signs in on.
+        "--disable-background-timer-throttling".into(),
+        "--disable-backgrounding-occluded-windows".into(),
+        "--disable-renderer-backgrounding".into(),
     ]
 }
 
@@ -105,6 +92,223 @@ struct Window {
     page_origin: Option<String>,
     sign_in_form: bool,
     open: bool,
+    /// Minimized now (automatic mode, until the user must see it).
+    hidden: bool,
+    auto: Option<Auto>,
+    opened: Instant,
+}
+
+/// What an automatic sign-in waits for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Working,
+    Code,
+    Number,
+    Approve,
+    Choice,
+    Captcha,
+    Refused,
+    Done,
+}
+
+impl Step {
+    fn as_str(self) -> &'static str {
+        match self {
+            Step::Working => "working",
+            Step::Code => "code",
+            Step::Number => "number",
+            Step::Approve => "approve",
+            Step::Choice => "choice",
+            Step::Captcha => "captcha",
+            Step::Refused => "refused",
+            Step::Done => "done",
+        }
+    }
+}
+
+/// The state of an automatic sign-in.
+struct Auto {
+    /// The site (host suffix) a code may be filled into.
+    site: String,
+    login_path: String,
+    code: Option<String>,
+    code_filled: bool,
+    choice: Option<String>,
+    sent_username: Option<Instant>,
+    sent_password: Option<Instant>,
+    sent_code: Option<Instant>,
+    step: Step,
+    number: Option<String>,
+    message: String,
+    choices: Vec<String>,
+    /// What the page showed last and since when.
+    shown: String,
+    since: Instant,
+    settled: u32,
+}
+
+impl Auto {
+    fn new(site: String, login_path: String) -> Self {
+        Self {
+            site,
+            login_path,
+            code: None,
+            code_filled: false,
+            choice: None,
+            sent_username: None,
+            sent_password: None,
+            sent_code: None,
+            step: Step::Working,
+            number: None,
+            message: String::new(),
+            choices: Vec::new(),
+            shown: String::new(),
+            since: Instant::now(),
+            settled: 0,
+        }
+    }
+
+    /// The form to send now: the one filled in by an earlier look.
+    fn submit(&self, filled_username: bool, filled_password: bool) -> Option<&'static str> {
+        if self.code_filled {
+            Some("code")
+        } else if filled_password && self.sent_password.is_none() {
+            Some("password")
+        } else if filled_username && !filled_password && self.sent_username.is_none() {
+            Some("username")
+        } else {
+            None
+        }
+    }
+
+    /// Take in what the page showed; `login_origin` is the origin of the sign-in page.
+    fn update(&mut self, page: &Value, login_origin: &str, now: Instant) {
+        let flag = |key: &str| page.get(key) == Some(&json!(true));
+        let text = |key: &str| page.get(key).and_then(Value::as_str).unwrap_or_default();
+        if flag("chosen") {
+            self.choice = None;
+            self.since = now;
+            self.step = Step::Working;
+            return;
+        }
+        if flag("filled_code") {
+            self.code = None;
+            self.code_filled = true;
+        }
+        if flag("submitted") {
+            if self.code_filled {
+                self.code_filled = false;
+                self.sent_code = Some(now);
+            } else if flag("password_form") {
+                self.sent_password = Some(now);
+            } else {
+                self.sent_username = Some(now);
+            }
+            self.since = now;
+        }
+        let number = page
+            .get("number")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let shown = format!("{}{}\n{}", text("origin"), text("path"), text("message"));
+        if shown != self.shown {
+            self.shown = shown;
+            self.since = now;
+        }
+        let waited = |at: Option<Instant>| at.is_some_and(|t| now - t >= ANSWER_TIME);
+        let stalled = now - self.since >= STALL;
+        let done = self.sent_password.is_some()
+            && flag("ready")
+            && !flag("sign_in_form")
+            && !flag("code")
+            && !flag("captcha")
+            && number.is_none()
+            && !flag("approve")
+            && signed_in_page(
+                text("origin"),
+                text("path"),
+                login_origin,
+                &self.login_path,
+            );
+        self.settled = if done { self.settled + 1 } else { 0 };
+        self.step = if flag("captcha") {
+            Step::Captcha
+        } else if self.settled >= SETTLED {
+            Step::Done
+        } else if done {
+            Step::Working
+        } else if flag("code") {
+            let sending = self.code.is_some()
+                || self.code_filled
+                || (self.sent_code.is_some() && !waited(self.sent_code));
+            if sending {
+                Step::Working
+            } else {
+                Step::Code
+            }
+        } else if number.is_some() {
+            Step::Number
+        } else if flag("approve") {
+            Step::Approve
+        } else if flag("password_form") && waited(self.sent_password)
+            || flag("sign_in_form")
+                && !flag("password_form")
+                && (waited(self.sent_username) || waited(self.sent_password))
+        {
+            Step::Refused
+        } else if stalled {
+            Step::Choice
+        } else {
+            Step::Working
+        };
+        self.number = number;
+        self.message = trunc(text("message"), 400);
+        self.choices = page
+            .get("choices")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+}
+
+/// The part of a host that one owner controls: `accounts.google.com` -> `google.com`,
+/// `nid.site.co.kr` -> `site.co.kr`. Addresses and single names stay whole.
+fn site_of(host: &str) -> String {
+    let labels: Vec<&str> = host.split('.').collect();
+    let n = labels.len();
+    if n <= 2 || host.contains(':') || host.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return host.to_string();
+    }
+    let country = labels[n - 1].len() == 2 && labels[n - 2].len() <= 3;
+    labels[n - if country { 3 } else { 2 }..].join(".")
+}
+
+/// Whether a page without any form looks like the site after the sign-in, not like one more step.
+fn signed_in_page(origin: &str, path: &str, login_origin: &str, login_path: &str) -> bool {
+    let host = login_origin.split("://").nth(1).unwrap_or_default();
+    if origin == login_origin {
+        let first = host.split('.').next().unwrap_or_default();
+        let sign_in_host = matches!(
+            first,
+            "accounts" | "account" | "nid" | "login" | "auth" | "sso" | "id" | "signin" | "idp"
+        );
+        if sign_in_host || path == login_path {
+            return false;
+        }
+    }
+    let path = path.to_lowercase();
+    ![
+        "login", "signin", "sign-in", "sign_in", "session", "two-factor", "two_factor", "2fa",
+        "mfa", "otp", "challenge", "verif", "auth", "checkpoint", "device",
+    ]
+    .iter()
+    .any(|w| path.contains(w))
 }
 
 pub(crate) struct LoginWorker {
@@ -163,9 +367,10 @@ impl LoginWorker {
 
     async fn op_begin(&self, cmd: &JsonMap) -> OpResult<JsonMap> {
         let url = required(cmd, "url")?;
-        let origin = parse_origin(&url)
-            .map_err(|e| WorkerError::new("INVALID", e.to_string()))?
-            .to_string();
+        let parsed =
+            parse_origin(&url).map_err(|e| WorkerError::new("INVALID", e.to_string()))?;
+        let origin = parsed.to_string();
+        let automatic = cmd.get("automatic") == Some(&json!(true));
         let mut window = self.window.lock().await;
         if window.is_some() {
             return Err(WorkerError::new("CONFLICT", "a sign-in window is already open").into());
@@ -180,13 +385,13 @@ impl LoginWorker {
             )
             .await?;
         let context = py_str_opt(created.get("browserContextId"));
-        cdp.send(
-            "Target.createTarget",
-            json!({"url": url, "browserContextId": context, "newWindow": true}),
-            None,
-            DEFAULT_TIMEOUT,
-        )
-        .await?;
+        let mut target = json!({"url": url, "browserContextId": context, "newWindow": true});
+        if automatic {
+            target["windowState"] = json!("minimized");
+            target["background"] = json!(true);
+        }
+        cdp.send("Target.createTarget", target, None, DEFAULT_TIMEOUT)
+            .await?;
         let text = |key: &str| {
             cmd.get(key)
                 .and_then(Value::as_str)
@@ -204,12 +409,30 @@ impl LoginWorker {
             page_origin: None,
             sign_in_form: false,
             open: true,
+            hidden: automatic,
+            auto: automatic.then(|| {
+                let path = url
+                    .split("://")
+                    .nth(1)
+                    .and_then(|rest| rest.find('/').map(|i| &rest[i..]))
+                    .map(|p| p.split(['?', '#']).next().unwrap_or("/"))
+                    .unwrap_or("/");
+                Auto::new(site_of(&parsed.host), path.to_string())
+            }),
+            opened: Instant::now(),
         });
         Ok(JsonMap::new())
     }
 
     fn describe(window: &Window) -> JsonMap {
+        let auto = window.auto.as_ref();
         object(json!({
+            "step": auto.map(|a| a.step.as_str()),
+            "number": auto.and_then(|a| a.number.clone()),
+            "message": auto.map(|a| a.message.clone()),
+            "choices": auto.map(|a| a.choices.clone()).unwrap_or_default(),
+            "code_refused": auto.is_some_and(|a| a.step == Step::Code && a.sent_code.is_some()),
+            "hidden": window.hidden,
             "open": window.open,
             "origin": window.page_origin,
             "sign_in_form": window.sign_in_form,
@@ -224,6 +447,59 @@ impl LoginWorker {
             Some(window) => Ok(Self::describe(window)),
             None => Err(WorkerError::new("NO_SESSION", "no sign-in window is open").into()),
         }
+    }
+
+    /// The user's code or choice for the page an automatic sign-in waits at.
+    async fn op_answer(&self, cmd: &JsonMap) -> OpResult<JsonMap> {
+        let mut window = self.window.lock().await;
+        let auto = window
+            .as_mut()
+            .and_then(|w| w.auto.as_mut())
+            .ok_or_else(|| WorkerError::new("NO_SESSION", "no automatic sign-in is open"))?;
+        if let Some(code) = cmd.get("code").and_then(Value::as_str) {
+            if auto.step != Step::Code {
+                return Err(WorkerError::new("CONFLICT", "the page asks for no code now").into());
+            }
+            auto.code = Some(code.to_string());
+            auto.step = Step::Working;
+        } else {
+            let choice = required(cmd, "choice")?;
+            if !auto.choices.contains(&choice) {
+                return Err(WorkerError::new("CONFLICT", "the page has changed").into());
+            }
+            auto.choice = Some(choice);
+            auto.step = Step::Working;
+        }
+        auto.since = Instant::now();
+        Ok(JsonMap::new())
+    }
+
+    /// Bring the minimized window to the front.
+    async fn op_show(&self) -> OpResult<JsonMap> {
+        let cdp = self.cdp()?;
+        let mut guard = self.window.lock().await;
+        let Some(window) = guard.as_mut() else {
+            return Err(WorkerError::new("NO_SESSION", "no sign-in window is open").into());
+        };
+        for target in window.pages.keys() {
+            let target = json!({"targetId": target});
+            let found = cdp
+                .send(
+                    "Browser.getWindowForTarget",
+                    target.clone(),
+                    None,
+                    DEFAULT_TIMEOUT,
+                )
+                .await?;
+            let bounds =
+                json!({"windowId": found.get("windowId"), "bounds": {"windowState": "normal"}});
+            cdp.send("Browser.setWindowBounds", bounds, None, DEFAULT_TIMEOUT)
+                .await?;
+            cdp.send("Target.activateTarget", target, None, DEFAULT_TIMEOUT)
+                .await?;
+        }
+        window.hidden = false;
+        Ok(JsonMap::new())
     }
 
     /// The cookies the sign-in left behind (the caller keeps them in the Keychain).
@@ -331,13 +607,24 @@ impl LoginWorker {
             .await?;
         let username = window.username.clone().filter(|_| !window.filled_username);
         let password = window.password.clone().filter(|_| !window.filled_password);
+        let auto = window.auto.as_ref();
+        let arguments = json!({
+            "origin": window.origin,
+            "site": auto.map(|a| a.site.clone()).unwrap_or_default(),
+            "username": username,
+            "password": password,
+            "automatic": auto.is_some(),
+            "code": auto.and_then(|a| a.code.clone()),
+            "choice": auto.and_then(|a| a.choice.clone()),
+            "submit": auto.and_then(|a| a.submit(window.filled_username, window.filled_password)),
+        });
         let result = cdp
             .send(
                 "Runtime.callFunctionOn",
                 json!({
-                    "functionDeclaration": format!("function(o, u, p) {{ return ({FILL})(o, u, p); }}"),
+                    "functionDeclaration": format!("function(a) {{ return ({LOOK})(a); }}"),
                     "executionContextId": world.get("executionContextId"),
-                    "arguments": [{"value": window.origin}, {"value": username}, {"value": password}],
+                    "arguments": [{"value": arguments}],
                     "returnByValue": true,
                 }),
                 Some(&session),
@@ -358,6 +645,9 @@ impl LoginWorker {
             window.page_origin = page.get("origin").map(py_str);
         }
         window.sign_in_form |= flag("sign_in_form");
+        if let Some(auto) = window.auto.as_mut() {
+            auto.update(page, &window.origin, Instant::now());
+        }
         Ok(())
     }
 
@@ -367,6 +657,8 @@ impl LoginWorker {
         let result = match op.as_str() {
             "begin" => self.op_begin(&cmd).await,
             "status" => self.op_status().await,
+            "answer" => self.op_answer(&cmd).await,
+            "show" => self.op_show().await,
             "finish" => self.op_finish().await,
             _ => Err(WorkerError::new("INVALID", "unknown op").into()),
         };
@@ -419,6 +711,14 @@ impl LoginWorker {
                 loop {
                     me.look().await;
                     tokio::time::sleep(POLL).await;
+                    let old = |w: &Window| w.auto.is_some() && w.opened.elapsed() > LIFETIME;
+                    if me.window.lock().await.as_ref().is_some_and(old) {
+                        if let Ok(cdp) = me.cdp() {
+                            let close = Duration::from_secs(5);
+                            let _ = cdp.send("Browser.close", Value::Null, None, close).await;
+                        }
+                        return;
+                    }
                 }
             })
         };
@@ -514,6 +814,45 @@ mod tests {
         assert_eq!(wide["expires"], 5.0);
         assert!(wide.get("url").is_none());
         assert!(cookie_param(&json!({"name": "a"})).is_none());
+    }
+
+    #[test]
+    fn a_code_stays_with_the_sites_owner() {
+        for (host, site) in [
+            ("accounts.google.com", "google.com"),
+            ("github.com", "github.com"),
+            ("nid.site.co.kr", "site.co.kr"),
+            ("127.0.0.1", "127.0.0.1"),
+            ("localhost", "localhost"),
+        ] {
+            assert_eq!(site_of(host), site);
+        }
+    }
+
+    #[test]
+    fn only_a_page_past_the_sign_in_counts_as_done() {
+        let github = |path| signed_in_page("https://github.com", path, "https://github.com", "/login");
+        assert!(github("/") && github("/dashboard"));
+        assert!(!github("/login") && !github("/sessions/two-factor/app"));
+        let google = |origin, path| signed_in_page(origin, path, "https://accounts.google.com", "/ServiceLogin");
+        assert!(google("https://mail.google.com", "/mail/u/0/"));
+        assert!(!google("https://accounts.google.com", "/speedbump/x"));
+    }
+
+    #[test]
+    fn a_page_that_nothing_matches_is_left_to_the_user() {
+        let start = Instant::now();
+        let mut auto = Auto::new("site.example".into(), "/login".into());
+        let page = json!({"origin": "https://site.example", "path": "/verify", "ready": true,
+                          "message": "Pick one", "choices": ["Text me", "Call me"]});
+        auto.update(&page, "https://site.example", start);
+        assert_eq!(auto.step, Step::Working);
+        auto.update(&page, "https://site.example", start + STALL);
+        assert_eq!(auto.step, Step::Choice);
+        assert_eq!(auto.choices, ["Text me", "Call me"]);
+        let captcha = json!({"captcha": true, "code": true});
+        auto.update(&captcha, "https://site.example", start + STALL);
+        assert_eq!(auto.step, Step::Captcha);
     }
 
     #[test]

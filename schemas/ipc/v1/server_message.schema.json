@@ -4162,6 +4162,19 @@
       "additionalProperties": false,
       "description": "The open sign-in window.",
       "properties": {
+        "choices": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Choices",
+          "type": "array"
+        },
+        "code_refused": {
+          "default": false,
+          "title": "Code Refused",
+          "type": "boolean"
+        },
         "filled_password": {
           "title": "Filled Password",
           "type": "boolean"
@@ -4170,10 +4183,39 @@
           "title": "Filled Username",
           "type": "boolean"
         },
+        "hidden": {
+          "default": false,
+          "title": "Hidden",
+          "type": "boolean"
+        },
         "login_id": {
           "format": "uuid",
           "title": "Login Id",
           "type": "string"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Message"
+        },
+        "number": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Number"
         },
         "page_origin": {
           "anyOf": [
@@ -4189,6 +4231,18 @@
         "sign_in_form": {
           "title": "Sign In Form",
           "type": "boolean"
+        },
+        "step": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Step"
         }
       },
       "required": [

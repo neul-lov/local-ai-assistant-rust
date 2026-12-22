@@ -267,8 +267,11 @@ message_enum! {
         /// Add or change a website sign-in; the password goes to the Keychain only.
         LoginsSave(LoginsSavePayload) = "logins.save",
         LoginsDelete(LoginRefPayload) = "logins.delete",
-        /// Open the visible sign-in window and fill in the saved user name and password.
+        /// Sign in with the saved user name and password in a minimized window (without a saved
+        /// password: open the window for the user).
         LoginsSignIn(LoginRefPayload) = "logins.sign_in",
+        /// A verification code or a choice for the page the sign-in waits at, or show its window.
+        LoginsAnswer(LoginsAnswerPayload) = "logins.answer",
         /// Keep the window's session in the Keychain, or cancel.
         LoginsFinish(LoginsFinishPayload) = "logins.finish",
         /// Forget the saved session (the password stays).
@@ -465,6 +468,7 @@ pub const RESPONSE_TYPE_FOR_REQUEST: &[(&str, &str)] = &[
     ("logins.save", "logins.list_result"),
     ("logins.delete", "logins.list_result"),
     ("logins.sign_in", "logins.list_result"),
+    ("logins.answer", "logins.list_result"),
     ("logins.finish", "logins.list_result"),
     ("logins.sign_out", "logins.list_result"),
 ];

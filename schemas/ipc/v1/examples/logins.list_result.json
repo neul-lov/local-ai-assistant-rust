@@ -17,11 +17,19 @@
     ],
     "note": null,
     "window": {
+      "choices": [
+        "Try another way"
+      ],
+      "code_refused": false,
       "filled_password": true,
       "filled_username": true,
+      "hidden": true,
       "login_id": "0b6c1f9e-1c55-4b8e-9d55-3d1f8a2e7c10",
+      "message": "Check your phone",
+      "number": "42",
       "page_origin": "https://github.com",
-      "sign_in_form": false
+      "sign_in_form": false,
+      "step": "number"
     }
   },
   "protocol_version": 1,

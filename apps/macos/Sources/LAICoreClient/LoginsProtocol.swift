@@ -20,6 +20,10 @@ public enum LoginsRequests {
         public typealias Payload = LoginRefPayload; public typealias Response = LoginsListResultPayload
         public static let type = "logins.sign_in"; public static let responseType = "logins.list_result"
     }
+    public enum Answer: CoreRequest {
+        public typealias Payload = LoginsAnswerPayload; public typealias Response = LoginsListResultPayload
+        public static let type = "logins.answer"; public static let responseType = "logins.list_result"
+    }
     public enum Finish: CoreRequest {
         public typealias Payload = LoginsFinishPayload; public typealias Response = LoginsListResultPayload
         public static let type = "logins.finish"; public static let responseType = "logins.list_result"
@@ -30,7 +34,7 @@ public enum LoginsRequests {
     }
 
     public static let all: [any CoreRequest.Type] = [
-        List.self, Save.self, Delete.self, SignIn.self, Finish.self, SignOut.self,
+        List.self, Save.self, Delete.self, SignIn.self, Answer.self, Finish.self, SignOut.self,
     ]
 }
 
@@ -61,6 +65,26 @@ public struct LoginRefPayload: WirePayload {
     public var id: UUID
     public init(id: UUID) { self.id = id }
     enum CodingKeys: String, CodingKey, CaseIterable { case id }
+    public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
+}
+
+/// For the page an automatic sign-in waits at. The code is never stored.
+public enum SignInAnswer: Sendable {
+    case code(String), choice(String), showWindow
+}
+
+public struct LoginsAnswerPayload: WirePayload {
+    public var code: String?
+    public var choice: String?
+    public var showWindow = false
+    public init(_ answer: SignInAnswer) {
+        switch answer {
+        case .code(let code): self.code = code
+        case .choice(let choice): self.choice = choice
+        case .showWindow: showWindow = true
+        }
+    }
+    enum CodingKeys: String, CodingKey, CaseIterable { case code, choice, showWindow = "show_window" }
     public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
 }
 
@@ -97,9 +121,19 @@ public struct LoginWindow: WirePayload {
     public var signInForm: Bool
     public var filledUsername: Bool
     public var filledPassword: Bool
+    /// An automatic sign-in: `working`, `code`, `number`, `approve`, `choice`, `captcha` or
+    /// `refused`; nil: the user signs in in the window.
+    public var step: String?
+    public var number: String?
+    /// The site's own words.
+    public var message: String?
+    public var choices: [String]
+    public var codeRefused: Bool
+    public var hidden: Bool
     enum CodingKeys: String, CodingKey, CaseIterable {
         case loginID = "login_id", pageOrigin = "page_origin", signInForm = "sign_in_form"
         case filledUsername = "filled_username", filledPassword = "filled_password"
+        case step, number, message, choices, codeRefused = "code_refused", hidden
     }
     public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
 }

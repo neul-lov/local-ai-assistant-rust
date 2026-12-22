@@ -1,4 +1,4 @@
-//! Website sign-ins: accounts the user signs in to in a visible Chromium window, so that agent
+//! Website sign-ins: accounts a separate Chromium window signs in to, so that agent
 //! tasks can (with approval) open those sites signed in.
 //!
 //! * The password is kept only in the macOS Keychain (encrypted by macOS). It is read in one place,

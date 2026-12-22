@@ -82,16 +82,36 @@ enum KoreanText {
         "Google may refuse to sign in inside a browser an app controls. If it does, use “Link Google account” in Settings › Accounts for Gmail and Calendar.":
             "Google은 앱이 제어하는 브라우저에서의 로그인을 거부할 수 있습니다. 그럴 때는 설정 › 계정의 “Google 계정 연결”로 Gmail과 캘린더를 연결하세요.",
         "Connect {1}": "{1} 연결",
-        "Type them here, not in the chat. The password is encrypted in the macOS Keychain and the AI never sees it. It is used only to fill in the sign-in page at the address above.":
-            "대화창이 아니라 여기에 입력하세요. 비밀번호는 macOS 키체인에 암호화되어 저장되고 AI는 볼 수 없습니다. 위 주소의 로그인 페이지를 채울 때만 쓰입니다.",
-        "Password (optional: you can type it in the window)": "비밀번호 (선택, 창에서 직접 입력해도 됩니다)",
+        "Type them here, not in the chat. The password is encrypted in the macOS Keychain and the AI never sees it. The app uses it only to sign in at the address above, in a hidden window.":
+            "대화창이 아니라 여기에 입력하세요. 비밀번호는 macOS 키체인에 암호화되어 저장되고 AI는 볼 수 없습니다. 앱이 숨겨진 창에서 위 주소에 로그인할 때만 씁니다.",
+        "Password": "비밀번호",
+        "Confirm on your phone": "휴대폰에서 확인하세요",
+        "Tap or enter this number on your phone.": "휴대폰에서 이 번호를 누르거나 입력하세요.",
+        "Approve the sign-in request on your phone. This goes on by itself afterwards.": "휴대폰에 온 로그인 요청을 승인하세요. 승인하면 자동으로 이어집니다.",
+        "The site asks something": "사이트가 선택을 요구합니다",
+        "The site wants to know that you are a person": "사이트가 사람인지 확인하려고 합니다",
+        "The app does not answer these checks for you. Open the window and answer it there; the sign-in goes on by itself afterwards.":
+            "이 확인은 앱이 대신 풀지 않습니다. 창을 열어 직접 답하시면 로그인은 자동으로 이어집니다.",
+        "The site did not accept the sign-in": "사이트가 로그인을 받아 주지 않았습니다",
+        "Check the user name and the password, then try again.": "아이디와 비밀번호를 확인하고 다시 시도하세요.",
+        "Signing in to {1}…": "{1}에 로그인하는 중…",
+        "You do not have to do anything now. If the site asks for a second step, it appears here.":
+            "지금은 하실 일이 없습니다. 사이트가 2차 인증을 요구하면 여기에 표시됩니다.",
+        "From {1}:": "{1}의 안내:",
+        "Enter the verification code": "인증 코드를 입력하세요",
+        "The site did not accept that code. Enter a new one.": "사이트가 그 코드를 받지 않았습니다. 새 코드를 입력하세요.",
+        "Verification code": "인증 코드",
+        "Confirm": "확인",
+        "The code goes only to this site. It is not saved, and the AI never sees it.": "코드는 이 사이트에만 전달됩니다. 저장되지 않으며 AI는 볼 수 없습니다.",
+        "Other ways": "다른 방법",
+        "Open the window": "창 열기",
+        "Back": "뒤로",
         "Email or user name": "이메일 또는 사용자 이름",
         "Sign in": "로그인",
         "{1} is connected": "{1} 계정이 연결되었습니다",
         "Agent tasks can now ask to open it signed in. Each task needs your approval.":
             "이제 에이전트 작업이 로그인된 상태로 열어도 되는지 물어볼 수 있습니다. 작업마다 승인이 필요합니다.",
         "Already signed in. Sign in again to replace the session.": "이미 로그인되어 있습니다. 다시 로그인하면 세션이 바뀝니다.",
-        "The Chromium window was closed before the sign-in finished.": "로그인이 끝나기 전에 Chromium 창이 닫혔습니다.",
         "account": "계정",
         "Calculated {1}": "{1} 계산",
         "Searched long-term memory for “{1}”": "장기 기억에서 “{1}” 검색",
@@ -220,8 +240,8 @@ enum KoreanText {
         "Add a website…": "웹사이트 추가…",
         "Another website…": "다른 웹사이트…",
         "Website sign-ins (Chromium)": "웹사이트 로그인 (Chromium)",
-        "You sign in yourself in a Chromium window. The password and the session are encrypted in the macOS Keychain. The password is used only to fill in that site's sign-in page, and the AI never sees it. An agent task can open the site signed in only after you approve it.":
-            "Chromium 창에서 직접 로그인합니다. 비밀번호와 로그인 세션은 macOS 키체인에 암호화되어 저장됩니다. 비밀번호는 해당 사이트의 로그인 페이지를 채울 때만 쓰이며 AI는 볼 수 없습니다. 에이전트 작업은 승인을 받은 뒤에만 로그인된 상태로 사이트를 열 수 있습니다.",
+        "With a saved user name and password the app signs in by itself in a hidden Chromium window and asks you only for a second step. Without them you sign in yourself in the window. The password and the session are encrypted in the macOS Keychain, and the AI never sees them. An agent task can open the site signed in only after you approve it.":
+            "아이디와 비밀번호를 저장해 두면 앱이 숨겨진 Chromium 창에서 알아서 로그인하고, 2차 인증만 물어봅니다. 저장하지 않으면 창에서 직접 로그인합니다. 비밀번호와 로그인 세션은 macOS 키체인에 암호화되어 저장되며 AI는 볼 수 없습니다. 에이전트 작업은 승인을 받은 뒤에만 로그인된 상태로 사이트를 열 수 있습니다.",
         "Signed in {1}": "{1} 로그인함",
         "Not signed in · password saved": "로그인 안 됨 · 비밀번호 저장됨",
         "Not signed in": "로그인 안 됨",
@@ -238,8 +258,6 @@ enum KoreanText {
             "비밀번호와 로그인 세션이 키체인에서 삭제됩니다. 웹사이트의 계정은 바뀌지 않습니다.",
         "Sign in to {1} in the Chromium window": "Chromium 창에서 {1}에 로그인하세요",
         "I'm signed in": "로그인했습니다",
-        "The saved password was filled in. Press the site's sign-in button, and answer any verification yourself.":
-            "저장된 비밀번호를 입력했습니다. 사이트의 로그인 버튼을 누르고, 추가 인증은 직접 진행하세요.",
         "Type what the site asks for in that window. It stays in the window.":
             "사이트가 요구하는 내용을 그 창에 입력하세요. 입력한 내용은 그 창 안에만 남습니다.",
         "When the site shows that you are signed in, press “I'm signed in”.":
@@ -742,6 +760,9 @@ enum KoreanText {
             "이 Mac에서 창을 띄울 수 있는 Chromium을 찾지 못했습니다",
         "a sign-in window is already open": "로그인 창이 이미 열려 있습니다",
         "no sign-in window is open": "열려 있는 로그인 창이 없습니다",
+        "type the verification code": "인증 코드를 입력하세요",
+        "the page asks for no code now": "지금은 사이트가 코드를 요구하지 않습니다",
+        "the page has changed": "그사이 페이지가 바뀌었습니다. 다시 골라 주세요",
         "the window still shows the sign-in form; finish signing in first":
             "창에 아직 로그인 양식이 보입니다. 먼저 로그인을 마치세요",
         "could not store the session": "로그인 세션을 저장하지 못했습니다",

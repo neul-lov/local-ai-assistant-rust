@@ -17,7 +17,7 @@ struct WebsiteLoginsSection: View {
             }
             ForEach(list?.logins ?? []) { login in
                 if let window = list?.window, window.loginID == login.id {
-                    LoginWindowRow(state: state, login: login, window: window)
+                    SignInProgressView(state: state, login: login, window: window)
                 } else {
                     LoginRow(state: state, login: login, busy: list?.window != nil, available: list?.available == true) {
                         editor = .edit(login)
@@ -39,7 +39,7 @@ struct WebsiteLoginsSection: View {
         } header: {
             Text(L("Website sign-ins (Chromium)"))
         } footer: {
-            Text(L("You sign in yourself in a Chromium window. The password and the session are encrypted in the macOS Keychain. The password is used only to fill in that site's sign-in page, and the AI never sees it. An agent task can open the site signed in only after you approve it."))
+            Text(L("With a saved user name and password the app signs in by itself in a hidden Chromium window and asks you only for a second step. Without them you sign in yourself in the window. The password and the session are encrypted in the macOS Keychain, and the AI never sees them. An agent task can open the site signed in only after you approve it."))
                 .font(.caption).foregroundStyle(.secondary)
         }
         .task {
@@ -142,7 +142,7 @@ struct ConnectAccountView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let login = active, let window = state.logins?.window, window.loginID == login.id {
-                LoginWindowRow(state: state, login: login, window: window)
+                SignInProgressView(state: state, login: login, window: window)
             } else if let login = active, let at = login.signedInAt, at >= startedAt {
                 Label(L("\(login.name) is connected"), systemImage: "checkmark.circle.fill")
                     .font(.headline).foregroundStyle(.green)
@@ -168,7 +168,7 @@ struct ConnectAccountView: View {
                 guard signingIn != nil, !busy else { continue }
                 await state.refreshLogins()
                 if state.logins?.window == nil, (active?.signedInAt ?? .distantPast) < startedAt {
-                    problem = state.lastError ?? L("The Chromium window was closed before the sign-in finished.")
+                    problem = state.lastError // nil: the user went back
                     signingIn = nil
                 }
             }
@@ -189,10 +189,10 @@ struct ConnectAccountView: View {
         TextField(L("Email or user name"), text: $username)
             .accessibilityIdentifier("connect.username")
         SecureField(existing?.hasPassword == true && username == existing?.username
-                    ? L("Password (saved; type to replace)") : L("Password (optional: you can type it in the window)"),
+                    ? L("Password (saved; type to replace)") : L("Password"),
                     text: $password)
             .accessibilityIdentifier("connect.password")
-        Text(L("Type them here, not in the chat. The password is encrypted in the macOS Keychain and the AI never sees it. It is used only to fill in the sign-in page at the address above."))
+        Text(L("Type them here, not in the chat. The password is encrypted in the macOS Keychain and the AI never sees it. The app uses it only to sign in at the address above, in a hidden window."))
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         if url.contains("google.com") {
             Text(L("Google may refuse to sign in inside a browser an app controls. If it does, use “Link Google account” in Settings › Accounts for Gmail and Calendar."))
@@ -208,7 +208,8 @@ struct ConnectAccountView: View {
             Button(L("Cancel"), action: close).keyboardShortcut(.cancelAction)
             Button(L("Sign in"), action: submit).keyboardShortcut(.defaultAction)
                 .disabled(busy || state.logins?.available != true || state.logins?.window != nil
-                    || name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    || name.trimmingCharacters(in: .whitespaces).isEmpty || username.trimmingCharacters(in: .whitespaces).isEmpty
+                    || (password.isEmpty && !(existing?.hasPassword == true && username == existing?.username)))
                 .accessibilityIdentifier("connect.signIn")
         }
     }
@@ -229,37 +230,141 @@ struct ConnectAccountView: View {
     }
 }
 
-/// The sign-in whose window is open now.
-private struct LoginWindowRow: View {
+/// The sign-in that is running now: what it does, and what it needs from the user.
+struct SignInProgressView: View {
     let state: AppState
     let login: SiteLogin
     let window: LoginWindow
+    @State private var code = ""
+    @State private var busy = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                ProgressView().controlSize(.small)
-                Text(L("Sign in to \(login.name) in the Chromium window")).bold()
+        VStack(alignment: .leading, spacing: 10) {
+            switch window.step {
+            case nil: inWindow
+            case "code": codeEntry
+            case "number":
+                title(L("Confirm on your phone"), "iphone.gen3")
+                Text(L("Tap or enter this number on your phone.")).font(.callout)
+                Text(window.number ?? "").font(.system(size: 64, weight: .bold, design: .rounded))
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("signIn.number")
+                siteSays
+            case "approve":
+                title(L("Confirm on your phone"), "iphone.gen3")
+                Text(L("Approve the sign-in request on your phone. This goes on by itself afterwards.")).font(.callout)
+                siteSays
+            case "choice":
+                title(L("The site asks something"), "questionmark.circle")
+                siteSays
+                ForEach(window.choices, id: \.self) { choice in
+                    Button(choice) { answer(.choice(choice)) }.disabled(busy)
+                }
+            case "captcha":
+                title(L("The site wants to know that you are a person"), "person.crop.circle.badge.questionmark")
+                Text(L("The app does not answer these checks for you. Open the window and answer it there; the sign-in goes on by itself afterwards."))
+                    .font(.callout)
+            case "refused":
+                title(L("The site did not accept the sign-in"), "xmark.octagon")
+                Text(L("Check the user name and the password, then try again.")).font(.callout)
+                siteSays
+            default:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(L("Signing in to \(login.name)…")).font(.headline)
+                }
+                Text(L("You do not have to do anything now. If the site asks for a second step, it appears here."))
+                    .font(.callout).foregroundStyle(.secondary)
             }
-            Text(hint).font(.caption).foregroundStyle(.secondary)
-            HStack {
+            footer
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func title(_ text: String, _ symbol: String) -> some View {
+        Label(text, systemImage: symbol).font(.headline)
+    }
+
+    /// The site's words are shown as they are, and marked as the site's.
+    @ViewBuilder private var siteSays: some View {
+        if let message = window.message, !message.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("From \(window.pageOrigin ?? login.origin):")).font(.caption2).foregroundStyle(.tertiary)
+                Text(verbatim: message).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var codeEntry: some View {
+        title(L("Enter the verification code"), "lock.shield")
+        if window.codeRefused {
+            Text(L("The site did not accept that code. Enter a new one.")).font(.callout).foregroundStyle(.red)
+        }
+        HStack {
+            SecureField(L("Verification code"), text: $code)
+                .onSubmit(sendCode)
+                .accessibilityIdentifier("signIn.code")
+            Button(L("Confirm"), action: sendCode).keyboardShortcut(.defaultAction)
+                .disabled(busy || code.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        Text(L("The code goes only to this site. It is not saved, and the AI never sees it."))
+            .font(.caption).foregroundStyle(.secondary)
+        siteSays
+    }
+
+    /// Without a saved password the user signs in in the window.
+    @ViewBuilder private var inWindow: some View {
+        HStack {
+            ProgressView().controlSize(.small)
+            Text(L("Sign in to \(login.name) in the Chromium window")).bold()
+        }
+        Text(window.signInForm ? L("Type what the site asks for in that window. It stays in the window.")
+             : L("When the site shows that you are signed in, press “I'm signed in”."))
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
+    private var footer: some View {
+        HStack {
+            if window.step != nil, window.step != "working" {
+                Menu(L("Other ways")) {
+                    if window.step != "choice" {
+                        ForEach(window.choices, id: \.self) { choice in Button(choice) { answer(.choice(choice)) } }
+                        Divider()
+                    }
+                    Button(L("Open the window")) { answer(.showWindow) }
+                    if !window.signInForm {
+                        Button(L("I'm signed in")) { Task { await state.finishSignIn() } }
+                    }
+                }
+                .fixedSize()
+            }
+            Spacer()
+            if window.step == "captcha" {
+                Button(L("Open the window")) { answer(.showWindow) }.buttonStyle(.borderedProminent)
+            }
+            Button(window.step == "refused" ? L("Back") : L("Cancel")) { Task { await state.finishSignIn(cancel: true) } }
+            if window.step == nil {
                 Button(L("I'm signed in")) { Task { await state.finishSignIn() } }
                     .buttonStyle(.borderedProminent)
                     .disabled(window.signInForm)
                     .accessibilityIdentifier("logins.finish")
-                Button(L("Cancel")) { Task { await state.finishSignIn(cancel: true) } }
             }
         }
-        .padding(.vertical, 2)
     }
 
-    private var hint: String {
-        if window.signInForm {
-            return window.filledPassword
-                ? L("The saved password was filled in. Press the site's sign-in button, and answer any verification yourself.")
-                : L("Type what the site asks for in that window. It stays in the window.")
+    private func sendCode() {
+        let typed = code
+        code = ""
+        guard !typed.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        answer(.code(typed))
+    }
+
+    private func answer(_ answer: SignInAnswer) {
+        busy = true
+        Task {
+            await state.answerSignIn(answer)
+            busy = false
         }
-        return L("When the site shows that you are signed in, press “I'm signed in”.")
     }
 }
 

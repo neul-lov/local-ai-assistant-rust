@@ -27,6 +27,7 @@ impl LoginHandlers {
             "logins.save" => save,
             "logins.delete" => delete,
             "logins.sign_in" => sign_in,
+            "logins.answer" => answer,
             "logins.finish" => finish,
             "logins.sign_out" => sign_out,
         });
@@ -70,6 +71,12 @@ impl LoginHandlers {
     async fn sign_in(&self, r: &ClientEnvelope, _: &RequestContext) -> LaiResult<ServerEnvelope> {
         let p = expect_payload!(r, ClientMessage::LoginsSignIn)?;
         let done = self.logins.sign_in(p.id).await;
+        self.respond(r, done).await
+    }
+
+    async fn answer(&self, r: &ClientEnvelope, _: &RequestContext) -> LaiResult<ServerEnvelope> {
+        let p = expect_payload!(r, ClientMessage::LoginsAnswer)?;
+        let done = self.logins.answer(p.clone()).await;
         self.respond(r, done).await
     }
 

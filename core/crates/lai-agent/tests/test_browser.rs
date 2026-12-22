@@ -37,7 +37,7 @@ use lai_contracts::components::logins::{SiteLogin, SiteLoginStore};
 use lai_contracts::components::memory::{Principal, PrincipalKind};
 use lai_contracts::components::permissions::{GrantScope, PendingApproval};
 use lai_contracts::errors::{ErrorKind, LaiError, LaiResult};
-use lai_contracts::ipc_payloads::LoginsSavePayload;
+use lai_contracts::ipc_payloads::{LoginsAnswerPayload, LoginsSavePayload};
 use lai_contracts::lifecycle::Component;
 use lai_contracts::settings::setting_definitions;
 use lai_contracts::{json_map, JsonMap, JsonValue};
@@ -1500,6 +1500,8 @@ impl SiteLoginStore for LoginRows {
 #[derive(Default)]
 struct FakeWindow {
     begun: Mutex<Vec<JsonMap>>,
+    answers: Mutex<Vec<JsonMap>>,
+    step: Mutex<Option<&'static str>>,
     form: AtomicBool,
     closed_by_user: AtomicBool,
     stopped: AtomicBool,
@@ -1522,7 +1524,12 @@ impl BrowserWorkerHost for FakeWindow {
             self.begun.lock().unwrap().push(args);
             return Ok(JsonMap::new());
         }
+        if op == "answer" {
+            self.answers.lock().unwrap().push(args);
+            return Ok(JsonMap::new());
+        }
         let mut out = json_map! {
+            "step" => *self.step.lock().unwrap(),
             "open" => !self.closed_by_user.load(Ordering::SeqCst),
             "origin" => "https://site.example",
             "sign_in_form" => self.form.load(Ordering::SeqCst),
@@ -1653,6 +1660,45 @@ async fn a_password_only_ever_reaches_the_sign_in_window() {
     assert_eq!(l.keys.0.lock().unwrap().len(), 1);
     l.service.delete(id).await.unwrap();
     assert!(l.keys.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_automatic_sign_in_asks_only_for_the_code_and_then_finishes() {
+    let fx = Fx::new().await;
+    let l = logins(&fx);
+    l.service.save(site(Some(PASSWORD))).await.unwrap();
+    let id = l.service.list().await.unwrap().logins[0].id;
+    let code = |text: &str| LoginsAnswerPayload {
+        code: Some(text.into()),
+        ..LoginsAnswerPayload::default()
+    };
+    assert!(l.service.answer(code("1")).await.is_err()); // nothing is open
+    l.service.sign_in(id).await.unwrap();
+    assert_eq!(l.window.begun.lock().unwrap()[0]["automatic"], json!(true));
+
+    *l.window.step.lock().unwrap() = Some("code");
+    let window = l.service.list().await.unwrap().window.unwrap();
+    assert_eq!(window.step.as_deref(), Some("code"));
+    assert!(l.service.answer(code(" ")).await.is_err());
+    assert!(l.service.answer(LoginsAnswerPayload::default()).await.is_err());
+    l.service.answer(code("135 792")).await.unwrap();
+    assert_eq!(l.window.answers.lock().unwrap()[0]["code"], json!("135792"));
+    assert!(!format!("{:?}", code("135792")).contains("135792"));
+
+    *l.window.step.lock().unwrap() = Some("done");
+    let list = l.service.list().await.unwrap();
+    assert!(list.window.is_none() && list.note.is_none());
+    assert!(list.logins[0].signed_in_at.is_some());
+    assert!(l.window.stopped.load(Ordering::SeqCst));
+
+    // Without a saved password the user signs in in the window.
+    let mut other = site(None);
+    other.name = "Other".into();
+    l.service.save(other).await.unwrap();
+    let list = l.service.list().await.unwrap().logins;
+    let other = list.iter().find(|x| x.name == "Other").unwrap().id;
+    l.service.sign_in(other).await.unwrap();
+    assert_eq!(l.window.begun.lock().unwrap()[1]["automatic"], json!(false));
 }
 
 #[tokio::test]
