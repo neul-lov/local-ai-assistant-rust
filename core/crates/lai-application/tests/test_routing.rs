@@ -484,7 +484,11 @@ fn the_rules_win_towards_private_and_nothing_wins_away_from_it() {
     let d = combine(RoutingMode::CloudFirst, "안녕", false, small);
     assert_eq!(d.target, RouteTier::CloudFree);
     let d = combine(RoutingMode::LocalOnly, "write a parser", false, None);
-    assert_eq!((d.is_private(), d.target), (false, RouteTier::HeavyLocal));
+    assert_eq!((d.is_private(), d.target), (true, RouteTier::HeavyLocal));
+    assert_eq!(
+        (d.source, d.reason.as_str()),
+        (DecisionSource::LocalOnly, "local_only_mode")
+    );
     // A long "simple" request is not small talk.
     let long = "word ".repeat(60);
     assert_eq!(hybrid(&long, false, small).target, RouteTier::CloudFree);
@@ -516,10 +520,25 @@ async fn the_tiny_model_sorts_requests_and_its_failure_leaves_the_rules() {
         .unwrap()
         .insert(format!("/models/{TINY}"));
     for _ in 0..2 {
-        let d = RequestRouter::decide(&*broken.router, "내 메일 봐줘", false).await;
-        assert!(d.is_private());
+        let d = RequestRouter::decide(&*broken.router, "서울 날씨", false).await;
+        assert_eq!(d.source, DecisionSource::Rules);
+        assert_eq!(d.target, RouteTier::CloudFree);
     }
     assert_eq!(broken.world.loads_of(TINY), 1, "no second try right away");
+}
+
+#[tokio::test]
+async fn a_request_the_rules_call_private_does_not_ask_the_tiny_model() {
+    let r = rig_with_tiny(TOOL_WORK, &[]);
+    let d = RequestRouter::decide(&*r.router, "내 화면 요약해줘", false).await;
+    assert!(d.is_private());
+    assert_eq!(d.source, DecisionSource::Rules);
+    assert!(r.world.prompts(TINY).is_empty());
+    assert_eq!(r.world.loads_of(TINY), 0);
+    // A request the rules do not catch still gets the tiny model's opinion.
+    let d = RequestRouter::decide(&*r.router, "서울 날씨", false).await;
+    assert_eq!(d.source, DecisionSource::RouterModel);
+    assert_eq!(r.world.prompts(TINY).len(), 1);
 }
 
 // --------------------------------------------------------------------------- cloud first
@@ -610,11 +629,22 @@ async fn without_a_key_or_in_local_only_mode_nothing_is_sent() {
     r.set("routing.mode", json!("local_only"));
     let reply = r.ask(None, "hello").await;
     assert_eq!(reply.route.unwrap().reason, "local_only_mode");
+    // Public talk in local-only mode marks its conversation local-only, so it stays on this Mac
+    // after the mode is changed.
+    assert!(r.local_only(reply.session_id).await);
     r.set("routing.mode", json!("something else"));
-    r.ask(None, "hello").await;
+    let same = r.ask(None, "hello again").await;
+    assert_eq!(same.session_id, reply.session_id);
     assert_eq!(r.cloud.calls(), 0);
-    // Public talk in local-only mode does not mark the conversation.
-    assert!(!r.local_only(reply.session_id).await);
+    r.set("routing.mode", json!("hybrid"));
+    let later = r.ask(Some(reply.session_id), "Explain trees").await;
+    assert_eq!(later.route.unwrap().tier, RouteTier::HeavyLocal);
+    assert_eq!(r.cloud.calls(), 0);
+    // A conversation that began in hybrid mode still reaches the cloud.
+    let other = r.new_session().await;
+    let public = r.ask(Some(other), "Explain graphs").await;
+    assert_eq!(public.route.unwrap().tier, RouteTier::CloudFree);
+    assert_eq!(r.cloud.calls(), 1);
 }
 
 // --------------------------------------------------------------------------- answers that break off
@@ -1050,6 +1080,32 @@ async fn small_talk_is_answered_by_the_tiny_model_and_a_new_chat_gets_a_title() 
     assert_eq!(r.models.status().state, ModelState::Unloaded);
 }
 
+#[tokio::test]
+async fn a_known_reply_on_a_new_chat_also_gets_a_title() {
+    let r = rig_with_tiny(SMALL_TALK, &[]);
+    let reply = r
+        .chat
+        .send_known(None, "안녕", "안녕하세요!", |_, _, _| async {
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(reply.text, "안녕하세요!");
+    let title = async {
+        loop {
+            let s = r.db.session(reply.session_id).await.unwrap().unwrap();
+            if let Some(title) = s.title {
+                return title;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let title = tokio::time::timeout(Duration::from_secs(2), title)
+        .await
+        .unwrap();
+    assert_eq!(title, "Rust 배우기");
+}
+
 #[test]
 fn titles_are_cleaned() {
     assert_eq!(
@@ -1117,11 +1173,14 @@ async fn the_tiny_slot_refuses_a_model_that_is_not_tiny() {
 #[tokio::test]
 async fn the_tiny_models_memory_yields_to_the_large_one() {
     let r = rig_with_tiny(
-        TOOL_WORK,
-        &[("routing.worker_model_id", json!(id("huge.gguf")))],
+        PRIVATE,
+        &[
+            ("routing.worker_model_id", json!(id("huge.gguf"))),
+            ("routing.auto_titles", json!(false)),
+        ],
     );
     r.world.reply("huge", "Huge answer.");
-    let reply = r.ask(None, "내 화면 봐줘").await;
+    let reply = r.ask(None, "서울 날씨").await;
     assert_eq!(reply.text, "Huge answer.");
     assert_eq!(r.world.loads_of(TINY), 1);
     assert!(r.governor.reserved_bytes() <= 15 * GB);

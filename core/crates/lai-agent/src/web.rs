@@ -212,7 +212,9 @@ impl WebService {
             }
             SearchProvider::Searxng => {
                 let base = self.searxng_base().expect("checked by provider()");
-                let mut url = base.join("search").map_err(|e| fetch_error(e.to_string()))?;
+                let mut url = base
+                    .join("search")
+                    .map_err(|e| fetch_error(e.to_string()))?;
                 url.query_pairs_mut()
                     .append_pair("q", query)
                     .append_pair("format", "json");
@@ -318,6 +320,9 @@ impl WebService {
             let addrs = checked_addresses(&current, allow_private).await?;
             let host = current.host_str().unwrap_or_default().to_string();
             let client = reqwest::Client::builder()
+                // Addresses were checked and pinned above; an environment proxy would resolve the
+                // name itself and take the request somewhere the checks never saw.
+                .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(FETCH_TIMEOUT)
                 .user_agent(USER_AGENT)
@@ -357,8 +362,10 @@ impl WebService {
                 continue;
             }
             if !status.is_success() {
-                return Err(fetch_error(format!("{host} answered HTTP {}", status.as_u16()))
-                    .detail("status", status.as_u16() as i64));
+                return Err(
+                    fetch_error(format!("{host} answered HTTP {}", status.as_u16()))
+                        .detail("status", status.as_u16() as i64),
+                );
             }
             let content_type = response
                 .headers()
@@ -400,7 +407,9 @@ pub fn parse_public_url(raw: &str) -> LaiResult<Url> {
         return Err(fetch_error("only http and https pages can be read"));
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return Err(fetch_error("URLs with a user name or password are not read"));
+        return Err(fetch_error(
+            "URLs with a user name or password are not read",
+        ));
     }
     let Some(host) = url.host_str() else {
         return Err(fetch_error("the URL has no host"));
@@ -431,16 +440,19 @@ async fn checked_addresses(url: &Url, allow_private: bool) -> LaiResult<Vec<Sock
         return Err(fetch_error(format!("{host} has no address")));
     }
     if !allow_private && addrs.iter().any(|a| is_private_ip(a.ip())) {
-        return Err(
-            fetch_error(format!("{host} points to this Mac or the local network; not read"))
-                .detail("reason", "private_network"),
-        );
+        return Err(fetch_error(format!(
+            "{host} points to this Mac or the local network; not read"
+        ))
+        .detail("reason", "private_network"));
     }
     Ok(addrs)
 }
 
 fn text_of(value: Option<&JsonValue>) -> String {
-    value.and_then(JsonValue::as_str).unwrap_or_default().to_string()
+    value
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn clean_snippet(raw: &str) -> String {
@@ -502,7 +514,8 @@ pub fn parse_wikipedia(body: &JsonValue, lang: &str, limit: usize) -> Vec<Search
                     if title.is_empty() {
                         return None;
                     }
-                    let mut url = Url::parse(&format!("https://{lang}.wikipedia.org/wiki/")).ok()?;
+                    let mut url =
+                        Url::parse(&format!("https://{lang}.wikipedia.org/wiki/")).ok()?;
                     url.path_segments_mut()
                         .ok()?
                         .pop_if_empty()
@@ -544,8 +557,30 @@ const SKIPPED_BLOCKS: &[&str] = &[
     "script", "style", "noscript", "svg", "template", "head", "iframe", "canvas",
 ];
 const BREAK_TAGS: &[&str] = &[
-    "br", "p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article",
-    "header", "footer", "nav", "ul", "ol", "table", "blockquote", "pre", "hr", "dt", "dd",
+    "br",
+    "p",
+    "div",
+    "li",
+    "tr",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "section",
+    "article",
+    "header",
+    "footer",
+    "nav",
+    "ul",
+    "ol",
+    "table",
+    "blockquote",
+    "pre",
+    "hr",
+    "dt",
+    "dd",
 ];
 
 /// Visible text of an HTML document: tags, scripts, styles and other non-text blocks dropped,
@@ -713,7 +748,8 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title, "Rust");
         assert_eq!(hits[0].snippet, "A language");
-        let searx = json!({"results": [{"title": "A", "url": "https://a.example/", "content": "c"}]});
+        let searx =
+            json!({"results": [{"title": "A", "url": "https://a.example/", "content": "c"}]});
         assert_eq!(parse_searxng(&searx, 5)[0].url, "https://a.example/");
         let wiki = json!({"query": {"search": [
             {"title": "대한민국 수도", "snippet": "<span class=\"searchmatch\">서울</span>은"}
@@ -732,7 +768,9 @@ mod tests {
             _ => JsonValue::Null,
         });
         let svc = WebService::new(settings, None);
-        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
         assert_eq!(rt.block_on(svc.provider()).0, SearchProvider::Searxng);
         let svc = WebService::new(Arc::new(|_| JsonValue::Null), None);
         assert_eq!(rt.block_on(svc.provider()).0, SearchProvider::Wikipedia);
@@ -744,7 +782,10 @@ mod tests {
         for (address, base) in [
             ("http://127.0.0.1:8888", "http://127.0.0.1:8888/"),
             ("https://home.example/searx", "https://home.example/searx/"),
-            ("https://home.example/searx/search", "https://home.example/searx/"),
+            (
+                "https://home.example/searx/search",
+                "https://home.example/searx/",
+            ),
             ("https://home.example/search/", "https://home.example/"),
         ] {
             let svc = WebService::new(Arc::new(move |_| json!(address)), None);
@@ -768,14 +809,66 @@ mod tests {
         let start = format!("http://{}/", first.local_addr().unwrap());
         let next = second.local_addr().unwrap();
         let moved = format!("HTTP/1.1 302 Found\r\nLocation: http://{next}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        let found = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_string();
+        let found =
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_string();
         let first = tokio::spawn(serve(first, moved));
         let second = tokio::spawn(serve(second, found));
         let svc = WebService::new(Arc::new(|_| JsonValue::Null), None);
         let key = [("X-Subscription-Token", "test-key".to_string())];
-        svc.fetch_json(start.parse().unwrap(), &key, true).await.unwrap();
+        svc.fetch_json(start.parse().unwrap(), &key, true)
+            .await
+            .unwrap();
         assert!(first.await.unwrap().contains("test-key"));
         assert!(!second.await.unwrap().contains("test-key"));
+    }
+
+    #[tokio::test]
+    async fn an_environment_proxy_does_not_take_a_fetch_away() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 4096];
+            let _ = stream.read(&mut request).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await
+                .unwrap();
+        });
+        // A proxy that refuses connections: with environment proxies in use the fetch would fail.
+        let keys = [
+            "HTTP_PROXY",
+            "http_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+        ];
+        let saved: Vec<Option<String>> = keys.iter().map(|k| std::env::var(k).ok()).collect();
+        for key in &keys[..4] {
+            std::env::set_var(key, "http://127.0.0.1:1");
+        }
+        for key in &keys[4..] {
+            std::env::remove_var(key);
+        }
+        let svc = WebService::new(Arc::new(|_| JsonValue::Null), None);
+        let fetched = svc
+            .fetch_json(format!("http://{addr}/").parse().unwrap(), &[], true)
+            .await;
+        for (key, old) in keys.iter().zip(saved) {
+            match old {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+        let served = tokio::time::timeout(Duration::from_secs(5), server).await;
+        assert!(
+            served.is_ok(),
+            "the address the checks approved was never reached"
+        );
+        assert_eq!(fetched.unwrap(), json!({}));
     }
 
     #[test]
@@ -787,10 +880,14 @@ mod tests {
             }),
             None,
         );
-        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
         let err = rt.block_on(svc.search("x", 3)).unwrap_err();
         assert_eq!(err.details.get("reason"), Some(&json!("web_search_off")));
-        let err = rt.block_on(svc.read("https://example.com/", 1000)).unwrap_err();
+        let err = rt
+            .block_on(svc.read("https://example.com/", 1000))
+            .unwrap_err();
         assert_eq!(err.details.get("reason"), Some(&json!("web_search_off")));
     }
 }

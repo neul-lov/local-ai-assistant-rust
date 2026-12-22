@@ -708,8 +708,9 @@ fn registry() -> Vec<RegisteredSetting> {
         json!("hybrid"),
         "Which model answers. hybrid: a free cloud model, with short small talk answered by the \
          tiny local model. cloud_first: every request that is not private goes to the cloud. \
-         local_only: nothing goes to a cloud model. Requests about the screen, accounts or \
-         passwords, and conversations marked local-only, stay on this Mac in every mode.",
+         local_only: nothing goes to a cloud model, and a conversation held in this mode stays on \
+         this Mac after the mode changes. Requests about the screen, accounts or passwords, and \
+         conversations marked local-only, stay on this Mac in every mode.",
     );
     register(
         "routing.cloud_provider",

@@ -27,9 +27,7 @@ use lai_contracts::components::memory::{ErasureTarget, Principal, PrincipalKind}
 use lai_contracts::components::model_runtime::{
     ChatMessage, ChunkStream, FinishReason, GenerationChunk, SamplingOverrides,
 };
-use lai_contracts::components::routing::{
-    DecisionSource, RouteDecision, RouteHint, RouteTaken, RouteTier,
-};
+use lai_contracts::components::routing::{DecisionSource, RouteDecision, RouteHint, RouteTaken};
 use lai_contracts::errors::{LaiError, LaiResult};
 use lai_contracts::ipc_payloads::ChatReplyPayload;
 use lai_contracts::text_search::py_isspace;
@@ -581,9 +579,11 @@ impl ChatService {
         let started = Instant::now();
         let session = self.session(session_id).await?;
         let _hold = self.hold(session.id);
+        let first_turn = session.title.is_none() && session.message_count == 0;
+        let persist = (self.persist)();
         let mut message_id = None;
         let mut tokens = vec![0, 0];
-        if (self.persist)() {
+        if persist {
             // As in `send_with_results`: nothing is counted twice, and a stored turn needs its size.
             tokens = self
                 .context
@@ -600,9 +600,17 @@ impl ChatService {
                 .await?;
             let record = self
                 .store
-                .append(session.id, ChatRole::Assistant, reply.to_string(), tokens[1])
+                .append(
+                    session.id,
+                    ChatRole::Assistant,
+                    reply.to_string(),
+                    tokens[1],
+                )
                 .await?;
             message_id = Some(record.id);
+            if first_turn && !reply.is_empty() {
+                self.name_session(session.id, text);
+            }
         } else {
             keep_unsaved(&self.unsaved, session.id, text, reply);
         }
@@ -669,14 +677,16 @@ impl ChatService {
             let made = self
                 .plan(session.id, &model_text, reserve, !hint.is_private())
                 .await?;
-            if made.screen_capture.is_some() && !hint.is_private() {
-                // Screen text is in the prompt: this turn, and the conversation from here on,
-                // stays on this Mac.
-                self.store.mark_local_only(session.id).await?;
-                hint = RouteHint::default();
-                self.models.check(hint).await?;
-            }
-            if hint.target == RouteTier::TinyLocal && made.screen_capture.is_some() {
+            if made.screen_capture.is_some() {
+                if !hint.is_private() {
+                    // Screen text is in the prompt: this turn, and the conversation from here on,
+                    // stays on this Mac.
+                    self.store.mark_local_only(session.id).await?;
+                    hint = RouteHint::default();
+                    self.models.check(hint).await?;
+                }
+                // Screen text is never small talk, even in a conversation that is already
+                // local-only.
                 hint = hint.without_tiny();
             }
             let messages = made.messages.clone();

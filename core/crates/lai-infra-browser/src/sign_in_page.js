@@ -4,6 +4,8 @@
 //
 // a.origin      the only origin the user name and the password are filled into
 // a.site        the only site (host or its subdomains) a verification code is filled into
+// a.host        the host the sign-in started on
+// a.shared      a.host is a shared hosting name: the code goes only to that exact host
 // a.username, a.password, a.code   what is still to be filled in (null: nothing)
 // a.submit      "username" | "password" | "code": press that form's button now
 // a.choice      press the button or link with exactly this text
@@ -49,7 +51,10 @@
     || names.find((el) => type(el) === "email" || /user|login|email|identifier|account|(^|[^a-z])id([^a-z]|$)|아이디|이메일/.test(hint(el)))
     || (pass ? names.filter((el) => el.compareDocumentPosition(pass) & Node.DOCUMENT_POSITION_FOLLOWING).pop() : undefined);
   const home = location.origin === a.origin;
-  const same = location.hostname === a.site || location.hostname.endsWith("." + a.site);
+  // On shared hosting (`alice.github.io`) the site is one user's own name, so a code goes only
+  // to the exact host the sign-in started on, never to a neighbour's subdomain.
+  const same = a.shared ? location.hostname === a.host
+    : (location.hostname === a.site || location.hostname.endsWith("." + a.site));
   const secure = same && (location.protocol === "https:" || a.origin.startsWith("http://"));
 
   if (home) {

@@ -271,13 +271,16 @@ impl ModelSlot {
 
     /// Where `load` reads the engine-specific options (defaults when unset).
     pub fn set_engine_options(&self, source: EngineOptionsSource) {
-        *self.engine_options.write().expect("engine options lock") = Some(source);
+        *self
+            .engine_options
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(source);
     }
 
     fn current_engine_options(&self) -> EngineOptions {
         self.engine_options
             .read()
-            .expect("engine options lock")
+            .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|source| source())
             .unwrap_or_default()
@@ -442,7 +445,11 @@ impl ModelSlot {
         let _transition = self.begin_transition()?;
         // A model that is only here because a request needed it makes way for the user's choice.
         if self.begin_idle_unload(|inner| {
-            inner.on_demand && inner.resident.as_ref().is_some_and(|r| r.model.id != model_id)
+            inner.on_demand
+                && inner
+                    .resident
+                    .as_ref()
+                    .is_some_and(|r| r.model.id != model_id)
         }) {
             self.unload_locked(actor, "another model was asked for", request_id)
                 .await?;
@@ -609,8 +616,10 @@ impl ModelSlot {
         if inner.suspended {
             return Err(asleep_error());
         }
-        Ok(matches!(inner.state, ModelState::Ready | ModelState::Generating)
-            && inner.resident.as_ref().is_some_and(|r| r.host.alive()))
+        Ok(
+            matches!(inner.state, ModelState::Ready | ModelState::Generating)
+                && inner.resident.as_ref().is_some_and(|r| r.host.alive()),
+        )
     }
 
     fn idle_after(&self) -> Option<Duration> {
@@ -742,12 +751,12 @@ impl ModelSlot {
         if let Some(limit) = self.profile.model_max_bytes {
             let own = estimate.weights_bytes + estimate.kv_cache_bytes;
             if own > limit {
-                return Err(
-                    LaiError::memory_cap_exceeded("the model is too large for the tiny model's slot")
-                        .detail("model_id", model.id.clone())
-                        .detail("model_bytes", own)
-                        .detail("limit_bytes", limit),
-                );
+                return Err(LaiError::memory_cap_exceeded(
+                    "the model is too large for the tiny model's slot",
+                )
+                .detail("model_id", model.id.clone())
+                .detail("model_bytes", own)
+                .detail("limit_bytes", limit));
             }
         }
         let requests = reservation_requests(&format!("model:{}", model.id), &estimate);
@@ -1272,12 +1281,11 @@ impl ModelSlot {
             resident
         };
         let gen_id = Uuid::new_v4();
-        let cancelled = Arc::new(AtomicBool::new(false));
+        let (cancel_tx, mut cancelled) = tokio::sync::watch::channel(false);
         let cancel: CancelCallback = {
-            let cancelled = cancelled.clone();
             let resident = resident_at_start.clone();
             Arc::new(move || {
-                cancelled.store(true, Ordering::SeqCst);
+                cancel_tx.send_replace(true);
                 let resident = resident.clone();
                 Box::pin(async move {
                     let running = resident.st().generations.contains(&gen_id);
@@ -1307,39 +1315,16 @@ impl ModelSlot {
                 .map_err(|_| LaiError::shutting_down("the model service is stopping"))?
         };
         // Pacing under system pressure: wait (holding the slot, so queued generations are spaced
-        // too) before the engine starts. A cancel during the wait ends the request below.
+        // too) before the engine starts. A cancel during the wait ends the request at once.
         let pacing = self.current_pacing();
-        if pacing.delay_ms > 0 && !cancelled.load(Ordering::SeqCst) {
-            tokio::time::sleep(Duration::from_millis(pacing.delay_ms as u64)).await;
+        if pacing.delay_ms > 0 && !*cancelled.borrow() {
+            let wait = Duration::from_millis(pacing.delay_ms as u64);
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = cancelled.wait_for(|c| *c) => {}
+            }
         }
-        let resident = {
-            let inner = self.inner();
-            if !same(&inner.resident, &resident_at_start) {
-                return Err(LaiError::model_not_loaded(
-                    "the model changed while the request was queued",
-                ));
-            }
-            if inner.engine_off {
-                return Err(engine_off_error());
-            }
-            if inner.suspended {
-                return Err(asleep_error());
-            }
-            resident_at_start
-        };
-        if cancelled.load(Ordering::SeqCst) {
-            drop((permit, task));
-            let chunk = GenerationChunk {
-                id: gen_id,
-                text: String::new(),
-                finished: true,
-                finish_reason: Some(FinishReason::Cancelled),
-                prompt_tokens: Some(0),
-                completion_tokens: Some(0),
-            };
-            return Ok(stream::iter([Ok(chunk)]).boxed());
-        }
-        let params = &resident.params;
+        let params = &resident_at_start.params;
         let o = overrides.unwrap_or_default();
         let request = GenerationRequest {
             id: gen_id,
@@ -1356,8 +1341,43 @@ impl ModelSlot {
             pace_ms: pacing.token_pause_ms,
             duty_percent: pacing.duty_percent,
         };
-        resident.st().generations.insert(gen_id);
-        self.set_state(ModelState::Generating);
+        // The re-check and the registration are one step under the slot lock: a manual unload or
+        // switch either finished before this and is seen here, or waits until the generation is
+        // registered (and so can cancel it).
+        let resident = {
+            let mut inner = self.inner();
+            if !same(&inner.resident, &resident_at_start) {
+                return Err(LaiError::model_not_loaded(
+                    "the model changed while the request was queued",
+                ));
+            }
+            if inner.engine_off {
+                return Err(engine_off_error());
+            }
+            if inner.suspended {
+                return Err(asleep_error());
+            }
+            if !matches!(inner.state, ModelState::Ready | ModelState::Generating) {
+                return Err(LaiError::model_not_loaded("no model is loaded")
+                    .detail("state", inner.state.as_str()));
+            }
+            if *cancelled.borrow() {
+                drop(inner);
+                drop((permit, task));
+                let chunk = GenerationChunk {
+                    id: gen_id,
+                    text: String::new(),
+                    finished: true,
+                    finish_reason: Some(FinishReason::Cancelled),
+                    prompt_tokens: Some(0),
+                    completion_tokens: Some(0),
+                };
+                return Ok(stream::iter([Ok(chunk)]).boxed());
+            }
+            resident_at_start.st().generations.insert(gen_id);
+            inner.state = ModelState::Generating;
+            resident_at_start
+        };
         self.tasks.update(task.id(), Some(TaskState::Running), None);
         self.changed();
         let guard = GenerationGuard {
@@ -1637,9 +1657,7 @@ struct QueuedGuard {
 impl Drop for QueuedGuard {
     fn drop(&mut self) {
         if let Some(svc) = self.service.upgrade() {
-            if let Ok(mut inner) = svc.inner.lock() {
-                inner.queued -= 1;
-            }
+            svc.inner().queued -= 1;
         }
     }
 }
@@ -1655,19 +1673,13 @@ struct GenerationGuard {
 
 impl Drop for GenerationGuard {
     fn drop(&mut self) {
-        if let Ok(mut st) = self.resident.st.lock() {
-            st.generations.shift_remove(&self.gen_id);
-        }
+        self.resident.st().generations.shift_remove(&self.gen_id);
         let Some(svc) = self.service.upgrade() else {
             return;
         };
-        if let Ok(mut inner) = svc.inner.lock() {
-            let idle = self
-                .resident
-                .st
-                .lock()
-                .map(|st| st.generations.is_empty())
-                .unwrap_or(false);
+        {
+            let mut inner = svc.inner();
+            let idle = self.resident.st().generations.is_empty();
             if same(&inner.resident, &self.resident)
                 && inner.state == ModelState::Generating
                 && idle

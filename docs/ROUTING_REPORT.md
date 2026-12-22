@@ -42,6 +42,11 @@ What is private is decided in code, before any cloud call; the tiny model can on
 Memories marked sensitive or local-only are left out of prompts for the cloud. **Existing conversations,
 tasks and memories are all marked local-only by the migration**: they were written when nothing left the Mac.
 
+* A conversation held in `local_only` mode is marked local-only by its first turn, like a private one, so
+  switching to `hybrid` or `cloud_first` later never sends what was said in that mode to the cloud.
+* The tiny model is not asked for its opinion when `privacy::private_reason` already keeps the request on this
+  Mac; the rules alone decide it.
+
 ## Memory on this Mac
 
 `ModelService` is now a pool of two `ModelSlot`s, both under `ModelMemoryGovernor`:

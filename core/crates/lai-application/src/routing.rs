@@ -102,7 +102,9 @@ pub fn parse_opinion(text: &str) -> Option<Opinion> {
 }
 
 /// Put the rules' and the tiny model's judgement together. The rules always win towards private,
-/// and nothing turns a private request public.
+/// and nothing turns a private request public. A request in `local_only` mode is private too: the
+/// chat marks a private request's conversation local-only, so switching to `hybrid` or
+/// `cloud_first` later does not send what was said in `local_only` mode to the cloud.
 pub fn combine(
     mode: RoutingMode,
     text: &str,
@@ -110,13 +112,17 @@ pub fn combine(
     opinion: Option<Opinion>,
 ) -> RouteDecision {
     let forced = private_reason(text);
+    let mode_local_only = mode == RoutingMode::LocalOnly;
     let private = local_only
+        || mode_local_only
         || forced.is_some()
         || opinion.is_some_and(|o| o.sensitivity == RequestSensitivity::Private);
     let (source, reason) = if let Some(reason) = forced {
         (DecisionSource::Rules, reason)
     } else if local_only {
         (DecisionSource::LocalOnly, "conversation_local_only")
+    } else if mode_local_only {
+        (DecisionSource::LocalOnly, "local_only_mode")
     } else if private {
         (DecisionSource::RouterModel, "judged_private")
     } else if opinion.is_some() {
@@ -747,10 +753,11 @@ impl HybridRouter {
     /// Why this call must not go to the cloud. This is the gate: it is asked right before the one
     /// place that starts a cloud call, with the messages as they would be sent.
     fn must_stay(&self, hint: RouteHint, messages: &[ChatMessage]) -> Option<&'static str> {
-        if hint.is_private() {
-            Some("private")
-        } else if self.mode() == RoutingMode::LocalOnly {
+        if self.mode() == RoutingMode::LocalOnly {
+            // The mode covers every request, private ones included.
             Some("local_only_mode")
+        } else if hint.is_private() {
+            Some("private")
         } else {
             prompt_reason(messages)
         }
@@ -1193,7 +1200,13 @@ impl Stitch {
 impl RequestRouter for HybridRouter {
     async fn decide(&self, text: &str, local_only: bool) -> RouteDecision {
         let mode = self.mode();
-        let opinion = self.opinion(text).await;
+        // The rules already know this request stays on this Mac: loading and running the tiny
+        // model for an opinion would change nothing.
+        let opinion = if private_reason(text).is_some() {
+            None
+        } else {
+            self.opinion(text).await
+        };
         let decision = combine(mode, text, local_only, opinion);
         log::info!(
             "routing.decision complexity={} sensitivity={} target={} source={} reason={}",
