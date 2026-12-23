@@ -27,7 +27,9 @@ use lai_contracts::components::memory::{ErasureTarget, Principal, PrincipalKind}
 use lai_contracts::components::model_runtime::{
     ChatMessage, ChunkStream, FinishReason, GenerationChunk, SamplingOverrides,
 };
-use lai_contracts::components::routing::{DecisionSource, RouteDecision, RouteHint, RouteTaken};
+use lai_contracts::components::routing::{
+    DecisionSource, RouteDecision, RouteHint, RouteTaken, RouteTier,
+};
 use lai_contracts::errors::{LaiError, LaiResult};
 use lai_contracts::ipc_payloads::ChatReplyPayload;
 use lai_contracts::text_search::py_isspace;
@@ -798,7 +800,22 @@ impl ChatService {
                 "the model stopped without finishing the reply",
             ));
         };
-        let completion_tokens = final_chunk.completion_tokens.unwrap_or(0);
+        let mut completion_tokens = final_chunk.completion_tokens.unwrap_or(0);
+        if route
+            .as_ref()
+            .is_some_and(|r| r.tier != RouteTier::HeavyLocal)
+        {
+            // Another tokenizer, and cloud models also count their hidden thinking. This number is
+            // the message's size in later prompts, so it has to be the text's own.
+            completion_tokens = self
+                .context
+                .llm()
+                .count_texts(vec![reply.clone()])
+                .await?
+                .into_iter()
+                .next()
+                .unwrap_or(completion_tokens);
+        }
         let mut message_id = None;
         if persist && !reply.is_empty() {
             let record = self

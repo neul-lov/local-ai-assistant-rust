@@ -47,6 +47,12 @@ pub const SYSTEM_PROMPT: &str = concat!(
 pub const PREPARE_RANGE: (f64, f64) = (0.70, 0.75);
 pub const URGENT_RANGE: (f64, f64) = (0.85, 0.90);
 pub const GROWTH_ALPHA: f64 = 0.3;
+/// Tells a cloud model that notes about the user were left out, so it says so instead of guessing.
+pub const WITHHELD_NOTE: &str = concat!(
+    "\nSome notes about the user are private and were not given to you. If the answer depends on something ",
+    "about the user that you do not see here, do not guess: say that it is kept on this Mac, and that the ",
+    "lock above the chat (\"Keep on this Mac\") lets the local model answer with it."
+);
 /// At most this share of the limit goes to recalled memories.
 pub const MEMORY_SHARE: f64 = 0.08;
 /// Consolidation keeps the newest messages up to this share of the limit.
@@ -409,6 +415,7 @@ impl ContextManager {
         let user_text = user_text.filter(|t| !t.is_empty());
         let limit = self.limit();
         let mut recalled: Vec<MemoryHit> = Vec::new();
+        let mut withheld = false;
         let retrieval_max = (self.retrieval_max)();
         if let Some(text) = user_text {
             if retrieval_max > 0 {
@@ -417,7 +424,9 @@ impl ContextManager {
                     .recall_for_context(text, Some(session_id), retrieval_max)
                     .await?;
                 if for_cloud {
+                    let all = hits.len();
                     hits.retain(|h| h.memory.cloud_safe());
+                    withheld = hits.len() < all;
                 }
                 if !hits.is_empty() {
                     let counts = self
@@ -435,8 +444,11 @@ impl ContextManager {
                 }
             }
         }
-        let [instructions, summary_block, handoff_block, memory_block] =
+        let [mut instructions, summary_block, handoff_block, memory_block] =
             Self::system_text(summary.as_deref(), handoff.as_deref(), &recalled);
+        if withheld {
+            instructions.push_str(WITHHELD_NOTE);
+        }
         let reserve = reserve.unwrap_or_else(|| self.llm.reserve_tokens());
         let screen = if let (Some(source), Some(_)) = (&self.screen, user_text) {
             source.peek_context().await

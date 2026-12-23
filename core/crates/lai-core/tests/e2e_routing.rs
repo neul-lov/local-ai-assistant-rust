@@ -495,8 +495,7 @@ async fn the_tiny_model_names_chats_and_leaves_when_the_chat_closes() {
         json!({"replies": [
             r#"{"complexity":"agent_tool","sensitivity":"public","target":"cloud_free"}"#,
             "하늘이 파란 이유",
-            r#"{"complexity":"simple","sensitivity":"public","target":"tiny_local"}"#,
-            "천만에요!",
+            "<think>\n\n</think>\n\n천만에요!", // "thanks" is not sorted first
             r#"{"complexity":"agent_tool","sensitivity":"private","target":"heavy_local"}"#,
         ]}),
     );

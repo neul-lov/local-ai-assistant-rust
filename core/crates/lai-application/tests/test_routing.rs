@@ -495,12 +495,12 @@ fn the_rules_win_towards_private_and_nothing_wins_away_from_it() {
 }
 
 #[tokio::test]
-async fn the_tiny_model_sorts_requests_and_its_failure_leaves_the_rules() {
+async fn the_tiny_model_sorts_requests_and_its_failure_keeps_them_here() {
     let r = rig_with_tiny(TOOL_WORK, &[]);
     let d = RequestRouter::decide(&*r.router, "서울 날씨", false).await;
     assert_eq!(d.source, DecisionSource::RouterModel);
     let prompt = &r.world.prompts(TINY)[0];
-    assert!(prompt[1].content.contains("서울 날씨"));
+    assert!(prompt.last().unwrap().content.contains("서울 날씨"));
     let request = r.world.requests.lock().unwrap()[0].1.clone();
     assert!(request.json_schema.is_some());
     assert_eq!(request.temperature, 0.0);
@@ -508,8 +508,8 @@ async fn the_tiny_model_sorts_requests_and_its_failure_leaves_the_rules() {
     let nonsense = rig_with_tiny("I think it is fine", &[]);
     let d = RequestRouter::decide(&*nonsense.router, "서울 날씨", false).await;
     assert_eq!(
-        (d.source, d.target),
-        (DecisionSource::Rules, RouteTier::CloudFree)
+        (d.source, d.target, d.reason.as_str()),
+        (DecisionSource::Rules, RouteTier::HeavyLocal, "not_sorted")
     );
 
     let broken = rig_with_tiny(TOOL_WORK, &[]);
@@ -522,9 +522,35 @@ async fn the_tiny_model_sorts_requests_and_its_failure_leaves_the_rules() {
     for _ in 0..2 {
         let d = RequestRouter::decide(&*broken.router, "서울 날씨", false).await;
         assert_eq!(d.source, DecisionSource::Rules);
-        assert_eq!(d.target, RouteTier::CloudFree);
+        assert!(d.is_private());
     }
     assert_eq!(broken.world.loads_of(TINY), 1, "no second try right away");
+}
+
+#[test]
+fn only_pleasantries_go_to_the_tiny_model() {
+    let tier = |text| combine(RoutingMode::Hybrid, text, false, parse_opinion(SMALL_TALK)).target;
+    for text in [
+        "안녕",
+        "안녕하세요!",
+        "ㅎㅎ 고마워~",
+        "정말 감사합니다 👍",
+        "Hello there!",
+        "thank you so much",
+        "잘 자",
+    ] {
+        assert_eq!(tier(text), RouteTier::TinyLocal, "{text}");
+    }
+    for text in [
+        "응 그렇게 해줘",
+        "광합성이 뭐야?",
+        "고마워 그럼 두 번째로 해줘",
+        "hi, fix this",
+        "네",
+        "계속해줘",
+    ] {
+        assert_eq!(tier(text), RouteTier::CloudFree, "{text}");
+    }
 }
 
 #[tokio::test]
@@ -541,6 +567,23 @@ async fn a_request_the_rules_call_private_does_not_ask_the_tiny_model() {
     assert_eq!(r.world.prompts(TINY).len(), 1);
 }
 
+#[tokio::test]
+async fn thanks_and_follow_ups_never_lock_a_conversation() {
+    // This tiny model calls everything personal.
+    let r = rig_with_tiny(PRIVATE, &[]);
+    for (text, target) in [
+        ("고마워!", RouteTier::TinyLocal),
+        ("응 그렇게 해줘", RouteTier::CloudFree),
+    ] {
+        let d = RequestRouter::decide(&*r.router, text, false).await;
+        assert_eq!((d.is_private(), d.target), (false, target), "{text}");
+    }
+    let d = RequestRouter::decide(&*r.router, "나 그거 때문에 울었어", false).await;
+    assert!(d.is_private());
+    let d = RequestRouter::decide(&*r.router, "응 그렇게 해줘", true).await;
+    assert!(d.is_private(), "a local conversation stays local");
+}
+
 // --------------------------------------------------------------------------- cloud first
 
 #[tokio::test]
@@ -551,6 +594,11 @@ async fn a_public_chat_is_answered_by_the_cloud_with_nothing_loaded() {
     let route = reply.route.unwrap();
     assert_eq!((route.tier, route.fell_back), (RouteTier::CloudFree, false));
     assert_eq!(reply.model_id, "free/model");
+    // The text's own size, not the cloud's count (which includes hidden thinking).
+    assert_eq!(
+        reply.completion_tokens,
+        lai_contracts::components::llm::approx_tokens(CLOUD_ANSWER)
+    );
     assert_eq!(r.world.loads.lock().unwrap().len(), 0);
     assert_eq!(r.governor.reserved_bytes(), 0);
     assert!(!r.local_only(reply.session_id).await);
@@ -891,12 +939,14 @@ async fn memories_that_must_stay_are_left_out_of_cloud_prompts() {
     let sent = r.cloud.all_text();
     assert!(sent.contains("짧게 써줘"));
     assert!(!sent.contains("강남구") && !sent.contains("비공개 대화"));
+    assert!(sent.contains("private and were not given to you"));
     // The same question kept local sees them all.
     let private = r.new_session().await;
     r.chat.mark_local_only(private).await.unwrap();
     r.ask(Some(private), "답변은 어떻게 써?").await;
     let local = &r.world.prompts(HEAVY)[0][0].content;
     assert!(local.contains("강남구") && local.contains("비공개 대화"));
+    assert!(!local.contains("were not given to you"));
 }
 
 #[tokio::test]
@@ -1170,10 +1220,10 @@ async fn the_tiny_model_leaves_after_its_idle_time_or_when_the_chat_closes() {
     r.set("routing.router_idle_minutes", json!(10));
     tokio::time::pause();
     r.router.chat_presence(true).await;
-    RequestRouter::decide(&*r.router, "hello", false).await;
+    RequestRouter::decide(&*r.router, "what is rust", false).await;
     assert!(loaded(&r));
     tokio::time::sleep(Duration::from_secs(9 * 60)).await;
-    RequestRouter::decide(&*r.router, "hello again", false).await;
+    RequestRouter::decide(&*r.router, "what is go", false).await;
     tokio::time::sleep(Duration::from_secs(9 * 60)).await;
     assert!(loaded(&r), "every use starts the ten minutes again");
     tokio::time::sleep(Duration::from_secs(2 * 60)).await;

@@ -59,16 +59,21 @@ pub trait LanguageModel: Send + Sync {
 /// are not available here). It is meant to be a little too high, so a prompt sized with it also
 /// fits the local model that may have to take over.
 pub fn approx_tokens(text: &str) -> i64 {
-    let (mut ascii, mut wide) = (0_i64, 0_i64);
-    for c in text.chars() {
-        if c.is_ascii() {
-            ascii += 1;
-        } else {
-            wide += 1; // Hangul, kana, Han: at most about one token each
-        }
-    }
-    // English averages about four characters a token, code and JSON about three.
-    (ascii + 2) / 3 + wide
+    // In tenths of a token, measured with the local models' tokenizer.
+    let tenths: i64 = text
+        .chars()
+        .map(|c| match c {
+            '0'..='9' => 12, // one token each, and the breaks around them
+            'a'..='z' => 3,
+            ' ' => 4,
+            'A'..='Z' => 6,
+            _ if c.is_ascii() => 7,
+            '가'..='힣' => 8,
+            '\u{10000}'.. => 30, // emoji
+            _ => 15,
+        })
+        .sum();
+    (tenths + 9) / 10
 }
 
 /// [`approx_tokens`] of a chat prompt, with what a template adds per message.
