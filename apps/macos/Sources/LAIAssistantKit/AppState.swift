@@ -577,8 +577,11 @@ public final class AppState {
                 // Its title and whether it stays on this Mac may have changed.
                 await self?.refreshSessions()
                 // A later message may have been the personal one: then the note is not this reply's.
-                guard let self, !wasLocal, self.transcript.last?.id == replyID, self.localOnlySessions.contains(reply.sessionID) else { return }
-                self.updateLine(replyID) { $0.keptLocal = true }
+                guard let self else { return }
+                if !wasLocal, self.transcript.last?.id == replyID, self.localOnlySessions.contains(reply.sessionID) {
+                    self.updateLine(replyID) { $0.keptLocal = true }
+                }
+                await self.showNewTitle(of: reply.sessionID)
             }
             updateLine(replyID) {
                 $0.text = reply.text

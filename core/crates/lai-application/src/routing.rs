@@ -136,6 +136,11 @@ pub fn only_steers(text: &str) -> bool {
     words.peek().is_some() && text.chars().count() <= 60 && words.all(|w| STEERING_WORD.is_match(w))
 }
 
+/// Nothing but a greeting, thanks or a goodbye.
+pub fn is_pleasantry(text: &str) -> bool {
+    PLEASANTRY.is_match(text)
+}
+
 /// The answer to a [`PLEASANTRY`]. Written here: tiny models get Korean courtesies wrong, and this
 /// needs no computing at all.
 pub fn pleasantry_reply(text: &str) -> &'static str {
@@ -232,7 +237,7 @@ pub fn combine(
     let small_talk = !matches!(
         forced,
         Some("screen" | "account" | "credential" | "personal")
-    ) && PLEASANTRY.is_match(text)
+    ) && is_pleasantry(text)
         && opinion.is_some_and(|o| {
             o.complexity == Complexity::Simple && o.target == RouteTier::TinyLocal
         });
@@ -1327,7 +1332,7 @@ impl RequestRouter for HybridRouter {
         // model for an opinion would change nothing.
         let opinion = if private_reason(text).is_some() {
             None
-        } else if PLEASANTRY.is_match(text) && self.router_model_id().is_some() {
+        } else if is_pleasantry(text) && self.router_model_id().is_some() {
             // No need to ask, and a "thanks!" must never lock a conversation.
             parse_opinion(SIMPLE)
         } else if only_steers(text) && self.router_model_id().is_some() {

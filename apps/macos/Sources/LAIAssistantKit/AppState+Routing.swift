@@ -96,6 +96,16 @@ extension AppState {
         if !Task.isCancelled { await refreshSessions() }
     }
 
+    /// The tiny model names a chat beside its first reply, and a quick reply is done before it.
+    func showNewTitle(of id: UUID) async {
+        guard setting("routing.router_model_id")?.stringValue?.isEmpty == false else { return }
+        for seconds in [1, 2, 4] {
+            guard let session = sessions.first(where: { $0.id == id }), session.title == nil else { return }
+            try? await Task.sleep(for: .seconds(seconds))
+            await refreshSessions()
+        }
+    }
+
     // MARK: Hybrid model routing (`routing.status`, `routing.set_key`, `chat.presence`, `chat.set_local_only`)
 
     public var routingMode: RoutingMode {

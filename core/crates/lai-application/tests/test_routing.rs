@@ -1159,7 +1159,10 @@ async fn small_talk_is_answered_without_a_model_and_a_new_chat_gets_a_title() {
     assert_eq!(reply.model_id, "");
     assert_eq!(reply.text, pleasantry_reply("안녕"));
     assert_eq!((r.cloud.calls(), r.world.loads_of(HEAVY)), (0, 0));
-    assert_eq!(r.world.loads_of(TINY), 1, "kept warm between its jobs");
+    assert_eq!(r.world.loads_of(TINY), 0);
+    let session = r.db.session(reply.session_id).await.unwrap().unwrap();
+    assert_eq!(session.title, None, "a greeting names no chat");
+    r.ask(Some(reply.session_id), "Rust 배우고 싶어").await;
     let title = async {
         loop {
             let s = r.db.session(reply.session_id).await.unwrap().unwrap();
@@ -1181,7 +1184,7 @@ async fn a_known_reply_on_a_new_chat_also_gets_a_title() {
     let r = rig_with_tiny(SMALL_TALK, &[]);
     let reply = r
         .chat
-        .send_known(None, "안녕", "안녕하세요!", |_, _, _| async {
+        .send_known(None, "Rust 알려줘", "안녕하세요!", |_, _, _| async {
             Ok(())
         })
         .await

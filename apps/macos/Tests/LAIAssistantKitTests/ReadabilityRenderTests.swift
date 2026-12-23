@@ -78,6 +78,27 @@ struct ReadabilityRenderTests {
         }
     }
 
+    /// What the chat shows before the first word, and the note when it begins to stay on this Mac.
+    @Test func waitingAndTheLocalNoteRender() async throws {
+        try await withHarness { h in
+            _ = h.app(autoLaunch: false)
+            let before = Localization.shared.setting
+            defer { Localization.shared.setting = before }
+            Localization.shared.setting = .korean
+            let waiting = ChatLine(role: .assistant, text: "", streaming: true)
+            var kept = ChatLine(role: .assistant, text: "많이 힘드셨겠어요. 오늘은 조금 쉬어 가도 괜찮아요.")
+            kept.keptLocal = true
+            for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+                let view = VStack(alignment: .leading, spacing: 10) {
+                    ForEach([ReplyWait.looking, .cloud, .loading, .thinking], id: \.self) { ChatBubble(line: waiting, wait: $0) }
+                    ChatBubble(line: kept) {}
+                }
+                let size = await Self.render(view, width: 400, appearance: appearance, name: "chat-waiting")
+                #expect(size.height > 150)
+            }
+        }
+    }
+
     /// Every settings tab with a saved website sign-in, in Korean and English, switched live.
     @Test func settingsRenderInBothLanguages() async throws {
         try await withHarness { h in
