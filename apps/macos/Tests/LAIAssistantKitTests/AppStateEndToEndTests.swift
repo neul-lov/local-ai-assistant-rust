@@ -279,7 +279,8 @@ struct AppStateEndToEndTests {
         #expect(state.modelStatus?.model?.id == gguf)
         #expect(state.modelStatus?.state == .ready)
         await state.send("Still there?")
-        #expect(state.transcript.last?.role == .assistant && state.transcript.last?.text.isEmpty == false)
+        // The tiny model may end its reply at once.
+        #expect(state.transcript.last?.role == .assistant && [.stop, .length].contains(state.transcript.last?.finishReason), "\(state.lastError ?? "")")
 
         // Unload frees the reservation.
         let unloaded = await state.unloadModel()

@@ -86,8 +86,32 @@ struct AccountRequestTests {
         #expect(state.accountRequest == nil && state.boxSignIn == nil)
     }
 
+    /// A click on the icon used to hide a chat that was open behind another window, or to leave it there.
+    @Test func aCoveredChatComesToTheFront() async throws {
+        let windows = WindowManager(state: AppState(options: CoreConnection.Options(autoLaunch: false)))
+        func inFront(_ wanted: Bool, _ window: NSWindow) async throws -> Bool {
+            for _ in 0..<40 where WindowManager.isInFront(window) != wanted { try await Task.sleep(for: .milliseconds(50)) }
+            return WindowManager.isInFront(window) == wanted
+        }
+        windows.showChat(under: NSRect(x: 400, y: 800, width: 30, height: 24))
+        let panel = try #require(windows.panel)
+        // Tests that run at the same time open their windows in the middle.
+        let corner = try #require(NSScreen.screens.first).visibleFrame.origin
+        panel.contentViewController = nil
+        panel.setFrame(NSRect(origin: corner, size: NSSize(width: 160, height: 120)), display: true)
+        let cover = NSWindow(contentRect: panel.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        cover.isReleasedWhenClosed = false
+        defer { cover.orderOut(nil); panel.orderOut(nil) }
+        #expect(try await inFront(true, panel))
+        cover.orderFrontRegardless()
+        #expect(try await inFront(false, panel))
+        windows.toggleChat()
+        #expect(try await inFront(true, panel))
+    }
+
     /// The menu bar popover used to close when Settings was used.
     @Test func theChatStaysOpenWhileOtherWindowsAreUsed() {
+        let others = NSApp.windows // of tests that run at the same time
         let windows = WindowManager(state: AppState(options: CoreConnection.Options(autoLaunch: false)))
         windows.addStatusItem()
         #expect(windows.status?.button?.image != nil)
@@ -99,7 +123,7 @@ struct AccountRequestTests {
         windows.showSettings()
         NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
         #expect(panel?.isVisible == true)
-        for window in NSApp.windows where window.isVisible { window.orderOut(nil) }
+        for window in NSApp.windows where window.isVisible && !others.contains(window) { window.orderOut(nil) }
         windows.toggleChat()
         #expect(windows.panel === panel && panel?.level == .floating)
         panel?.orderOut(nil)

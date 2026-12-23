@@ -145,13 +145,17 @@ final class WindowManager {
     /// Shows the chat, or hides it when it is already in front. It stays open until then, whatever
     /// else is used. From the hotkey (no `icon`) it is centered and floats above other apps.
     func toggleChat(under icon: NSRect? = nil) {
-        if let panel, panel.isVisible, panel.isKeyWindow {
+        if let panel, panel.isKeyWindow, Self.isInFront(panel) {
             panel.orderOut(nil)
-            return
+        } else {
+            showChat(under: icon)
         }
+    }
+
+    func showChat(under icon: NSRect? = nil) {
         let panel = self.panel ?? makePanel()
         self.panel = panel
-        if !panel.isVisible {
+        if !panel.isVisible || panel.screen == nil {
             panel.level = icon == nil ? .floating : .normal
             if let icon, let screen = NSScreen.screens.first(where: { $0.frame.intersects(icon) })?.visibleFrame {
                 let x = min(max(icon.midX - panel.frame.width / 2, screen.minX + 8), screen.maxX - panel.frame.width - 8)
@@ -160,8 +164,20 @@ final class WindowManager {
                 panel.center()
             }
         }
-        NSApp.activate()
-        panel.makeKeyAndOrderFront(nil)
+        present(panel)
+    }
+
+    /// Whether the user sees all of the window: it can be the key window behind another app's.
+    static func isInFront(_ window: NSWindow) -> Bool {
+        guard window.isVisible, window.isOnActiveSpace, let main = NSScreen.screens.first else { return false }
+        let frame = window.frame
+        let shown = CGRect(x: frame.minX, y: main.frame.maxY - frame.maxY, width: frame.width, height: frame.height)
+        let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements], CGWindowID(window.windowNumber))
+        return !(above as? [[String: Any]] ?? []).contains { other in
+            guard other[kCGWindowLayer as String] as? Int == 0, let bounds = other[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds) else { return false }
+            return rect.intersects(shown)
+        }
     }
 
     private func makePanel() -> NSPanel {
@@ -221,6 +237,9 @@ final class WindowManager {
     private func present(_ window: NSWindow) {
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
+        // macOS activates the app later or not at all, and the line above then leaves the window
+        // behind the one of the app in front.
+        window.orderFrontRegardless()
     }
 }
 
@@ -250,6 +269,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             source.resume()
             signalSources.append(source)
         }
+    }
+
+    /// The app was opened (Dock, Launchpad, Finder, Spotlight) while it runs. It has no main window:
+    /// show the chat.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        MainActor.assumeIsolated { controller.windows.showChat() }
+        return false
     }
 
     @MainActor @objc private func openSettings() { controller.windows.showSettings() }
