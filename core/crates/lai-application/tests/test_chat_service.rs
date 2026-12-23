@@ -9,6 +9,7 @@ mod common;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::stream::{self, StreamExt};
@@ -36,6 +37,8 @@ const REPLY: &str = "네 알겠습니다";
 #[derive(Default)]
 struct FakeModels {
     prompts: Mutex<Vec<Vec<ChatMessage>>>,
+    /// Stream these pieces, this far apart, instead of [`REPLY`].
+    pieces: Mutex<Option<(Vec<String>, Duration)>>,
 }
 
 #[async_trait]
@@ -50,26 +53,32 @@ impl ChatModels for FakeModels {
         _hint: RouteHint,
     ) -> LaiResult<ChatGeneration> {
         self.prompts.lock().unwrap().push(messages);
-        let chunks = vec![
+        let (pieces, apart) = self
+            .pieces
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| (vec![REPLY.into()], Duration::ZERO));
+        let piece = |text: String, finished: bool| {
             Ok(GenerationChunk {
-                id: Uuid::new_v4(),
-                text: REPLY.into(),
-                finished: false,
-                finish_reason: None,
-                prompt_tokens: None,
-                completion_tokens: None,
-            }),
-            Ok(GenerationChunk {
-                id: Uuid::new_v4(),
-                text: String::new(),
-                finished: true,
-                finish_reason: Some(FinishReason::Stop),
-                prompt_tokens: Some(1),
-                completion_tokens: Some(3),
-            }),
-        ];
+                id: Uuid::nil(),
+                text,
+                finished,
+                finish_reason: finished.then_some(FinishReason::Stop),
+                prompt_tokens: finished.then_some(1),
+                completion_tokens: finished.then_some(3),
+            })
+        };
+        let mut chunks: Vec<_> = pieces.into_iter().map(|t| piece(t, false)).collect();
+        chunks.push(piece(String::new(), true));
+        let chunks = stream::iter(chunks).then(move |chunk| async move {
+            if !apart.is_zero() {
+                tokio::time::sleep(apart).await;
+            }
+            chunk
+        });
         Ok(ChatGeneration {
-            stream: stream::iter(chunks).boxed(),
+            stream: chunks.boxed(),
             route: Arc::new(Mutex::new(RouteTaken {
                 tier: RouteTier::HeavyLocal,
                 model_id: "fake".into(),
@@ -366,4 +375,53 @@ async fn unsaved_turns_keep_a_conversation_from_being_reused() {
         .map(|s| s.id)
         .collect();
     assert_eq!(listed, [session]);
+}
+
+impl Stack {
+    /// What the client is sent for a reply made of `pieces`, `apart` from each other.
+    async fn sent(&self, pieces: &[String], apart: Duration) -> Vec<(i64, String)> {
+        *self.models.pieces.lock().unwrap() = Some((pieces.to_vec(), apart));
+        let session = self.session("pytest").await;
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let sink = sent.clone();
+        let reply = self
+            .service
+            .send(
+                Some(session),
+                "길게",
+                None,
+                "pytest",
+                None,
+                |_, index, text| {
+                    sink.lock().unwrap().push((index, text));
+                    async { Ok(()) }
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.text, pieces.concat());
+        let sent = sent.lock().unwrap().clone();
+        assert_eq!(
+            sent.iter().map(|(_, t)| t.as_str()).collect::<String>(),
+            reply.text
+        );
+        assert!(sent.iter().enumerate().all(|(n, (i, _))| n as i64 == *i));
+        sent
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fast_reply_is_sent_in_fewer_pieces_and_a_slow_one_as_it_comes() {
+    let stack = Stack::new();
+    let pieces: Vec<String> = (0..500).map(|i| format!("{i} ")).collect();
+    // 500 pieces in one second: about 25 frames, and the first piece does not wait.
+    let sent = stack.sent(&pieces, Duration::from_millis(2)).await;
+    assert!((20..=30).contains(&sent.len()), "{}", sent.len());
+    assert_eq!(sent[0].1, "0 ");
+    // All at once: the first piece, then the rest.
+    let sent = stack.sent(&pieces, Duration::ZERO).await;
+    assert_eq!(sent.len(), 2);
+    // A local model at 20 tokens a second: every token when it is made.
+    let sent = stack.sent(&pieces[..40], Duration::from_millis(50)).await;
+    assert_eq!(sent.len(), 40);
 }

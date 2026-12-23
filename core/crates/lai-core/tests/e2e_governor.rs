@@ -374,10 +374,18 @@ async fn a_level_change_reaches_a_generation_that_is_already_running() {
     )
     .await;
     let client = Arc::new(connect(&app, "LocalAIAssistant").await);
+    // No rest after each step: only the pause is measured here.
+    ok(
+        &client,
+        "settings.update",
+        json!({"values": {"inference.effort": "high"}}),
+    )
+    .await;
     let dir = app.settings.models_dir();
     write_spec(
         &dir.join("tiny.gguf"),
-        json!({"reply": "na ", "never_stop": true}),
+        // Slow enough that its pieces are not all sent together (see `DELTA_EVERY`).
+        json!({"reply": "na ", "never_stop": true, "token_delay": 0.02}),
     );
     load(
         &client,

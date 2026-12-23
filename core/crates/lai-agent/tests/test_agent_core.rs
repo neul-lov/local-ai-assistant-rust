@@ -18,7 +18,7 @@ use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use lai_agent::agent::{AgentService, ResumeOptions, StartOptions, StepCallback};
+use lai_agent::agent::{tools_for_model, AgentService, ResumeOptions, StartOptions, StepCallback};
 use lai_agent::scheduler_runner::AgentSchedulerRunner;
 use lai_agent::tools::{
     build_default_tools, safe_eval, ArgsModel, ToolContext, ToolRegistry, ToolSpec,
@@ -29,6 +29,7 @@ use lai_application::scheduler_service::{AgentGoalRequest, AgentGoalRunner, Agen
 use lai_application::tasks::TaskRegistry;
 use lai_contracts::components::agent_core::{
     AgentAction, AgentPhase, AgentStore, AgentTaskStatus, StatusChange, StepStatus, ToolErrorCode,
+    ToolInfo,
 };
 use lai_contracts::components::memory::{
     ArchiveKind, MemoryKind, MemoryQuery, NewArchiveEvent, Principal, PrincipalKind, Trust,
@@ -273,6 +274,71 @@ async fn registry_allowlist_and_no_dangerous_tools() {
             "{}",
             info.name
         );
+    }
+}
+
+#[test]
+fn the_model_sees_the_tools_without_what_only_programs_need() {
+    let info = ToolInfo {
+        name: "make_event".into(),
+        description: "Add an event.".into(),
+        side_effect: true,
+        irreversible: true,
+        timeout_seconds: 30.0,
+        arguments_schema: json!({
+            "type": "object", "title": "MakeEventArgs", "additionalProperties": false,
+            "$defs": {"Guest": {"type": "object", "title": "Guest", "additionalProperties": false,
+                                "properties": {"mail": {"type": "string", "title": "Mail"}}}},
+            "properties": {
+                "title": {"type": "string", "title": "Title", "maxLength": 300},
+                "place": {"anyOf": [{"type": "string", "maxLength": 9}, {"type": "null"}],
+                          "default": null, "title": "Place"},
+                "when": {"anyOf": [{"type": "string"}, {"type": "integer"}, {"type": "null"}]},
+                "days": {"type": "integer", "default": 7, "title": "Days"},
+                "guests": {"type": "array", "items": {"$ref": "#/$defs/Guest"}, "title": "Guests"},
+            },
+            "required": ["title"],
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    };
+    let seen: JsonValue = serde_json::from_str(&tools_for_model(&[info])).unwrap();
+    assert_eq!(
+        seen,
+        json!({
+            "name": "make_event", "description": "Add an event.", "irreversible": true,
+            "arguments": {
+                "$defs": {"Guest": {"type": "object", "properties": {"mail": {"type": "string"}}}},
+                // An argument called "title" is not the schema's title.
+                "properties": {
+                    "title": {"type": "string", "maxLength": 300},
+                    "place": {"type": "string", "maxLength": 9},
+                    "when": {"anyOf": [{"type": "string"}, {"type": "integer"}]},
+                    "days": {"type": "integer", "default": 7},
+                    "guests": {"type": "array", "items": {"$ref": "#/$defs/Guest"}},
+                },
+                "required": ["title"],
+            },
+        })
+    );
+    // Every tool is there, in one line each, with every argument it takes.
+    let infos = Stack::new().tools.infos(None);
+    let text = tools_for_model(&infos);
+    assert_eq!(text.lines().count(), infos.len());
+    for (line, info) in text.lines().zip(&infos) {
+        let tool: JsonValue = serde_json::from_str(line).unwrap();
+        assert_eq!(tool["name"], info.name);
+        assert_eq!(tool["description"], info.description);
+        let names = |schema: &JsonValue| {
+            schema["properties"]
+                .as_object()
+                .map(|p| p.keys().cloned().collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        let full = JsonValue::Object(info.arguments_schema.clone());
+        assert_eq!(names(&tool["arguments"]), names(&full), "{}", info.name);
+        assert_eq!(tool["arguments"]["required"], full["required"]);
     }
 }
 
