@@ -37,6 +37,7 @@ use lai_contracts::text_search::py_isspace;
 use crate::consolidation::ConsolidationService;
 use crate::context_manager::{BuildOptions, ContextManager, ContextPlan, SYSTEM_PROMPT};
 use crate::memory_manager::MemoryManager;
+use crate::routing::is_pleasantry;
 use crate::util::{round_to, truncate_chars};
 
 pub const HISTORY_LIMIT: i64 = 200;
@@ -109,6 +110,11 @@ fn role_message(role: ChatRole, content: String) -> ChatMessage {
         ChatRole::User => ChatMessage::user(content),
         ChatRole::Assistant => ChatMessage::assistant(content),
     }
+}
+
+/// A chat is named by its first real message: "hello" says nothing about it.
+fn wants_title(session: &ChatSessionInfo, text: &str) -> bool {
+    session.title.is_none() && session.message_count <= 4 && !is_pleasantry(text)
 }
 
 /// Extra rows `sessions` reads so hiding blank conversations still fills the requested page.
@@ -581,7 +587,7 @@ impl ChatService {
         let started = Instant::now();
         let session = self.session(session_id).await?;
         let _hold = self.hold(session.id);
-        let first_turn = session.title.is_none() && session.message_count == 0;
+        let first_turn = wants_title(&session, text);
         let persist = (self.persist)();
         let mut message_id = None;
         let mut tokens = vec![0, 0];
@@ -663,7 +669,7 @@ impl ChatService {
         };
         let mut hint = decision.hint();
         self.models.check(hint).await?;
-        let first_turn = session.title.is_none() && session.message_count == 0;
+        let first_turn = wants_title(&session, text);
         let persist = (self.persist)();
         // The generation reserve is this request's max_tokens when it sets one.
         let reserve = overrides
