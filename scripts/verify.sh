@@ -118,7 +118,7 @@ if [ -n "$python" ] && "$python" -m mypy --version >/dev/null 2>&1; then
     step "mypy --strict (engines and their tests)" mypy_engines
     step "mypy --strict (Python scripts)" "$python" -m mypy --strict --python-version 3.12 \
         --ignore-missing-imports "$ROOT/scripts/gen_reference.py" "$ROOT/scripts/tiny_models.py" \
-        "$ROOT/scripts/bench_throttling.py"
+        "$ROOT/scripts/bench_throttling.py" "$ROOT/scripts/bench_core.py"
 else
     skip "mypy --strict" "no Python with mypy; scripts/bootstrap.sh --dev"
 fi

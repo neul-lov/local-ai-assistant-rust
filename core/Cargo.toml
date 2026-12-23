@@ -62,3 +62,10 @@ futures = "0.3"
 indexmap = { version = "2", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 url = "2"
+
+# The shipped binary: whole-program optimization, no symbols. Panics keep unwinding (handlers catch
+# them), so `panic = "abort"` is not an option.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
