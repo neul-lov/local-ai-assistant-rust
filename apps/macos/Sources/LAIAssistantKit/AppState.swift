@@ -131,8 +131,11 @@ public final class AppState {
     var handledNotificationSeqs: Set<Int> = []
     var uiWatcher: Task<Void, Never>?
 
-    /// Dashboard refreshes every second while visible (or generating), every 5 s otherwise.
+    /// Dashboard refreshes every second while visible (or generating), every 5 s while the chat is
+    /// open or the app is in front, and every 30 s when only the menu bar icon shows. (Approvals are
+    /// pushed by the core and do not wait for this.)
     public var dashboardVisible = false
+    private static let unseenPolls = 6
     private var phaseWatcher: Task<Void, Never>?
     private var poller: Task<Void, Never>?
     private var settingsListeners: [(String, JSONValue) -> Void] = []
@@ -166,14 +169,18 @@ public final class AppState {
             }
         }
         poller = Task { [weak self] in
+            var unseen = 0 // looks skipped since somebody could last see the result
             while !Task.isCancelled {
                 guard let self else { return }
-                if self.phase.isConnected {
+                let seen = self.dashboardVisible || self.isGenerating || self.chatOpen || NSApplication.shared.isActive
+                if self.phase.isConnected, seen || unseen % Self.unseenPolls == 0 {
                     await self.refreshDashboard()
                     if self.dashboardVisible { await self.refreshBrowser() }
                 }
+                unseen = seen ? 0 : unseen + 1
                 let interval: Duration = (self.dashboardVisible || self.isGenerating) ? .seconds(1) : .seconds(5)
-                try? await Task.sleep(for: interval)
+                // The tolerance lets macOS wake the Mac for several timers at once.
+                try? await Task.sleep(for: interval, tolerance: interval / 5)
             }
         }
     }

@@ -338,8 +338,14 @@ fn load(config: Option<&Path>, base_dir: Option<&Path>) -> Result<AppSettings, L
     load_settings(config, overrides)
 }
 
+/// The core waits more than it computes, so it does not need a thread per CPU core: fewer threads
+/// hold less memory and wake each other less.
+const MAX_WORKER_THREADS: usize = 4;
+
 fn runtime() -> tokio::runtime::Runtime {
+    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
     tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(cpus.min(MAX_WORKER_THREADS))
         .enable_all()
         .build()
         .expect("tokio runtime")

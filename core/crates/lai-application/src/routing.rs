@@ -135,6 +135,17 @@ pub fn only_steers(text: &str) -> bool {
     words.peek().is_some() && text.chars().count() <= 60 && words.all(|w| STEERING_WORD.is_match(w))
 }
 
+/// Compile the patterns that judge a message (a few tens of milliseconds, once per run).
+fn warm_rules() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let text = "러스트 소유권 규칙 설명해 줘";
+        let _ = combine(RoutingMode::Hybrid, text, false, None);
+        let _ = only_steers(text);
+        let _ = prompt_reason(&[ChatMessage::user(text)]);
+    });
+}
+
 /// Nothing but a greeting, thanks or a goodbye.
 pub fn is_pleasantry(text: &str) -> bool {
     PLEASANTRY.is_match(text)
@@ -544,6 +555,10 @@ impl HybridRouter {
     /// A chat window opened (warm the tiny model up, in the background) or closed (free it now).
     pub async fn chat_presence(&self, open: bool) {
         self.state().chat_open = Some(open);
+        if open {
+            // Off the first message's back: it would wait for this.
+            tokio::task::spawn_blocking(warm_rules);
+        }
         if !open {
             if let Err(err) = self.models.router().unload_if_unused("chat closed").await {
                 log::warn!("routing.router_unload_failed error={}", err.message);

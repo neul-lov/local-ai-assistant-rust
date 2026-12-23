@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use lai_application::governor::{
-    RecordedPressureSource, SystemGovernor, ENABLED_KEY, FAILED_SAMPLES_TO_RELAX,
+    RecordedPressureSource, SystemGovernor, ENABLED_KEY, FAILED_SAMPLES_TO_RELAX, IDLE_INTERVALS,
 };
 use lai_contracts::components::governor::{
     policy_for, MemoryPressure, PowerSource, PressureLevel, PressureSample, PressureSource,
@@ -607,6 +607,43 @@ async fn the_component_loop_samples_on_its_interval_and_stops() {
     assert_eq!(state.source, "recorded");
     assert_eq!(state.sample_interval_ms, 20);
     assert!(state.helper_pid.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_loop_rests_while_nothing_runs_and_wakes_for_work() {
+    let every = Duration::from_secs(5);
+    let t = Trace::new(&[calm()]);
+    let r = rig(&t.path, every);
+    let busy = Arc::new(AtomicBool::new(false));
+    let flag = busy.clone();
+    r.governor
+        .set_busy_source(Arc::new(move || flag.load(Ordering::SeqCst)));
+    // Not through `state()`: looking at it counts as interest.
+    let samples_in = |time: Duration| {
+        let source = r.source.clone();
+        async move {
+            let before = source.reads();
+            tokio::time::sleep(time).await;
+            source.reads() - before
+        }
+    };
+    r.governor.start().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let minute = Duration::from_secs(60);
+    assert_eq!(samples_in(minute).await, 12 / IDLE_INTERVALS as usize);
+    // Work begins right after a sample: the next one does not wait for the long pause to end.
+    busy.store(true, Ordering::SeqCst);
+    r.governor.work_started();
+    assert_eq!(samples_in(Duration::from_millis(500)).await, 1);
+    assert_eq!(samples_in(minute).await, 12);
+    // Nothing runs, but the Mac is under load: followed at the full rate.
+    busy.store(false, Ordering::SeqCst);
+    t.write(&[level_of(Constrained)]);
+    r.source.rewind();
+    tokio::time::sleep(every * IDLE_INTERVALS * 2).await;
+    assert_eq!(r.governor.level(), Constrained);
+    assert_eq!(samples_in(minute).await, 12);
+    r.governor.stop().await.unwrap();
 }
 
 #[tokio::test]

@@ -57,7 +57,8 @@ impl SchemaSet {
                 .detail("schema", name)
                 .detail("error", msg)
         };
-        let schema: JsonValue = serde_json::from_str(text).map_err(|e| invalid(e.to_string()))?;
+        let mut schema: JsonValue =
+            serde_json::from_str(text).map_err(|e| invalid(e.to_string()))?;
         let mapping = schema
             .pointer("/discriminator/mapping")
             .and_then(JsonValue::as_object)
@@ -72,10 +73,40 @@ impl SchemaSet {
             .collect();
         Ok(Self {
             schema_version: schema.get("$schema").cloned().unwrap_or(JsonValue::Null),
-            defs: schema.get("$defs").cloned().unwrap_or_else(|| json!({})),
+            defs: schema
+                .get_mut("$defs")
+                .map_or_else(|| json!({}), JsonValue::take),
             mapping,
             validators,
         })
+    }
+
+    /// The definitions `target` leads to. The validator keeps a copy of what it is given, and each
+    /// message uses a few of the hundreds.
+    fn defs_for(&self, target: &JsonValue) -> JsonMap {
+        fn refs(value: &JsonValue, found: &mut Vec<String>) {
+            match value {
+                JsonValue::String(text) => {
+                    found.extend(text.strip_prefix("#/$defs/").map(str::to_string));
+                }
+                JsonValue::Array(items) => items.iter().for_each(|v| refs(v, found)),
+                JsonValue::Object(map) => map.values().for_each(|v| refs(v, found)),
+                _ => {}
+            }
+        }
+        let mut out = JsonMap::new();
+        let mut open = Vec::new();
+        refs(target, &mut open);
+        while let Some(name) = open.pop() {
+            if out.contains_key(&name) {
+                continue;
+            }
+            if let Some(def) = self.defs.get(&name) {
+                refs(def, &mut open);
+                out.insert(name, def.clone());
+            }
+        }
+        out
     }
 
     fn validator(&self, tag: &str) -> Option<&Result<Validator, String>> {
@@ -85,8 +116,9 @@ impl SchemaSet {
             if !self.schema_version.is_null() {
                 doc.insert("$schema".into(), self.schema_version.clone());
             }
-            doc.insert("$defs".into(), self.defs.clone());
-            doc.insert("$ref".into(), JsonValue::String(self.mapping[tag].clone()));
+            let target = JsonValue::String(self.mapping[tag].clone());
+            doc.insert("$defs".into(), JsonValue::Object(self.defs_for(&target)));
+            doc.insert("$ref".into(), target);
             jsonschema::options()
                 .should_validate_formats(true)
                 .build(&JsonValue::Object(doc))
@@ -98,7 +130,7 @@ impl SchemaSet {
 /// Validates and decodes IPC frames (Python `codec` module).
 pub struct IpcCodec {
     client: SchemaSet,
-    server: SchemaSet,
+    server: OnceLock<SchemaSet>,
 }
 
 impl IpcCodec {
@@ -107,18 +139,28 @@ impl IpcCodec {
         static SHARED: OnceLock<Arc<IpcCodec>> = OnceLock::new();
         SHARED
             .get_or_init(|| {
-                Arc::new(
-                    IpcCodec::from_schemas(EMBEDDED_CLIENT_SCHEMA, EMBEDDED_SERVER_SCHEMA)
+                Arc::new(IpcCodec {
+                    client: SchemaSet::parse(EMBEDDED_CLIENT_SCHEMA, CLIENT_SCHEMA_FILE)
                         .expect("embedded IPC schemas are valid"),
-                )
+                    server: OnceLock::new(),
+                })
             })
             .clone()
+    }
+
+    /// The schemas of server messages. Only a client reads those, so the shared codec parses them
+    /// (about 1 MB) when the first one arrives: in the core itself, never.
+    fn server(&self) -> &SchemaSet {
+        self.server.get_or_init(|| {
+            SchemaSet::parse(EMBEDDED_SERVER_SCHEMA, SERVER_SCHEMA_FILE)
+                .expect("embedded IPC schemas are valid")
+        })
     }
 
     pub fn from_schemas(client_schema: &str, server_schema: &str) -> LaiResult<Self> {
         Ok(Self {
             client: SchemaSet::parse(client_schema, CLIENT_SCHEMA_FILE)?,
-            server: SchemaSet::parse(server_schema, SERVER_SCHEMA_FILE)?,
+            server: SchemaSet::parse(server_schema, SERVER_SCHEMA_FILE)?.into(),
         })
     }
 
@@ -137,7 +179,7 @@ impl IpcCodec {
     /// Compile every validator now (startup checks and tests); errors name the failing types.
     pub fn warm_up(&self) -> LaiResult<()> {
         let mut failures = Vec::new();
-        for set in [&self.client, &self.server] {
+        for set in [&self.client, self.server()] {
             for tag in set.mapping.keys() {
                 if let Some(Err(e)) = set.validator(tag) {
                     failures.push(format!("{tag}: {e}"));
@@ -170,7 +212,7 @@ impl IpcCodec {
         let mut raw = parse_object(data)?;
         let request_id = request_id_of(&raw);
         check_version(&raw, request_id)?;
-        let tag = check_tag(&raw, &self.server, request_id)?;
+        let tag = check_tag(&raw, self.server(), request_id)?;
         // Responses default their timestamp when absent (Python `_Response`).
         if !raw.contains_key("timestamp") {
             raw.insert(
@@ -179,7 +221,7 @@ impl IpcCodec {
             );
         }
         let raw = JsonValue::Object(raw);
-        validate_against(&self.server, &tag, &raw, request_id)?;
+        validate_against(self.server(), &tag, &raw, request_id)?;
         deserialize(raw, &tag, request_id)
     }
 }
@@ -602,7 +644,7 @@ mod tests {
         let mut expected: Vec<&str> = ClientMessage::TYPES.to_vec();
         expected.sort();
         assert_eq!(client, expected);
-        let mut server: Vec<&str> = codec.server.mapping.keys().map(String::as_str).collect();
+        let mut server: Vec<&str> = codec.server().mapping.keys().map(String::as_str).collect();
         server.sort();
         let mut expected: Vec<&str> = lai_contracts::ipc::ServerMessage::TYPES.to_vec();
         expected.sort();

@@ -59,6 +59,8 @@ pub const REASON_DISABLED: &str = "screen_capture_disabled";
 pub const REASON_NOT_GRANTED: &str = "permission_not_granted";
 /// How often the loop re-reads the settings while idle.
 const IDLE_TICK: Duration = Duration::from_secs(5);
+/// The same while capture is off: turning it on wakes the loop, so this is only a safety net.
+const OFF_TICK: Duration = Duration::from_secs(300);
 /// A manual capture (interval 0) stays usable for prompts this long.
 const MANUAL_FRESH_SECONDS: f64 = 600.0;
 const ACTOR: &str = "screen";
@@ -722,6 +724,7 @@ impl ScreenService {
                     continue;
                 }
                 Some(left) => left.min(IDLE_TICK),
+                None if !self.enabled() => OFF_TICK,
                 None => IDLE_TICK,
             };
             tokio::select! {
