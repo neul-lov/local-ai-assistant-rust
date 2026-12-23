@@ -17,7 +17,7 @@ use crate::pyjson::{dumps, Dumps};
 use crate::redact::redact_map;
 use crate::sql::{
     iso, now_iso, parse_enum, parse_json, parse_ts, parse_uuid_opt, storage_error, transaction,
-    SqlResultExt,
+    CachedSql, SqlResultExt,
 };
 
 /// Append-only audit log (`AuditSink` + `AuditReader`). Secret-like keys are redacted.
@@ -42,7 +42,7 @@ impl AuditSink for SqliteAuditLog {
         self.db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "INSERT INTO audit_log (occurred_at, event_type, actor, outcome, request_id, \
                          session_id, details_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
                         params![
@@ -83,7 +83,7 @@ impl AuditReader for SqliteAuditLog {
                 }
                 sql.push_str(" ORDER BY id DESC LIMIT ?");
                 values.push(limit.into());
-                let mut stmt = conn.prepare(&sql).db()?;
+                let mut stmt = conn.prepare_cached(&sql).db()?;
                 let rows = stmt
                     .query_map(rusqlite::params_from_iter(values.iter()), |r| {
                         Ok((
@@ -164,7 +164,7 @@ impl SettingsStore for SqliteSettingsStore {
         let stored = self
             .db
             .run(move |conn| {
-                match conn.query_row(
+                match conn.query_row_cached(
                     "SELECT value_json FROM settings WHERE key = ?",
                     [owned],
                     |r| r.get::<_, String>(0),
@@ -189,7 +189,7 @@ impl SettingsStore for SqliteSettingsStore {
         self.db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "INSERT INTO settings (key, value_json, updated_at, updated_by) VALUES (?, ?, ?, ?) \
                          ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, \
                          updated_at = excluded.updated_at, updated_by = excluded.updated_by",
@@ -206,7 +206,9 @@ impl SettingsStore for SqliteSettingsStore {
         let rows = self
             .db
             .run(|conn| {
-                let mut stmt = conn.prepare("SELECT key, value_json FROM settings").db()?;
+                let mut stmt = conn
+                    .prepare_cached("SELECT key, value_json FROM settings")
+                    .db()?;
                 let rows = stmt
                     .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
                     .db()?

@@ -824,6 +824,44 @@ pub trait MemoryTx {
 /// A type-erased transaction body (see [`transact`]).
 pub type TxFn = Box<dyn FnOnce(&dyn MemoryTx) -> LaiResult<Box<dyn Any + Send>> + Send>;
 
+/// The dot product of a stored vector (little-endian `f32`s) and `query`; `None` when they differ in
+/// size.
+pub fn dot_f32_le(blob: &[u8], query: &[f64]) -> Option<f64> {
+    if blob.len() != query.len() * 4 {
+        return None;
+    }
+    // Eight running sums, so that the compiler can use vector instructions.
+    const LANES: usize = 8;
+    let value = |b: &[u8]| f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let mut sums = [0.0_f64; LANES];
+    let (mut stored, mut wanted) = (blob.chunks_exact(4 * LANES), query.chunks_exact(LANES));
+    for (b, q) in stored.by_ref().zip(wanted.by_ref()) {
+        for lane in 0..LANES {
+            sums[lane] += value(&b[lane * 4..lane * 4 + 4]) * q[lane];
+        }
+    }
+    let rest = stored.remainder().chunks_exact(4).zip(wanted.remainder());
+    Some(sums.iter().sum::<f64>() + rest.map(|(b, q)| value(b) * q).sum::<f64>())
+}
+
+/// The `limit` best of `scored`, best first; equal scores in descending id order.
+pub fn best_first(mut scored: Vec<(f64, Uuid)>, limit: usize) -> Vec<Uuid> {
+    let order = |a: &(f64, Uuid), b: &(f64, Uuid)| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(b.1.cmp(&a.1))
+    };
+    if limit == 0 {
+        return Vec::new();
+    }
+    if scored.len() > limit {
+        scored.select_nth_unstable_by(limit - 1, order);
+        scored.truncate(limit);
+    }
+    scored.sort_unstable_by(order);
+    scored.into_iter().map(|(_, uid)| uid).collect()
+}
+
 /// Persistence port of the Memory Manager (implemented by the SQLite memory store).
 #[async_trait]
 pub trait MemoryStore: Send + Sync {
@@ -862,6 +900,22 @@ pub trait MemoryStore: Send + Sync {
     async fn records(&self, uids: Vec<Uuid>) -> LaiResult<Vec<MemoryRecord>>;
     async fn touch(&self, uids: Vec<Uuid>) -> LaiResult<()>;
     async fn embeddings(&self, model: &str) -> LaiResult<Vec<(Uuid, Vec<u8>)>>;
+    /// Whether a memory in one of `statuses` has a vector of `model`: if none has, there is nothing to
+    /// compare a question with, and the embedding model need not be loaded for it.
+    async fn has_embeddings(&self, model: &str, _statuses: Vec<MemoryStatus>) -> LaiResult<bool> {
+        Ok(!self.embeddings(model).await?.is_empty())
+    }
+    /// The memories whose vectors of `model` are nearest to the unit vector `query`, best first (at
+    /// most `limit`). Vectors of another size are skipped. A store that can score vectors where they
+    /// lie should do so: copying them all out for every question is what makes this slow.
+    async fn nearest(&self, model: &str, query: Vec<f64>, limit: usize) -> LaiResult<Vec<Uuid>> {
+        let all = self.embeddings(model).await?;
+        let scored = all
+            .iter()
+            .filter_map(|(uid, blob)| Some((dot_f32_le(blob, &query)?, *uid)))
+            .collect();
+        Ok(best_first(scored, limit))
+    }
     async fn put_embedding(
         &self,
         uid: Uuid,

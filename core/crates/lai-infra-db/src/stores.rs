@@ -15,7 +15,7 @@ use crate::database::SqliteDatabase;
 use crate::memory_store::archive_in;
 use crate::sql::{
     iso, iso_opt, parse_enum, parse_ts, parse_ts_opt, parse_uuid, storage_error, transaction,
-    SqlResultExt,
+    CachedSql, SqlResultExt,
 };
 
 /// Persistent grants only (scope `persistent`).
@@ -38,7 +38,7 @@ impl PermissionGrantStore for SqlitePermissionGrantStore {
         self.db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "INSERT INTO permission_grants (id, capability, resource, requester, granted_at, \
                          expires_at) VALUES (?, ?, ?, ?, ?, ?)",
                         params![
@@ -62,7 +62,7 @@ impl PermissionGrantStore for SqlitePermissionGrantStore {
             .db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "DELETE FROM permission_grants WHERE id = ?",
                         [grant_id.to_string()],
                     )
@@ -78,7 +78,7 @@ impl PermissionGrantStore for SqlitePermissionGrantStore {
             .db
             .run(|conn| {
                 let mut stmt = conn
-                    .prepare(
+                    .prepare_cached(
                         "SELECT id, capability, resource, requester, granted_at, expires_at \
                          FROM permission_grants ORDER BY granted_at",
                     )
@@ -123,50 +123,60 @@ pub struct SqliteChatStore {
     db: Arc<SqliteDatabase>,
 }
 
-fn session_row(conn: &Connection, session_id: &str) -> LaiResult<Option<ChatSessionInfo>> {
-    let row = conn
-        .query_row(
+/// One conversation as the app lists it; `rest` picks which and in what order.
+fn session_rows(
+    conn: &Connection,
+    rest: &str,
+    params: impl rusqlite::Params,
+) -> LaiResult<Vec<ChatSessionInfo>> {
+    let mut stmt = conn
+        .prepare_cached(&format!(
             "SELECT s.id, s.title, s.created_at, s.updated_at, \
              (SELECT count(*) FROM memory_items i WHERE i.session_id = s.id), s.local_only \
-             FROM memory_sessions s WHERE s.id = ?",
-            [session_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, bool>(5)?,
-                ))
-            },
-        )
-        .optional()
+             FROM memory_sessions s {rest}"
+        ))
         .db()?;
-    row.map(|(id, title, created_at, updated_at, count, local_only)| {
-        Ok(ChatSessionInfo {
-            id: parse_uuid(&id)?,
-            title,
-            created_at: parse_ts(&created_at)?,
-            updated_at: parse_ts(&updated_at)?,
-            message_count: count,
-            local_only,
-        })
-    })
-    .transpose()
-}
-
-fn session_ids(conn: &Connection, sql: &str, limit: Option<i64>) -> LaiResult<Vec<String>> {
-    let mut stmt = conn.prepare(sql).db()?;
-    let params: Vec<i64> = limit.into_iter().collect();
     let rows = stmt
-        .query_map(rusqlite::params_from_iter(params), |r| {
-            r.get::<_, String>(0)
+        .query_map(params, |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, bool>(5)?,
+            ))
         })
         .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?;
-    Ok(rows)
+    rows.into_iter()
+        .map(|(id, title, created_at, updated_at, count, local_only)| {
+            Ok(ChatSessionInfo {
+                id: parse_uuid(&id)?,
+                title,
+                created_at: parse_ts(&created_at)?,
+                updated_at: parse_ts(&updated_at)?,
+                message_count: count,
+                local_only,
+            })
+        })
+        .collect()
+}
+
+fn session_row(conn: &Connection, session_id: &str) -> LaiResult<Option<ChatSessionInfo>> {
+    Ok(session_rows(conn, "WHERE s.id = ?", [session_id])?.pop())
+}
+
+/// The conversations used last, newest first. They are picked before anything is counted, so old
+/// conversations cost nothing.
+fn latest_sessions(conn: &Connection, limit: i64) -> LaiResult<Vec<ChatSessionInfo>> {
+    session_rows(
+        conn,
+        "WHERE s.id IN (SELECT id FROM memory_sessions ORDER BY updated_at DESC LIMIT ?) \
+         ORDER BY s.updated_at DESC",
+        [limit],
+    )
 }
 
 impl SqliteChatStore {
@@ -183,7 +193,7 @@ impl ChatStore for SqliteChatStore {
         self.db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "INSERT INTO memory_sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
                         params![session_id, title, now, now],
                     )
@@ -207,13 +217,13 @@ impl ChatStore for SqliteChatStore {
             .run(move |conn| {
                 transaction(conn, |conn| {
                     let id = session_id.to_string();
-                    conn.execute(
+                    conn.execute_cached(
                         "UPDATE memory_sessions SET local_only = 1 WHERE id = ? AND local_only = 0",
                         [&id],
                     )
                     .db()?;
                     let marked: Option<bool> = conn
-                        .query_row(
+                        .query_row_cached(
                             "SELECT local_only FROM memory_sessions WHERE id = ?",
                             [&id],
                             |r| r.get(0),
@@ -241,7 +251,7 @@ impl ChatStore for SqliteChatStore {
                 transaction(conn, |conn| {
                     // `updated_at` stays: a title is not a new message.
                     let n = conn
-                        .execute(
+                        .execute_cached(
                             "UPDATE memory_sessions SET title = ? WHERE id = ? AND title IS NULL",
                             params![title, session_id.to_string()],
                         )
@@ -254,17 +264,7 @@ impl ChatStore for SqliteChatStore {
 
     async fn latest_session(&self) -> LaiResult<Option<ChatSessionInfo>> {
         self.db
-            .run(|conn| {
-                let ids = session_ids(
-                    conn,
-                    "SELECT id FROM memory_sessions ORDER BY updated_at DESC LIMIT 1",
-                    None,
-                )?;
-                match ids.first() {
-                    Some(id) => session_row(conn, id),
-                    None => Ok(None),
-                }
-            })
+            .run(|conn| Ok(latest_sessions(conn, 1)?.pop()))
             .await
     }
 
@@ -281,7 +281,7 @@ impl ChatStore for SqliteChatStore {
             .run(move |conn| {
                 transaction(conn, |conn| {
                     let updated = conn
-                        .execute(
+                        .execute_cached(
                             "UPDATE memory_sessions SET updated_at = ? WHERE id = ?",
                             params![now, session_id.to_string()],
                         )
@@ -290,7 +290,7 @@ impl ChatStore for SqliteChatStore {
                         return Err(LaiError::not_found("chat session not found")
                             .detail("session_id", session_id.to_string()));
                     }
-                    conn.execute(
+                    conn.execute_cached(
                         "INSERT INTO memory_items (session_id, role, content, token_count, created_at) \
                          VALUES (?, ?, ?, ?, ?)",
                         params![session_id.to_string(), role.as_str(), content, token_count, now],
@@ -342,7 +342,7 @@ impl ChatStore for SqliteChatStore {
             .db
             .run(move |conn| {
                 let mut stmt = conn
-                    .prepare(&format!(
+                    .prepare_cached(&format!(
                         "SELECT id, role, content, created_at, token_count FROM memory_items \
                          WHERE session_id = ? {live}AND role IN ('user', 'assistant') \
                          ORDER BY id DESC LIMIT ?"
@@ -388,10 +388,10 @@ impl ChatStore for SqliteChatStore {
         self.db
             .run(move |conn| {
                 let sessions: i64 = conn
-                    .query_row("SELECT count(*) FROM memory_sessions", [], |r| r.get(0))
+                    .query_row_cached("SELECT count(*) FROM memory_sessions", [], |r| r.get(0))
                     .db()?;
                 let (messages, oldest): (i64, Option<String>) = conn
-                    .query_row(
+                    .query_row_cached(
                         "SELECT count(*), min(created_at) FROM memory_items",
                         [],
                         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -425,7 +425,7 @@ impl ChatStore for SqliteChatStore {
             .run(move |conn| {
                 transaction(conn, |conn| {
                     let mut stmt = conn
-                        .prepare("UPDATE memory_items SET token_count = ? WHERE id = ?")
+                        .prepare_cached("UPDATE memory_items SET token_count = ? WHERE id = ?")
                         .db()?;
                     for (id, n) in &counts {
                         stmt.execute(params![n, id]).db()?;
@@ -441,7 +441,7 @@ impl ChatStore for SqliteChatStore {
         self.db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "UPDATE memory_items SET rolled_over = 1 WHERE session_id = ? AND id <= ? AND rolled_over = 0",
                         params![session_id.to_string(), up_to_item],
                     )
@@ -453,28 +453,13 @@ impl ChatStore for SqliteChatStore {
     }
 
     async fn sessions(&self, limit: i64) -> LaiResult<Vec<ChatSessionInfo>> {
-        self.db
-            .run(move |conn| {
-                let ids = session_ids(
-                    conn,
-                    "SELECT id FROM memory_sessions ORDER BY updated_at DESC LIMIT ?",
-                    Some(limit),
-                )?;
-                let mut out = Vec::new();
-                for id in ids {
-                    if let Some(info) = session_row(conn, &id)? {
-                        out.push(info);
-                    }
-                }
-                Ok(out)
-            })
-            .await
+        self.db.run(move |conn| latest_sessions(conn, limit)).await
     }
 
     async fn has_activity(&self, session_id: Uuid) -> LaiResult<bool> {
         self.db
             .run(move |conn| {
-                conn.query_row(
+                conn.query_row_cached(
                     "SELECT EXISTS (SELECT 1 FROM memory_items WHERE session_id = ?1) \
                      OR EXISTS (SELECT 1 FROM archive_events WHERE session_id = ?1) \
                      OR EXISTS (SELECT 1 FROM agent_tasks WHERE session_id = ?1) \
@@ -497,7 +482,7 @@ impl ChatStore for SqliteChatStore {
         self.db
             .run(move |conn| {
                 let changed = transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "UPDATE memory_sessions SET title = ? WHERE id = ?",
                         params![title, session_id.to_string()],
                     )

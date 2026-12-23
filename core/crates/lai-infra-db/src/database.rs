@@ -382,6 +382,8 @@ impl Inner {
             pre_backup = Some(info.path);
         }
         let applied = self.runner.migrate(conn)?;
+        // The integrity check read the whole file through the page cache: give that memory back.
+        let _ = conn.execute_batch("PRAGMA shrink_memory");
         let pragmas = read_pragmas(conn).map_err(|e| match e {
             OpenError::Sqlite(err) => crate::sql::db_error(err),
             OpenError::Lai(err) => err,

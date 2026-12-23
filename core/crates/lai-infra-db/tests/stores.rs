@@ -411,6 +411,136 @@ async fn embeddings_round_trip() {
     f.db.stop().await.unwrap();
 }
 
+/// Vectors of `dim` numbers that depend only on `seed`.
+fn vector(seed: u64, dim: usize) -> Vec<f64> {
+    let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let raw: Vec<f64> = (0..dim)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % 2001) as f64 / 1000.0 - 1.0
+        })
+        .collect();
+    let norm = raw.iter().map(|v| v * v).sum::<f64>().sqrt();
+    raw.iter().map(|v| v / norm).collect()
+}
+
+fn packed(vector: &[f64]) -> Vec<u8> {
+    vector
+        .iter()
+        .flat_map(|v| (*v as f32).to_le_bytes())
+        .collect()
+}
+
+/// How the ranking was made before `nearest`: every vector copied out and unpacked.
+async fn ranked_outside(store: &SqliteMemoryStore, model: &str, query: &[f64]) -> Vec<Uuid> {
+    let mut scored: Vec<(f64, Uuid)> = Vec::new();
+    for (uid, blob) in store.embeddings(model).await.unwrap() {
+        let stored: Vec<f64> = blob
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64)
+            .collect();
+        if stored.len() == query.len() {
+            let dot = query.iter().zip(&stored).map(|(a, b)| a * b).sum();
+            scored.push((dot, uid));
+        }
+    }
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(b.1.cmp(&a.1)));
+    scored.into_iter().map(|(_, uid)| uid).collect()
+}
+
+#[tokio::test]
+async fn nearest_ranks_as_comparing_every_vector_does() {
+    let f = Fixture::new().await;
+    let store = SqliteMemoryStore::new(f.db.clone());
+    let live = vec![MemoryStatus::Active];
+    assert!(!store.has_embeddings("m", live.clone()).await.unwrap());
+    let session = Uuid::new_v4();
+    for i in 0..60 {
+        let uid = remember(&store, session, &format!("사용자는 {i}번 노선을 탄다")).await;
+        // Not a multiple of eight, and one of another size (an earlier model with the same name).
+        let dim = if i == 7 { 16 } else { 27 };
+        store
+            .put_embedding(uid, "m", packed(&vector(i, dim)), dim as i64, "x")
+            .await
+            .unwrap();
+    }
+    assert!(store.has_embeddings("m", live.clone()).await.unwrap());
+    assert!(!store.has_embeddings("other", live).await.unwrap());
+    assert!(!store
+        .has_embeddings("m", vec![MemoryStatus::Disputed])
+        .await
+        .unwrap());
+    for seed in 100..110 {
+        let query = vector(seed, 27);
+        let all = ranked_outside(&store, "m", &query).await;
+        assert_eq!(all.len(), 59);
+        for limit in [0, 1, 10, 59, 500] {
+            let got = store.nearest("m", query.clone(), limit).await.unwrap();
+            assert_eq!(got, all[..limit.min(59)], "seed {seed}, limit {limit}");
+        }
+    }
+    f.db.stop().await.unwrap();
+}
+
+/// `cargo test --release -p lai-infra-db --test stores -- --ignored --nocapture nearest_speed`
+#[tokio::test]
+#[ignore = "a measurement, not a check"]
+async fn nearest_speed() {
+    let f = Fixture::new().await;
+    let store = SqliteMemoryStore::new(f.db.clone());
+    let session = Uuid::new_v4();
+    for i in 0..3000 {
+        let uid = remember(&store, session, &format!("기억 {i}")).await;
+        store
+            .put_embedding(uid, "m", packed(&vector(i, 1024)), 1024, "x")
+            .await
+            .unwrap();
+    }
+    let query = vector(1, 1024);
+    let rounds = 20;
+    let started = std::time::Instant::now();
+    for _ in 0..rounds {
+        ranked_outside(&store, "m", &query).await;
+    }
+    let before = started.elapsed() / rounds;
+    let started = std::time::Instant::now();
+    for _ in 0..rounds {
+        store.nearest("m", query.clone(), 256).await.unwrap();
+    }
+    let after = started.elapsed() / rounds;
+    println!("3000 vectors of 1024: copied out {before:?}, scored in place {after:?}");
+    f.db.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_newest_conversations_come_first_with_their_counts() {
+    let f = Fixture::new().await;
+    let chats = SqliteChatStore::new(f.db.clone());
+    assert!(chats.latest_session().await.unwrap().is_none());
+    let mut ids = Vec::new();
+    for i in 0..5 {
+        let id = chats.create_session(Some(format!("{i}"))).await.unwrap().id;
+        for _ in 0..i {
+            chats
+                .append(id, ChatRole::User, "안녕".into(), 1)
+                .await
+                .unwrap();
+        }
+        ids.push(id);
+    }
+    chats
+        .append(ids[1], ChatRole::User, "다시".into(), 1)
+        .await
+        .unwrap();
+    let listed = chats.sessions(3).await.unwrap();
+    let seen: Vec<(Uuid, i64)> = listed.iter().map(|s| (s.id, s.message_count)).collect();
+    assert_eq!(seen, [(ids[1], 2), (ids[4], 4), (ids[3], 3)]);
+    assert_eq!(chats.latest_session().await.unwrap().unwrap().id, ids[1]);
+    f.db.stop().await.unwrap();
+}
+
 // --------------------------------------------------------------------------- context
 
 async fn chat(f: &Fixture, n: usize) -> (SqliteChatStore, Uuid, Vec<i64>) {

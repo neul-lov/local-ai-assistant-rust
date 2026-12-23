@@ -1608,3 +1608,62 @@ async fn an_edit_that_committed_is_not_reported_as_failed_when_embedding_fails()
         .unwrap();
     assert!(stored.iter().any(|h| h.memory.uid == memory.uid));
 }
+
+/// Counts how often a question was embedded (each may load a model of hundreds of MB).
+#[derive(Default)]
+struct CountingEmbedder(std::sync::atomic::AtomicUsize);
+
+#[async_trait]
+impl EmbeddingProvider for CountingEmbedder {
+    fn model_name(&self) -> String {
+        HashingEmbedder.model_name()
+    }
+    fn dimensions(&self) -> usize {
+        HashingEmbedder.dimensions()
+    }
+    async fn embed(&self, texts: Vec<String>) -> LaiResult<Vec<Vec<f64>>> {
+        HashingEmbedder.embed(texts).await
+    }
+    async fn embed_query(&self, text: String) -> LaiResult<Vec<f64>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(HashingEmbedder.embed(vec![text]).await?.remove(0))
+    }
+}
+
+#[tokio::test]
+async fn a_question_is_embedded_only_when_there_is_something_to_compare_it_with() {
+    let embedder = Arc::new(CountingEmbedder::default());
+    let asked = || embedder.0.load(std::sync::atomic::Ordering::SeqCst);
+    let store = Arc::new(MemStore::default());
+    let manager =
+        MemoryManager::new(store, Arc::new(MemAudit::default())).with_embedder(embedder.clone());
+    let user = Principal {
+        kind: PrincipalKind::User,
+        name: "ui".into(),
+        session_id: None,
+        task_id: None,
+    };
+    for _ in 0..3 {
+        assert!(manager
+            .recall_for_context("토요일 축구", None, 8)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+    assert_eq!(asked(), 0, "no memory has a vector");
+    manager
+        .remember(fact("사용자는 매주 토요일에 축구를 한다"), user, "remember")
+        .await
+        .unwrap();
+    // One turn builds its prompt more than once.
+    for _ in 0..3 {
+        let hits = manager.recall_for_context("토요일 축구", None, 8).await;
+        assert_eq!(hits.unwrap()[0].method, RetrievalMethod::Hybrid);
+    }
+    assert_eq!(asked(), 1);
+    manager
+        .recall_for_context("클래식 음악", None, 8)
+        .await
+        .unwrap();
+    assert_eq!(asked(), 2);
+}

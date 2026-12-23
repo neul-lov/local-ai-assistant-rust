@@ -11,10 +11,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use indexmap::IndexMap;
 use lai_contracts::components::memory::{
-    ArchiveEvent, ArchiveKind, ConsolidationSummaries, ErasureReport, ErasureTarget, LinkRelation,
-    MemoryChanges, MemoryDetail, MemoryInsert, MemoryKind, MemoryLink, MemoryQuery, MemoryRecord,
-    MemorySource, MemoryStatus, MemoryStore, MemoryTx, MemoryVersion, NewArchiveEvent,
-    ResolvedSource, StoredFtsHit, TxFn,
+    best_first, dot_f32_le, ArchiveEvent, ArchiveKind, ConsolidationSummaries, ErasureReport,
+    ErasureTarget, LinkRelation, MemoryChanges, MemoryDetail, MemoryInsert, MemoryKind, MemoryLink,
+    MemoryQuery, MemoryRecord, MemorySource, MemoryStatus, MemoryStore, MemoryTx, MemoryVersion,
+    NewArchiveEvent, ResolvedSource, StoredFtsHit, TxFn,
 };
 use lai_contracts::text_search::{index_text, match_expression, MatchMode, DEFAULT_MAX_WORDS};
 use lai_contracts::{JsonMap, JsonValue, LaiError, LaiResult, Timestamp};
@@ -32,7 +32,7 @@ use crate::database::SqliteDatabase;
 use crate::pyjson::{dumps, Dumps};
 use crate::sql::{
     iso, iso_opt, marks, parse_enum, parse_json, parse_ts, parse_ts_opt, parse_uuid,
-    parse_uuid_opt, transaction, Params, SqlResultExt,
+    parse_uuid_opt, transaction, CachedSql, Params, SqlResultExt,
 };
 
 fn sha(text: &str) -> String {
@@ -97,7 +97,7 @@ fn event(row: EventRow) -> LaiResult<ArchiveEvent> {
 }
 
 fn query_events(conn: &Connection, sql: &str, params: &Params) -> LaiResult<Vec<ArchiveEvent>> {
-    let mut stmt = conn.prepare(sql).db()?;
+    let mut stmt = conn.prepare_cached(sql).db()?;
     let rows = stmt
         .query_map(params.as_params(), event_row)
         .db()?
@@ -190,7 +190,7 @@ fn unique<T: Clone + Eq + std::hash::Hash>(values: impl IntoIterator<Item = T>) 
 }
 
 fn ids_query(conn: &Connection, sql: &str, params: &Params) -> LaiResult<Vec<i64>> {
-    let mut stmt = conn.prepare(sql).db()?;
+    let mut stmt = conn.prepare_cached(sql).db()?;
     let rows = stmt
         .query_map(params.as_params(), |r| r.get::<_, i64>(0))
         .db()?
@@ -200,7 +200,7 @@ fn ids_query(conn: &Connection, sql: &str, params: &Params) -> LaiResult<Vec<i64
 }
 
 fn strings_query(conn: &Connection, sql: &str, params: &Params) -> LaiResult<Vec<String>> {
-    let mut stmt = conn.prepare(sql).db()?;
+    let mut stmt = conn.prepare_cached(sql).db()?;
     let rows = stmt
         .query_map(params.as_params(), |r| r.get::<_, String>(0))
         .db()?
@@ -210,7 +210,7 @@ fn strings_query(conn: &Connection, sql: &str, params: &Params) -> LaiResult<Vec
 }
 
 fn exists(conn: &Connection, sql: &str, value: i64) -> LaiResult<bool> {
-    conn.query_row(sql, [value], |_| Ok(()))
+    conn.query_row_cached(sql, [value], |_| Ok(()))
         .optional()
         .db()
         .map(|r| r.is_some())
@@ -240,7 +240,7 @@ impl<'c> Tx<'c> {
 
     fn row_id(&self, uid: Uuid) -> LaiResult<Option<i64>> {
         self.conn
-            .query_row(
+            .query_row_cached(
                 "SELECT id FROM memories WHERE uid = ?",
                 [uid.to_string()],
                 |r| r.get(0),
@@ -265,7 +265,7 @@ impl<'c> Tx<'c> {
         let rows: Vec<MemoryRow> = {
             let mut stmt = self
                 .conn
-                .prepare(&format!(
+                .prepare_cached(&format!(
                     "SELECT {MEMORY_COLS} FROM memories m WHERE m.id IN ({m})"
                 ))
                 .db()?;
@@ -280,7 +280,7 @@ impl<'c> Tx<'c> {
         {
             let mut stmt = self
                 .conn
-                .prepare(&format!(
+                .prepare_cached(&format!(
                     "SELECT memory_id, tag FROM memory_tags WHERE memory_id IN ({m}) ORDER BY tag"
                 ))
                 .db()?;
@@ -299,7 +299,7 @@ impl<'c> Tx<'c> {
         {
             let mut stmt = self
                 .conn
-                .prepare(&format!(
+                .prepare_cached(&format!(
                     "SELECT s.memory_id, s.archive_event_id, (SELECT uid FROM memories x WHERE x.id = s.source_memory_id), \
                      s.excerpt, s.trust, s.added_by, s.added_at FROM memory_sources s WHERE s.memory_id IN ({m}) \
                      ORDER BY s.id"
@@ -376,10 +376,10 @@ impl<'c> Tx<'c> {
 
     fn reindex(&self, memory_id: i64, record: &MemoryRecord) -> LaiResult<()> {
         self.conn
-            .execute("DELETE FROM memories_fts WHERE rowid = ?", [memory_id])
+            .execute_cached("DELETE FROM memories_fts WHERE rowid = ?", [memory_id])
             .db()?;
         self.conn
-            .execute(
+            .execute_cached(
                 "INSERT INTO memories_fts (rowid, search_text) VALUES (?, ?)",
                 params![memory_id, record_search_text(record)],
             )
@@ -396,7 +396,7 @@ impl<'c> Tx<'c> {
     ) -> LaiResult<()> {
         let reason: String = reason.chars().take(500).collect();
         self.conn
-            .execute(
+            .execute_cached(
                 "INSERT INTO memory_versions (memory_id, version, content, object, status, verification, confidence, \
                  importance, changed_by, change_reason, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 params![
@@ -420,7 +420,7 @@ impl<'c> Tx<'c> {
     fn insert_tags(&self, memory_id: i64, tags: &[String]) -> LaiResult<()> {
         for tag in unique(tags.iter().cloned()) {
             self.conn
-                .execute(
+                .execute_cached(
                     "INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)",
                     params![memory_id, tag],
                 )
@@ -441,7 +441,7 @@ impl<'c> Tx<'c> {
                 None => None,
             };
             self.conn
-                .execute(
+                .execute_cached(
                     "INSERT INTO memory_sources (memory_id, source_kind, archive_event_id, source_memory_id, excerpt, \
                      trust, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
                     params![
@@ -483,7 +483,7 @@ impl MemoryTx for Tx<'_> {
             let digest = sha(&ev.content);
             let inserted = self
                 .conn
-                .execute(
+                .execute_cached(
                     "INSERT INTO archive_events (event_uid, session_id, task_id, kind, role, trust, content, metadata, \
                      token_count, content_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
                      ON CONFLICT (event_uid) DO NOTHING",
@@ -505,7 +505,7 @@ impl MemoryTx for Tx<'_> {
             if inserted > 0 {
                 let rowid = self.conn.last_insert_rowid();
                 self.conn
-                    .execute(
+                    .execute_cached(
                         "INSERT INTO archive_events_fts (rowid, search_text) VALUES (?, ?)",
                         params![rowid, index_text(&ev.content)],
                     )
@@ -569,7 +569,7 @@ impl MemoryTx for Tx<'_> {
         new.validate()?;
         let now = iso(&self.now);
         self.conn
-            .execute(
+            .execute_cached(
                 "INSERT INTO memories (uid, kind, subject, predicate, object, content, content_norm, status, verification, \
                  sensitivity, confidence, importance, version, session_id, task_id, created_by, created_at, updated_at, \
                  valid_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)",
@@ -672,14 +672,14 @@ impl MemoryTx for Tx<'_> {
         p.text(iso(&self.now));
         p.int(memory_id);
         self.conn
-            .execute(
+            .execute_cached(
                 &format!("UPDATE memories SET {} WHERE id = ?", sets.join(", ")),
                 p.as_params(),
             )
             .db()?;
         if let Some(tags) = &changes.tags {
             self.conn
-                .execute("DELETE FROM memory_tags WHERE memory_id = ?", [memory_id])
+                .execute_cached("DELETE FROM memory_tags WHERE memory_id = ?", [memory_id])
                 .db()?;
             self.insert_tags(memory_id, tags)?;
         }
@@ -712,7 +712,7 @@ impl MemoryTx for Tx<'_> {
         let from = self.id_of(from_uid)?;
         let to = self.id_of(to_uid)?;
         self.conn
-            .execute(
+            .execute_cached(
                 "INSERT INTO memory_links (from_id, to_id, relation, confidence, created_by, created_at) \
                  VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET confidence = max(confidence, excluded.confidence)",
                 params![from, to, relation.as_str(), confidence, created_by, iso(&self.now)],
@@ -726,7 +726,7 @@ impl MemoryTx for Tx<'_> {
         // A retry of a failed run for the same generation replaces that run's (never used) summaries.
         for table in ["context_summaries", "handoff_summaries"] {
             self.conn
-                .execute(
+                .execute_cached(
                     &format!(
                         "DELETE FROM {table} WHERE session_id = ? AND generation = ? AND run_id <> ?"
                     ),
@@ -735,7 +735,7 @@ impl MemoryTx for Tx<'_> {
                 .db()?;
         }
         self.conn
-            .execute(
+            .execute_cached(
                 "INSERT INTO context_summaries (session_id, generation, content, token_count, covers_to_item, run_id, \
                  model_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (run_id) DO NOTHING",
                 params![
@@ -751,7 +751,7 @@ impl MemoryTx for Tx<'_> {
             )
             .db()?;
         self.conn
-            .execute(
+            .execute_cached(
                 "INSERT INTO handoff_summaries (session_id, generation, content, open_tasks, run_id, model_id, created_at) \
                  VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (run_id) DO NOTHING",
                 params![
@@ -770,11 +770,11 @@ impl MemoryTx for Tx<'_> {
 
     fn set_run_stage(&self, run_id: Uuid, stage: &str, state: Option<JsonMap>) -> LaiResult<()> {
         let changed = match state {
-            None => self.conn.execute(
+            None => self.conn.execute_cached(
                 "UPDATE consolidation_runs SET stage = ?, updated_at = ? WHERE id = ?",
                 params![stage, iso(&self.now), run_id.to_string()],
             ),
-            Some(state) => self.conn.execute(
+            Some(state) => self.conn.execute_cached(
                 "UPDATE consolidation_runs SET stage = ?, state = ?, updated_at = ? WHERE id = ?",
                 params![
                     stage,
@@ -892,12 +892,12 @@ fn erase_expired_summaries(conn: &Connection) -> LaiResult<i64> {
     let mut n = 0;
     for run in &runs {
         n += conn
-            .execute("DELETE FROM context_summaries WHERE run_id = ?", [run])
+            .execute_cached("DELETE FROM context_summaries WHERE run_id = ?", [run])
             .db()? as i64;
         n += conn
-            .execute("DELETE FROM handoff_summaries WHERE run_id = ?", [run])
+            .execute_cached("DELETE FROM handoff_summaries WHERE run_id = ?", [run])
             .db()? as i64;
-        conn.execute(
+        conn.execute_cached(
             "UPDATE consolidation_runs SET state = '{}' WHERE id = ? AND state <> '{}'",
             [run],
         )
@@ -908,7 +908,7 @@ fn erase_expired_summaries(conn: &Connection) -> LaiResult<i64> {
 
 fn erase_rows(conn: &Connection, e: &Erasure) -> LaiResult<IndexMap<String, i64>> {
     let mut removed: IndexMap<String, i64> = IndexMap::new();
-    conn.execute(
+    conn.execute_cached(
         "INSERT INTO erasure_requests (id, target_kind, target_id, requested_by, reason, state, created_at) \
          VALUES (?, ?, ?, ?, ?, 'executing', ?)",
         params![
@@ -1030,7 +1030,7 @@ fn erase_rows(conn: &Connection, e: &Erasure) -> LaiResult<IndexMap<String, i64>
         // Retention removes raw transcripts, not what the user asked to be remembered:
         // sources keep their short cited excerpt and stop pointing at the raw event.
         for chunk in event_ids.chunks(500) {
-            conn.execute(
+            conn.execute_cached(
                 &format!(
                     "UPDATE OR IGNORE memory_sources SET source_kind = 'user_input', archive_event_id = NULL \
                      WHERE archive_event_id IN ({})",
@@ -1063,7 +1063,7 @@ fn erase_rows(conn: &Connection, e: &Erasure) -> LaiResult<IndexMap<String, i64>
     let mut n_events = 0i64;
     for chunk in event_ids.chunks(500) {
         n_events += conn
-            .execute(
+            .execute_cached(
                 &format!(
                     "DELETE FROM archive_events WHERE id IN ({})",
                     marks(chunk.len())
@@ -1093,7 +1093,7 @@ fn erase_rows(conn: &Connection, e: &Erasure) -> LaiResult<IndexMap<String, i64>
             }
             for chunk in sorted.chunks(500) {
                 n_memories += conn
-                    .execute(
+                    .execute_cached(
                         &format!("DELETE FROM memories WHERE id IN ({})", marks(chunk.len())),
                         in_params(chunk).as_params(),
                     )
@@ -1126,7 +1126,7 @@ fn erase_rows(conn: &Connection, e: &Erasure) -> LaiResult<IndexMap<String, i64>
     let mut n_items = 0i64;
     for chunk in item_ids.chunks(500) {
         n_items += conn
-            .execute(
+            .execute_cached(
                 &format!(
                     "DELETE FROM memory_items WHERE id IN ({})",
                     marks(chunk.len())
@@ -1142,32 +1142,34 @@ fn erase_rows(conn: &Connection, e: &Erasure) -> LaiResult<IndexMap<String, i64>
     match e.target {
         ErasureTarget::Session => {
             let tasks = conn
-                .execute("DELETE FROM agent_tasks WHERE session_id = ?", [&tid])
+                .execute_cached("DELETE FROM agent_tasks WHERE session_id = ?", [&tid])
                 .db()?;
             removed.insert("agent_tasks".into(), tasks as i64);
             let sessions = conn
-                .execute("DELETE FROM memory_sessions WHERE id = ?", [&tid])
+                .execute_cached("DELETE FROM memory_sessions WHERE id = ?", [&tid])
                 .db()?;
             removed.insert("sessions".into(), sessions as i64);
         }
         ErasureTarget::Task => {
             let tasks = conn
-                .execute("DELETE FROM agent_tasks WHERE id = ?", [&tid])
+                .execute_cached("DELETE FROM agent_tasks WHERE id = ?", [&tid])
                 .db()?;
             removed.insert("agent_tasks".into(), tasks as i64);
         }
         ErasureTarget::All => {
-            let tasks = conn.execute("DELETE FROM agent_tasks", []).db()?;
+            let tasks = conn.execute_cached("DELETE FROM agent_tasks", []).db()?;
             removed.insert("agent_tasks".into(), tasks as i64);
-            let items = conn.execute("DELETE FROM memory_items", []).db()?;
+            let items = conn.execute_cached("DELETE FROM memory_items", []).db()?;
             *removed.entry("chat_messages".into()).or_insert(0) += items as i64;
-            let sessions = conn.execute("DELETE FROM memory_sessions", []).db()?;
+            let sessions = conn
+                .execute_cached("DELETE FROM memory_sessions", [])
+                .db()?;
             removed.insert("sessions".into(), sessions as i64);
         }
         _ => {}
     }
     let removed_json = serde_json::to_value(&removed).unwrap_or(JsonValue::Null);
-    conn.execute(
+    conn.execute_cached(
         "UPDATE erasure_requests SET state = 'done', removed = ?, finished_at = ? WHERE id = ?",
         params![
             dumps(&removed_json, Dumps::DEFAULT),
@@ -1184,13 +1186,13 @@ fn erase_sync(conn: &Connection, e: Erasure) -> LaiResult<ErasureReport> {
     let removed = transaction(conn, |conn| erase_rows(conn, &e))?;
     // Merge FTS segments so deleted terms leave the index, and move the WAL into the database.
     for table in ["memories_fts", "archive_events_fts", "memory_items_fts"] {
-        conn.execute(
+        conn.execute_cached(
             &format!("INSERT INTO {table} ({table}) VALUES ('optimize')"),
             [],
         )
         .db()?;
     }
-    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+    conn.query_row_cached("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
         .db()?;
     Ok(ErasureReport {
         request_id: e.request_id,
@@ -1285,7 +1287,7 @@ impl MemoryStore for SqliteMemoryStore {
             .run(move |conn| {
                 for chunk in event_ids.chunks(500) {
                     let found: bool = conn
-                        .query_row(
+                        .query_row_cached(
                             &format!(
                                 "SELECT EXISTS (SELECT 1 FROM archive_events e \
                                  LEFT JOIN memory_sessions s ON s.id = e.session_id \
@@ -1340,7 +1342,7 @@ impl MemoryStore for SqliteMemoryStore {
             }
             sql.push_str(" ORDER BY bm25(archive_events_fts) LIMIT ?");
             p.int(limit);
-            let mut stmt = tx.conn.prepare(&sql).db()?;
+            let mut stmt = tx.conn.prepare_cached(&sql).db()?;
             let rows = stmt
                 .query_map(p.as_params(), |r| Ok((event_row(r)?, r.get::<_, f64>(12)?)))
                 .db()?
@@ -1366,7 +1368,7 @@ impl MemoryStore for SqliteMemoryStore {
             let versions = {
                 let mut stmt = tx
                     .conn
-                    .prepare(
+                    .prepare_cached(
                         "SELECT version, content, object, status, verification, confidence, importance, changed_by, \
                          change_reason, changed_at FROM memory_versions WHERE memory_id = ? ORDER BY version",
                     )
@@ -1409,7 +1411,7 @@ impl MemoryStore for SqliteMemoryStore {
             let links = {
                 let mut stmt = tx
                     .conn
-                    .prepare(
+                    .prepare_cached(
                         "SELECT m.uid, l.relation, 'out', l.confidence FROM memory_links l JOIN memories m ON m.id = l.to_id \
                          WHERE l.from_id = ? UNION ALL \
                          SELECT m.uid, l.relation, 'in', l.confidence FROM memory_links l JOIN memories m ON m.id = l.from_id \
@@ -1460,7 +1462,7 @@ impl MemoryStore for SqliteMemoryStore {
             p.int(limit);
             let mut stmt = tx
                 .conn
-                .prepare(&format!(
+                .prepare_cached(&format!(
                     "SELECT m.uid, bm25(memories_fts) FROM memories_fts JOIN memories m ON m.id = memories_fts.rowid \
                      WHERE memories_fts MATCH ?{filters} ORDER BY bm25(memories_fts) LIMIT ?"
                 ))
@@ -1520,7 +1522,7 @@ impl MemoryStore for SqliteMemoryStore {
             let now = iso(&tx.now);
             let mut stmt = tx
                 .conn
-                .prepare(
+                .prepare_cached(
                     "UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE uid = ?",
                 )
                 .db()?;
@@ -1537,7 +1539,7 @@ impl MemoryStore for SqliteMemoryStore {
         self.read(move |tx| {
             let mut stmt = tx
                 .conn
-                .prepare(
+                .prepare_cached(
                     "SELECT m.uid, e.vector FROM memory_embeddings e JOIN memories m ON m.id = e.memory_id \
                      WHERE e.model = ? AND m.status IN ('candidate', 'active', 'disputed')",
                 )
@@ -1550,6 +1552,58 @@ impl MemoryStore for SqliteMemoryStore {
             rows.into_iter()
                 .map(|(uid, vector)| Ok((parse_uuid(&uid)?, vector)))
                 .collect()
+        })
+        .await
+    }
+
+    async fn has_embeddings(&self, model: &str, statuses: Vec<MemoryStatus>) -> LaiResult<bool> {
+        let mut p = Params::new();
+        p.text(model.to_string());
+        for status in &statuses {
+            p.text(status.as_str().to_string());
+        }
+        let m = marks(statuses.len());
+        self.read(move |tx| {
+            tx.conn
+                .query_row_cached(
+                    &format!(
+                        "SELECT EXISTS (SELECT 1 FROM memory_embeddings e JOIN memories m ON m.id = e.memory_id \
+                         WHERE e.model = ? AND m.status IN ({m}))"
+                    ),
+                    p.as_params(),
+                    |r| r.get(0),
+                )
+                .db()
+        })
+        .await
+    }
+
+    async fn nearest(&self, model: &str, query: Vec<f64>, limit: usize) -> LaiResult<Vec<Uuid>> {
+        let model = model.to_string();
+        self.read(move |tx| {
+            let mut stmt = tx
+                .conn
+                .prepare_cached(
+                    "SELECT m.uid, e.vector FROM memory_embeddings e JOIN memories m ON m.id = e.memory_id \
+                     WHERE e.model = ? AND m.status IN ('candidate', 'active', 'disputed')",
+                )
+                .db()?;
+            let mut rows = stmt.query([model]).db()?;
+            let mut scored = Vec::new();
+            // Scored in SQLite's own page memory: nothing but the score and the id is kept.
+            while let Some(row) = rows.next().db()? {
+                let blob = row.get_ref(1).db()?.as_blob().map_err(|e| {
+                    LaiError::internal(format!("bad stored vector: {e}"))
+                })?;
+                if let Some(score) = dot_f32_le(blob, &query) {
+                    let uid = row.get_ref(0).db()?;
+                    let uid = uid.as_str().map_err(|e| {
+                        LaiError::internal(format!("bad stored uuid: {e}"))
+                    })?;
+                    scored.push((score, parse_uuid(uid)?));
+                }
+            }
+            Ok(best_first(scored, limit))
         })
         .await
     }
@@ -1567,7 +1621,7 @@ impl MemoryStore for SqliteMemoryStore {
         self.write(move |tx| {
             let id = tx.id_of(uid)?;
             tx.conn
-                .execute(
+                .execute_cached(
                     "INSERT INTO memory_embeddings (memory_id, model, dim, vector, content_sha256, created_at) \
                      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (memory_id, model) DO UPDATE SET vector = excluded.vector, \
                      dim = excluded.dim, content_sha256 = excluded.content_sha256, created_at = excluded.created_at",
@@ -1585,7 +1639,7 @@ impl MemoryStore for SqliteMemoryStore {
             {
                 let mut stmt = tx
                     .conn
-                    .prepare("SELECT status, count(*) FROM memories GROUP BY status")
+                    .prepare_cached("SELECT status, count(*) FROM memories GROUP BY status")
                     .db()?;
                 let rows = stmt
                     .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
@@ -1610,7 +1664,7 @@ impl MemoryStore for SqliteMemoryStore {
             ] {
                 let n: i64 = tx
                     .conn
-                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                    .query_row_cached(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
                     .db()?;
                 out.insert(table.into(), n);
             }
@@ -1675,10 +1729,11 @@ impl MemoryStore for SqliteMemoryStore {
     async fn rebuild_indexes(&self) -> LaiResult<(i64, i64)> {
         self.write(|tx| {
             let conn = tx.conn;
-            conn.execute("DELETE FROM archive_events_fts", []).db()?;
+            conn.execute_cached("DELETE FROM archive_events_fts", [])
+                .db()?;
             let events: Vec<(i64, String)> = {
                 let mut stmt = conn
-                    .prepare("SELECT id, content FROM archive_events")
+                    .prepare_cached("SELECT id, content FROM archive_events")
                     .db()?;
                 let rows = stmt
                     .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -1688,17 +1743,17 @@ impl MemoryStore for SqliteMemoryStore {
                 rows
             };
             for (id, content) in &events {
-                conn.execute(
+                conn.execute_cached(
                     "INSERT INTO archive_events_fts (rowid, search_text) VALUES (?, ?)",
                     params![id, index_text(content)],
                 )
                 .db()?;
             }
-            conn.execute("DELETE FROM memories_fts", []).db()?;
+            conn.execute_cached("DELETE FROM memories_fts", []).db()?;
             let ids = ids_query(conn, "SELECT id FROM memories", &Params::new())?;
             let records = tx.records(&ids)?;
             for (id, record) in ids.iter().zip(records.iter()) {
-                conn.execute(
+                conn.execute_cached(
                     "INSERT INTO memories_fts (rowid, search_text) VALUES (?, ?)",
                     params![id, record_search_text(record)],
                 )
@@ -1730,7 +1785,7 @@ fn vector_rows(
     limit: i64,
 ) -> LaiResult<Vec<VectorRow>> {
     let mut stmt = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT m.id, m.uid, m.content, e.dim, e.content_sha256 FROM memories m \
              LEFT JOIN memory_embeddings e ON e.memory_id = m.id AND e.model = ? \
              WHERE m.status IN {SEARCHABLE} AND m.id > ? ORDER BY m.id LIMIT ?"
@@ -1838,7 +1893,7 @@ impl EmbeddingIndexStore for SqliteMemoryStore {
                 return Ok(false);
             }
             tx.conn
-                .execute(
+                .execute_cached(
                     "INSERT INTO memory_embeddings (memory_id, model, dim, vector, content_sha256, created_at) \
                      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (memory_id, model) DO UPDATE SET vector = excluded.vector, \
                      dim = excluded.dim, content_sha256 = excluded.content_sha256, created_at = excluded.created_at",
@@ -1855,7 +1910,7 @@ impl EmbeddingIndexStore for SqliteMemoryStore {
         self.write(move |tx| {
             Ok(tx
                 .conn
-                .execute("DELETE FROM memory_embeddings WHERE model <> ?", [keep])
+                .execute_cached("DELETE FROM memory_embeddings WHERE model <> ?", [keep])
                 .db()? as i64)
         })
         .await
@@ -1865,7 +1920,7 @@ impl EmbeddingIndexStore for SqliteMemoryStore {
         let job = job.clone();
         self.write(move |tx| {
             tx.conn
-                .execute(
+                .execute_cached(
                     "INSERT INTO embedding_reindex_jobs (id, model_id, status, total, done, failed, force, cursor, \
                      pause_reason, error, started_at, updated_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
                      ON CONFLICT (id) DO UPDATE SET status = excluded.status, total = excluded.total, \
@@ -1898,7 +1953,7 @@ impl EmbeddingIndexStore for SqliteMemoryStore {
         self.read(|tx| {
             let row = tx
                 .conn
-                .query_row(
+                .query_row_cached(
                     "SELECT id, model_id, status, total, done, failed, force, cursor, pause_reason, error, \
                      started_at, updated_at, finished_at FROM embedding_reindex_jobs \
                      ORDER BY started_at DESC, rowid DESC LIMIT 1",

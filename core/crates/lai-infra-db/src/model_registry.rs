@@ -10,7 +10,7 @@ use lai_contracts::{LaiError, LaiResult};
 use rusqlite::params;
 
 use crate::database::SqliteDatabase;
-use crate::sql::{db_error, is_constraint, now_iso, storage_error, transaction};
+use crate::sql::{db_error, is_constraint, now_iso, storage_error, transaction, CachedSql};
 
 pub struct SqliteModelRegistry {
     db: Arc<SqliteDatabase>,
@@ -37,7 +37,7 @@ impl SqliteModelRegistry {
             .db
             .run_raw(move |conn| {
                 conn.execute_batch("BEGIN IMMEDIATE")?;
-                let r = conn.execute(
+                let r = conn.execute_cached(
                     "INSERT INTO model_registry (id, path, format, registered_at, registered_by) \
                      VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
                     params![model_id, path_owned, fmt.as_str(), now_iso(), actor],
@@ -77,7 +77,7 @@ impl SqliteModelRegistry {
             .db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute("DELETE FROM model_registry WHERE id = ?", [&model_id])
+                    conn.execute_cached("DELETE FROM model_registry WHERE id = ?", [&model_id])
                         .map_err(db_error)
                 })
             })
@@ -90,7 +90,7 @@ impl SqliteModelRegistry {
         self.db
             .run(|conn| {
                 let mut stmt = conn
-                    .prepare("SELECT path FROM model_registry ORDER BY registered_at")
+                    .prepare_cached("SELECT path FROM model_registry ORDER BY registered_at")
                     .map_err(db_error)?;
                 let rows = stmt
                     .query_map([], |r| r.get::<_, String>(0))
