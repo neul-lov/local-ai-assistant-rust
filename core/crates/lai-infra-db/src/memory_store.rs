@@ -876,6 +876,36 @@ struct Erasure {
     cutoff: Option<Timestamp>,
 }
 
+/// Summaries whose messages are all gone go with them, and so does the text their consolidation run
+/// kept. One that still covers a kept message stays until that message expires too. Open runs are
+/// left alone: they still need theirs.
+fn erase_expired_summaries(conn: &Connection) -> LaiResult<i64> {
+    let covered = "session_id = r.session_id AND id <= r.retire_to_item";
+    let runs = strings_query(
+        conn,
+        &format!(
+            "SELECT r.id FROM consolidation_runs r WHERE r.stage IN ('completed', 'failed') \
+             AND NOT EXISTS (SELECT 1 FROM memory_items WHERE {covered})"
+        ),
+        &Params::new(),
+    )?;
+    let mut n = 0;
+    for run in &runs {
+        n += conn
+            .execute("DELETE FROM context_summaries WHERE run_id = ?", [run])
+            .db()? as i64;
+        n += conn
+            .execute("DELETE FROM handoff_summaries WHERE run_id = ?", [run])
+            .db()? as i64;
+        conn.execute(
+            "UPDATE consolidation_runs SET state = '{}' WHERE id = ? AND state <> '{}'",
+            [run],
+        )
+        .db()?;
+    }
+    Ok(n)
+}
+
 fn erase_rows(conn: &Connection, e: &Erasure) -> LaiResult<IndexMap<String, i64>> {
     let mut removed: IndexMap<String, i64> = IndexMap::new();
     conn.execute(
@@ -1106,6 +1136,9 @@ fn erase_rows(conn: &Connection, e: &Erasure) -> LaiResult<IndexMap<String, i64>
             .db()? as i64;
     }
     removed.insert("chat_messages".into(), n_items);
+    if e.target == ErasureTarget::Retention {
+        removed.insert("summaries".into(), erase_expired_summaries(conn)?);
+    }
     match e.target {
         ErasureTarget::Session => {
             let tasks = conn

@@ -1204,6 +1204,42 @@ async fn sensitive_memories_are_hidden_from_the_agent() {
     assert!(fx.recall("혈압약", 5).await.is_empty());
 }
 
+/// The app's edit form sends only the fields that changed.
+#[tokio::test]
+async fn editing_one_field_keeps_a_sensitive_memory_sensitive() {
+    let fx = fixture();
+    let memory = fx
+        .remember(
+            slot("사용자는 매일 혈압약을 복용한다", "habit", "혈압약"),
+            &fx.user,
+        )
+        .await
+        .memory
+        .unwrap();
+    let edit = |content: Option<&'static str>, object: Option<&'static str>| {
+        fx.manager
+            .correct(memory.uid, &fx.user, content, object, None, None, "edit")
+    };
+    let after = edit(None, Some("아침 1알")).await.unwrap().memory.unwrap();
+    assert_eq!(after.object.as_deref(), Some("아침 1알"));
+    assert_eq!(after.sensitivity, Sensitivity::Sensitive);
+    assert!(!after.cloud_safe());
+    assert!(fx.recall("혈압약", 5).await.is_empty());
+    // The value alone is enough too, and a memory rewritten as a whole may become ordinary.
+    let after = edit(Some("사용자는 물을 자주 마신다"), Some("혈압약 처방"))
+        .await
+        .unwrap()
+        .memory
+        .unwrap();
+    assert_eq!(after.sensitivity, Sensitivity::Sensitive);
+    let after = edit(None, Some("하루 여덟 잔"))
+        .await
+        .unwrap()
+        .memory
+        .unwrap();
+    assert_eq!(after.sensitivity, Sensitivity::Normal);
+}
+
 #[tokio::test]
 async fn only_the_user_verifies_corrects_or_erases() {
     let fx = fixture();

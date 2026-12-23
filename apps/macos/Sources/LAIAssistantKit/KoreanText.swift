@@ -806,6 +806,8 @@ enum KoreanText {
             "에이전트 작업이 {1}에서 메일을 보내려고 합니다. 되돌릴 수 없습니다.",
         "An agent task wants to use your signed-in {1} account in its browser. It can then read what your account can see there. It never gets your password.":
             "에이전트 작업이 로그인된 {1} 계정을 브라우저에서 사용하려고 합니다. 허용하면 그 계정으로 볼 수 있는 내용을 읽을 수 있습니다. 비밀번호는 절대 받지 않습니다.",
+        "This chat stays on this Mac, and the assistant wants to search the web for it. The search words leave this Mac.":
+            "이 대화는 이 Mac에서만 답하는데 어시스턴트가 웹을 검색하려고 합니다. 검색어는 이 Mac 밖으로 전송됩니다.",
         "The assistant wants to read a page of {1} (the address leaves this Mac).":
             "어시스턴트가 {1}의 페이지를 읽으려고 합니다 (주소가 이 Mac 밖으로 전송됩니다).",
         "An agent task wants to run the shortcut {1}. A shortcut can do anything the Shortcuts app can; this needs your explicit confirmation every time.":

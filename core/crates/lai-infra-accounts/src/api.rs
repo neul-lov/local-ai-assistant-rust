@@ -77,12 +77,16 @@ pub fn html_to_text(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let mut i = 0;
     let bytes = html.as_bytes();
+    // Blocks to skip, and whether an end tag may still follow. A failed search is not repeated: a
+    // mail of thousands of unclosed `<script>` tags would take time in the square of its size.
+    let mut blocks = [("<script", "</script>", true), ("<style", "</style>", true)];
     while i < bytes.len() {
         if bytes[i] == b'<' {
-            for block in ["script", "style"] {
-                if lower[i..].starts_with(&format!("<{block}")) {
-                    if let Some(end) = lower[i..].find(&format!("</{block}>")) {
-                        i += end;
+            for (open, close, may_close) in &mut blocks {
+                if *may_close && lower[i..].starts_with(*open) {
+                    match lower[i..].find(*close) {
+                        Some(end) => i += end,
+                        None => *may_close = false,
                     }
                 }
             }
@@ -428,6 +432,20 @@ impl GoogleApi for GoogleRest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unclosed_blocks_do_not_make_a_mail_slow() {
+        let started = std::time::Instant::now();
+        let text = html_to_text(&format!("<p>안녕</p>{}", "<script><style>".repeat(40_000)));
+        assert!(text.contains("안녕"));
+        // It took minutes when every tag searched the rest of the mail for an end tag.
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(
+            html_to_text("<style>a{}</style>x<script>b()</script>y<SCRIPT>c</SCRIPT>z"),
+            "xyz"
+        );
+        assert_eq!(html_to_text("a<script>b"), "ab");
+    }
 
     #[test]
     fn raw_message_is_rfc2822_and_refuses_header_injection() {

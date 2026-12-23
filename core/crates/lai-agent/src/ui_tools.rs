@@ -299,6 +299,11 @@ impl Ctx {
     }
 }
 
+/// The whole text (4,000 characters at most): the user approves exactly what is typed.
+fn type_preview(seen: &SeenElement, text: &str) -> String {
+    format!("type into {}: \u{201c}{text}\u{201d}", describe(seen))
+}
+
 fn describe(seen: &SeenElement) -> String {
     match &seen.label {
         Some(label) => format!(
@@ -424,21 +429,8 @@ pub fn build_ui_tools(
             pc.check_enabled()?;
             let (bundle, _) = pc.bundle_id(&args.app).await?;
             let seen = pc.seen(&ctx, &bundle, &args.element_id)?;
-            let shown: String = args.text.chars().take(600).collect();
-            let more = if args.text.chars().count() > 600 {
-                "…"
-            } else {
-                ""
-            };
-            pc.need(
-                &args.app,
-                format!(
-                    "type into {}: \u{201c}{shown}{more}\u{201d}",
-                    describe(&seen)
-                ),
-                false,
-            )
-            .await
+            pc.need(&args.app, type_preview(&seen, &args.text), false)
+                .await
         }
     };
     let hc = c.clone();
@@ -603,6 +595,14 @@ mod tests {
         assert!(key_needs_confirm("return", &[]) && key_needs_confirm("space", &[]));
         assert!(key_needs_confirm("delete", &command) && !key_needs_confirm("delete", &[]));
         assert!(!key_needs_confirm("n", &command) && !key_needs_confirm("tab", &[]));
+    }
+
+    #[test]
+    fn the_whole_typed_text_is_shown_before_approval() {
+        let text = format!("{}끝에 숨긴 말", "가".repeat(3_900));
+        let shown = type_preview(&button(Some("메시지")), &text);
+        assert!(shown.contains(&text));
+        assert!(shown.chars().count() < crate::tools::MAX_PREVIEW_CHARS);
     }
 
     #[test]

@@ -559,6 +559,77 @@ async fn consolidation_run_lifecycle_and_hidden_summaries() {
     f.db.stop().await.unwrap();
 }
 
+/// `memory.retention_days`: a summary goes when the last message it was written from goes.
+#[tokio::test]
+async fn retention_erases_summaries_with_their_messages() {
+    let f = Fixture::new().await;
+    let (_chats, session, ids) = chat(&f, 6).await;
+    let store = SqliteContextStore::new(f.db.clone());
+    let memory = SqliteMemoryStore::new(f.db.clone());
+    assert_eq!(store.active_generation(session).await.unwrap(), 1);
+    let run = store
+        .create_run(session, 1, ConsolidationTrigger::Manual, ids[3], 100)
+        .await
+        .unwrap();
+    let summaries = ConsolidationSummaries {
+        run_id: run.id,
+        session_id: session,
+        generation: 1,
+        compact: "비밀 요약".into(),
+        compact_tokens: 2,
+        covers_to_item: ids[3],
+        handoff: "비밀 인계".into(),
+        open_tasks: Vec::new(),
+        model_id: None,
+    };
+    let mut state = JsonMap::new();
+    state.insert("summary".into(), json!("비밀 요약"));
+    transact(&memory, move |tx| {
+        tx.save_summaries(summaries)?;
+        tx.set_run_stage(run.id, ConsolidationStage::Committed.as_str(), Some(state))
+    })
+    .await
+    .unwrap();
+    let age = |last: i64| {
+        format!("UPDATE memory_items SET created_at = '2020-01-01T00:00:00.000000+00:00' WHERE id <= {last}")
+    };
+    let prune = || {
+        let cutoff = Timestamp::now().plus_seconds(-86_400.0);
+        memory.erase(
+            ErasureTarget::Retention,
+            None,
+            "system:retention",
+            None,
+            Some(cutoff),
+        )
+    };
+
+    // The run is still open: its summaries are needed to finish it.
+    f.exec(age(ids[2])).await.unwrap();
+    assert_eq!(prune().await.unwrap().removed["summaries"], 0);
+    let verified = RunUpdate {
+        stage: Some(ConsolidationStage::ContextVerified),
+        ..RunUpdate::default()
+    };
+    store.update_run(run.id, verified).await.unwrap();
+    store.complete_run(run.id).await.unwrap();
+
+    // One message it covers is still kept, and so is the summary.
+    assert_eq!(prune().await.unwrap().removed["summaries"], 0);
+    assert!(store.latest_summary(session).await.unwrap().is_some());
+
+    f.exec(age(ids[3])).await.unwrap();
+    let removed = prune().await.unwrap().removed;
+    assert_eq!((removed["chat_messages"], removed["summaries"]), (1, 2));
+    assert!(store.latest_summary(session).await.unwrap().is_none());
+    assert!(store.latest_handoff(session).await.unwrap().is_none());
+    assert!(store.run(run.id).await.unwrap().unwrap().state.is_empty());
+    // The newer messages and the conversation itself go on.
+    assert_eq!(store.live_items(session).await.unwrap().len(), 2);
+    assert_eq!(store.active_generation(session).await.unwrap(), 2);
+    f.db.stop().await.unwrap();
+}
+
 // --------------------------------------------------------------------------- chat
 
 #[tokio::test]

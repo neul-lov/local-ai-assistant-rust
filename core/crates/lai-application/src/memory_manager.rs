@@ -111,6 +111,23 @@ pub struct MemoryManager {
     reranker: Option<Arc<dyn Reranker>>,
 }
 
+/// Sensitivity of `current` once `changes` are applied. It reads the whole memory, not only what was
+/// edited: a new value alone ("one a day") says nothing about what the memory is about.
+fn sensitivity_after(current: &MemoryRecord, changes: &MemoryChanges) -> Sensitivity {
+    let text = [
+        Some(current.subject.as_str()),
+        current.predicate.as_deref(),
+        changes.object.as_deref().or(current.object.as_deref()),
+        Some(changes.content.as_deref().unwrap_or(&current.content)),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ");
+    classify_sensitivity(&text)
+}
+
 impl MemoryManager {
     pub fn new(store: Arc<dyn MemoryStore>, audit: Arc<dyn AuditSink>) -> Self {
         Self {
@@ -811,8 +828,12 @@ impl MemoryManager {
     ) -> LaiResult<MemoryWriteResult> {
         let (changed_by, why) = (principal.name.clone(), reason.to_string());
         let result = transact(self.store.as_ref(), move |tx| {
-            if tx.memory(uid)?.is_none() {
+            let Some(current) = tx.memory(uid)? else {
                 return Err(LaiError::not_found("memory not found").detail("uid", uid.to_string()));
+            };
+            let mut changes = changes;
+            if changes.content.is_some() || changes.object.is_some() {
+                changes.sensitivity = Some(sensitivity_after(&current, &changes));
             }
             let memory = tx.update_memory(uid, changes, &changed_by, &why)?;
             Ok(MemoryWriteResult {
@@ -886,9 +907,6 @@ impl MemoryManager {
         }
         if let Some(tags) = &tags {
             changes.tags = Some(casefold_tags(tags));
-        }
-        if !text.is_empty() {
-            changes.sensitivity = Some(classify_sensitivity(&text));
         }
         changes.validate()?;
         self.change(uid, principal, changes, reason, "memory.correct")

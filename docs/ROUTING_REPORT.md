@@ -44,6 +44,8 @@ tasks and memories are all marked local-only by the migration**: they were writt
 
 * A conversation held in `local_only` mode is marked local-only by its first turn, like a private one, so
   switching to `hybrid` or `cloud_first` later never sends what was said in that mode to the cloud.
+* A web search from a conversation or task that stays on this Mac asks first and shows the search words
+  ("always allow" covers later ones). In other chats `web.search_enabled` is the consent.
 * The tiny model is not asked for its opinion when `privacy::private_reason` already keeps the request on this
   Mac; the rules alone decide it.
 

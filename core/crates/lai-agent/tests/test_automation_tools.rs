@@ -382,7 +382,7 @@ async fn create_note_shows_title_and_body_before_approval() {
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].capability, Capability::AppControl);
     assert!(!asked[0].confirm);
-    assert_eq!(asked[0].resource.as_deref(), Some("app:com.apple.Notes"));
+    assert_eq!(asked[0].resource.as_deref(), Some("notes:create"));
     let preview = asked[0].preview.clone().unwrap();
     assert!(preview.contains("회의 메모"), "{preview}");
     assert!(preview.contains("결론: 금요일에 배포"), "{preview}");
@@ -593,7 +593,7 @@ async fn an_always_allow_grant_does_not_cover_a_tainted_open_app_or_create_note(
     let stack = Stack::new(10.0, 0.05).await;
     let seen = stack.approver(allow_always);
     let mut c = ctx();
-    // The user pressed "Always allow" for Notes (grant resource app:com.apple.Notes).
+    // The user pressed "Always allow" for creating notes (grant resource notes:create).
     let out = stack
         .tools
         .call(
@@ -617,7 +617,7 @@ async fn an_always_allow_grant_does_not_cover_a_tainted_open_app_or_create_note(
     assert_eq!(seen.lock().unwrap().len(), 1);
 
     // Tainted by untrusted content: the always-allow grant must not cover it; the user is asked
-    // again (both open_app and create_note share the Notes resource).
+    // again.
     c.tainted = true;
     let out = stack
         .tools
@@ -663,4 +663,33 @@ async fn an_always_allow_grant_does_not_cover_a_tainted_open_app_or_create_note(
         .calls()
         .iter()
         .all(|(op, _)| op != "create_note"));
+}
+
+#[tokio::test]
+async fn always_allowing_notes_to_open_does_not_let_notes_be_written() {
+    let stack = Stack::new(10.0, 0.05).await;
+    let seen = stack.approver(allow_always);
+    let open = json!({"bundle_id": "com.apple.Notes"});
+    for expected in [1, 1] {
+        let out = stack
+            .tools
+            .call("open_app", &open, &mut ctx())
+            .await
+            .unwrap();
+        assert!(out.ok, "{out:?}");
+        assert_eq!(seen.lock().unwrap().len(), expected);
+    }
+    let out = stack
+        .tools
+        .call(
+            "create_note",
+            &json!({"title": "할 일", "body": "우유"}),
+            &mut ctx(),
+        )
+        .await
+        .unwrap();
+    assert!(out.ok, "{out:?}");
+    let asked = seen.lock().unwrap().clone();
+    assert_eq!(asked.len(), 2, "writing a note asks on its own");
+    assert!(asked[1].preview.as_deref().unwrap().contains("우유"));
 }

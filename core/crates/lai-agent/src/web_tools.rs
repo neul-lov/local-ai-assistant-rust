@@ -2,7 +2,7 @@
 //!
 //! | Tool | Approval | Notes |
 //! |---|---|---|
-//! | `web_search` | none (`web.search_enabled` is the consent) | titles, URLs and snippets; untrusted |
+//! | `web_search` | none (`web.search_enabled` is the consent); in a task that stays on this Mac a `network.fetch` grant for `web-search:local-only`, asked with the search words | titles, URLs and snippets; untrusted |
 //! | `web_read` | none for a URL this task's own search returned; otherwise a `network.fetch` grant for the site (`web:<origin>`) | page text; untrusted |
 //!
 //! Both refuse while `web.search_enabled` is off. Results are data written by someone else: the
@@ -22,6 +22,12 @@ use crate::args::ArgsModel;
 use crate::tools::{ApprovalNeed, ToolContext, ToolError, ToolFailure, ToolRegistry, ToolSpec};
 use crate::util::truncate_chars;
 use crate::web::{parse_public_url, WebService};
+
+/// Grant for searching from a conversation kept on this Mac: its words may hold what was private.
+const LOCAL_SEARCH_GRANT: &str = "web-search:local-only";
+
+/// The app translates this sentence (`KoreanText.swift`).
+const LOCAL_SEARCH_PURPOSE: &str = "This chat stays on this Mac, and the assistant wants to search the web for it. The search words leave this Mac.";
 
 pub const WEB_SEARCH_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"query": {"maxLength": 300, "minLength": 1, "title": "Query", "type": "string"}, "limit": {"default": 5, "maximum": 10, "minimum": 1, "title": "Limit", "type": "integer"}}, "required": ["query"], "title": "WebSearchArgs", "type": "object"}"##;
 pub const WEB_READ_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"url": {"maxLength": 2000, "minLength": 8, "title": "Url", "type": "string"}, "max_chars": {"default": 6000, "maximum": 20000, "minimum": 500, "title": "Max Chars", "type": "integer"}}, "required": ["url"], "title": "WebReadArgs", "type": "object"}"##;
@@ -88,6 +94,21 @@ fn site_grant(url: &str) -> LaiResult<String> {
 pub fn build_web_tools(registry: &ToolRegistry, web: Arc<WebService>) -> LaiResult<()> {
     let seen = Arc::new(SeenUrls::default());
 
+    let w = web.clone();
+    let preflight = move |args: WebSearchArgs, ctx: ToolContext| {
+        let enabled = w.enabled();
+        async move {
+            // Switched off, the search itself says so: nothing to ask.
+            Ok((ctx.local_only && enabled).then(|| ApprovalNeed {
+                capability: Capability::NetworkFetch,
+                resource: LOCAL_SEARCH_GRANT.into(),
+                purpose: LOCAL_SEARCH_PURPOSE.into(),
+                preview: format!("Search the web for: {}", args.query),
+                confirm: false,
+                grant: LOCAL_SEARCH_GRANT.into(),
+            }))
+        }
+    };
     let (w, s) = (web.clone(), seen.clone());
     registry.register(
         ToolSpec::new(
@@ -97,6 +118,15 @@ pub fn build_web_tools(registry: &ToolRegistry, web: Arc<WebService>) -> LaiResu
             move |args: WebSearchArgs, ctx: ToolContext| {
                 let (w, s) = (w.clone(), s.clone());
                 async move {
+                    if ctx.local_only
+                        && w.enabled()
+                        && ctx.approved.as_deref() != Some(LOCAL_SEARCH_GRANT)
+                    {
+                        return Err(ToolError::Failure(ToolFailure::new(
+                            ToolErrorCode::PermissionDenied,
+                            "this needs the user's approval",
+                        )));
+                    }
                     let results = w
                         .search(&args.query, args.limit as usize)
                         .await
@@ -108,7 +138,8 @@ pub fn build_web_tools(registry: &ToolRegistry, web: Arc<WebService>) -> LaiResu
         )
         .capability(Capability::NetworkFetch)
         .timeout_seconds(20.0)
-        .max_calls_per_task(6),
+        .max_calls_per_task(6)
+        .with_preflight(preflight),
     )?;
 
     let s = seen.clone();

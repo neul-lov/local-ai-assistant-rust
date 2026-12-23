@@ -1404,6 +1404,7 @@ impl Inner {
                 // Before the call: whatever it returns is never part of a cloud prompt.
                 self.keep_local(run).await?;
             }
+            run.ctx.local_only = run.record.local_only;
             let outcome = self.tools.call(&tool, &arguments, &mut run.ctx).await?;
             if run.ctx.found_private() {
                 self.keep_local(run).await?;
