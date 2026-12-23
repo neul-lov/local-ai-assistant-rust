@@ -46,7 +46,7 @@ struct ChatView: View {
                             if line.role == .assistant, line.toolTaskID != nil {
                                 ToolActivityView(state: state, line: line)
                             }
-                            ChatBubble(line: line)
+                            ChatBubble(line: line, wait: state.replyWait) { Task { await state.newSession() } }
                         }
                         .id(line.id)
                     }
@@ -335,6 +335,8 @@ struct ModelMenu: View {
 
 struct ChatBubble: View {
     let line: ChatLine
+    var wait: ReplyWait = .looking
+    var newChat: (() -> Void)?
 
     var body: some View {
         switch line.role {
@@ -347,13 +349,31 @@ struct ChatBubble: View {
             HStack {
                 if isUser { Spacer(minLength: 40) }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(line.text.isEmpty && line.streaming ? "…" : line.text)
-                        .lineSpacing(2)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if line.text.isEmpty && line.streaming {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.mini)
+                            Text(wait.label).font(.callout).foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("chat.wait")
+                    } else {
+                        Text(line.text)
+                            .lineSpacing(2)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     if line.role == .assistant, !line.streaming, let footer {
                         Text(footer).font(.caption).foregroundStyle(.secondary)
                             .help(line.route.map { RouteLabel.detail($0) } ?? "")
+                    }
+                    if line.keptLocal, !line.streaming {
+                        Label(L("This is personal, so this chat now stays on this Mac. For other topics a new chat is faster."),
+                              systemImage: "lock.fill")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let newChat {
+                            Button(L("New chat"), action: newChat).controlSize(.small)
+                        }
                     }
                 }
                 .padding(.horizontal, 11)

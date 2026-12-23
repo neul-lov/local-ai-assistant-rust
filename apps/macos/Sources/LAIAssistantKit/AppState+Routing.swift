@@ -60,7 +60,42 @@ extension CloudFailure {
     }
 }
 
+/// Where a reply is before its first word.
+public enum ReplyWait: Sendable, Equatable {
+    case looking, cloud, loading, thinking
+
+    init(_ status: RoutingStatus) {
+        switch status.worker.state {
+        case .loading: self = .loading
+        case .generating: self = .thinking
+        default: self = status.active && status.route?.tier == .cloudFree ? .cloud : .looking
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .looking: L("Looking at your message…")
+        case .cloud: L("Waiting for the cloud model…")
+        case .loading: L("Loading the large model on this Mac…")
+        case .thinking: L("The model on this Mac is reading and thinking. This takes a while…")
+        }
+    }
+}
+
 extension AppState {
+    /// Follows the core while the reply has no text yet, then shows the chat's new title.
+    func watchReply(_ id: UUID) async {
+        while !Task.isCancelled, let line = transcript.last(where: { $0.id == id }), line.streaming, line.text.isEmpty {
+            // Only for show: a failed question says nothing about the reply.
+            if let result = try? await connection.call(RoutingRequests.Status.self, timeoutMs: 3_000), !Task.isCancelled {
+                routing = result.status
+                replyWait = ReplyWait(result.status)
+            }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        if !Task.isCancelled { await refreshSessions() }
+    }
+
     // MARK: Hybrid model routing (`routing.status`, `routing.set_key`, `chat.presence`, `chat.set_local_only`)
 
     public var routingMode: RoutingMode {

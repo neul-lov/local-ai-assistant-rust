@@ -37,10 +37,37 @@ struct RoutingEndToEndTests {
             #expect(reply.role == .assistant, "\(state.lastError ?? "")")
             #expect(reply.route?.tier == .heavyLocal)
             #expect(reply.route?.modelID == model)
+            #expect(!reply.keptLocal)
             try await waitFor("the large model to leave") {
                 await state.refreshRouting()
                 return state.routing?.worker.state == .unloaded
             }
+        }
+    }
+
+    @Test func aPersonalMessageSaysThatTheChatNowStaysHere() async throws {
+        try await withHarness { h in
+            let state = try await h.connectedApp()
+            let model = try h.modelID(state, "tiny.gguf")
+            #expect(await state.updateSettings([
+                "routing.worker_model_id": .string(model),
+                "inference.context_length": .number(2048),
+                "inference.max_response_length": .number(24),
+            ]))
+            await state.send("Hello")
+            let sending = Task { await state.send("내 통장 잔고 정리 도와줘") }
+            var waits: Set<String> = []
+            while state.transcript.filter({ $0.role == .assistant }).count < 2 || state.isGenerating {
+                waits.insert(state.replyWait.label)
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            await sending.value
+            #expect(!waits.isEmpty)
+            try await waitFor("the note") { state.transcript.last?.keptLocal == true }
+            #expect(state.transcript.filter(\.keptLocal).count == 1)
+            await state.send("고마워")
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(state.transcript.last?.keptLocal == false, "said once")
         }
     }
 

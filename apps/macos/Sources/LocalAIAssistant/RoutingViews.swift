@@ -63,6 +63,7 @@ struct RouteLabel: View {
     }
 
     static func text(_ route: RouteTaken) -> String {
+        if route.tier == .tinyLocal, route.modelID.isEmpty { return L("Quick reply") }
         guard route.tier == .cloudFree, !route.modelID.isEmpty else { return route.tier.label }
         return route.tier.label + " · " + route.modelID
     }
@@ -71,7 +72,7 @@ struct RouteLabel: View {
         if route.fellBack, let failure = CloudFailure(rawValue: route.reason) {
             return L("Answered on this Mac: \(failure.label)")
         }
-        return route.modelID.isEmpty ? route.tier.label : L("Answered by \(route.modelID)")
+        return route.modelID.isEmpty ? text(route) : L("Answered by \(route.modelID)")
     }
 }
 

@@ -20,7 +20,8 @@ use lai_application::memory::ModelMemoryGovernor;
 use lai_application::memory_manager::MemoryManager;
 use lai_application::model_service::ModelService;
 use lai_application::routing::{
-    clean_title, combine, parse_opinion, HybridRouter, Opinion, RouterDeps, Stitch,
+    clean_title, combine, parse_opinion, pleasantry_reply, HybridRouter, Opinion, RouterDeps,
+    Stitch,
 };
 use lai_application::tasks::TaskRegistry;
 use lai_contracts::chat::ChatStore;
@@ -1113,7 +1114,7 @@ async fn effort_slows_the_large_model_but_not_the_tiny_one() {
         Arc::new(|| InferencePacing::NONE),
     );
     r.world.reply(HEAVY, "x");
-    r.ask(None, "안녕").await;
+    r.ask(None, "요즘 뭐가 유행이야").await; // sorted by the tiny model
     r.ask(None, "내 통장 잔고 정리해줘").await;
     let requests = r.world.requests.lock().unwrap().clone();
     let duties = |large: bool| -> Vec<i64> {
@@ -1123,19 +1124,40 @@ async fn effort_slows_the_large_model_but_not_the_tiny_one() {
             .map(|(_, request)| request.duty_percent)
             .collect()
     };
-    assert_eq!(duties(true), [12]);
+    assert!(!duties(true).is_empty() && duties(true).iter().all(|d| *d == 12));
     assert!(!duties(false).is_empty() && duties(false).iter().all(|d| *d == 100));
-    assert_eq!(r.cloud.calls(), 0, "money matters stay on this Mac");
+}
+
+#[test]
+fn pleasantries_get_fitting_answers() {
+    for (said, wanted) in [
+        ("안녕하세요", "무엇을 도와드릴까요"),
+        ("잘 자", "안녕히 주무세요"),
+        ("안녕히 계세요", "안녕히 가세요"),
+        ("좋은 아침", "좋은 아침"),
+        ("hello there", "Hello"),
+        ("Good night", "Good night"),
+    ] {
+        assert!(pleasantry_reply(said).contains(wanted), "{said}");
+    }
+    for said in ["고마워", "고마워!", "감사합니다", "땡큐", "수고했어"] {
+        let reply = pleasantry_reply(said);
+        assert!(
+            reply.contains("천만에요") || reply.contains("기뻐요"),
+            "{said}"
+        );
+    }
 }
 
 // --------------------------------------------------------------------------- the tiny model
 
 #[tokio::test]
-async fn small_talk_is_answered_by_the_tiny_model_and_a_new_chat_gets_a_title() {
+async fn small_talk_is_answered_without_a_model_and_a_new_chat_gets_a_title() {
     let r = rig_with_tiny(SMALL_TALK, &[]);
     let reply = r.ask(None, "안녕").await;
     assert_eq!(reply.route.unwrap().tier, RouteTier::TinyLocal);
-    assert_eq!(reply.model_id, id(TINY));
+    assert_eq!(reply.model_id, "");
+    assert_eq!(reply.text, pleasantry_reply("안녕"));
     assert_eq!((r.cloud.calls(), r.world.loads_of(HEAVY)), (0, 0));
     assert_eq!(r.world.loads_of(TINY), 1, "kept warm between its jobs");
     let title = async {

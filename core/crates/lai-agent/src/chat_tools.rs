@@ -12,8 +12,9 @@
 //! 3. **Reply.** The tool results, marked untrusted, follow the user's text in the prompt of the
 //!    normal streamed reply, which cites web sources. Only the user's text is stored.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
+use regex::Regex;
 use uuid::Uuid;
 
 use lai_contracts::chat::{ChatRecord, ChatRole};
@@ -25,6 +26,8 @@ use lai_contracts::components::model_runtime::ChatMessage;
 use lai_contracts::components::routing::{RouteHint, WorkHold};
 use lai_contracts::errors::LaiResult;
 use lai_contracts::{json_map, JsonMap, JsonValue};
+
+use lai_application::routing::only_steers;
 
 use crate::agent::{AgentService, StartOptions, StepCallback, TaskCallback};
 use crate::util::truncate_chars;
@@ -86,6 +89,30 @@ fn router_prompt(tools: &[String]) -> String {
          answerable from the conversation alone.\nReply with the JSON object only.",
         can.join("; ")
     )
+}
+
+/// Words of requests that may need a tool: the time and anything current, looking up, calculating,
+/// apps, files, accounts, and what was said earlier.
+static MAY_NEED_TOOLS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)[0-9]|https?:|www\.|\.(?:com|net|org|kr|io)\b|",
+        r"지금|현재|오늘|내일|모레|어제|이번\s*(?:주|달)|다음\s*(?:주|달)|최신|최근|요일|며칠|날짜|몇\s*(?:시|월|일|개|명|도)|시간|언제|",
+        r"날씨|기온|미세먼지|뉴스|소식|가격|시세|환율|주가|금리|얼마|경기\s*결과|순위|일정|캘린더|근처|주변|지도|길\s*찾|교통|",
+        r"검색|찾아|찾을|알아봐|조사|확인|조회|계산|더하기|빼기|곱하기|나누기|퍼센트|",
+        r"열어|켜|꺼|실행|클릭|눌러|입력해|닫아|저장|예약|주문|보내|올려|앱|어플|메모|노트|파일|폴더|사이트|페이지|링크|브라우저|크롬|크로미움|사파리|",
+        r"계정|로그인|메일|깃허브|구글|네이버|유튜브|인스타|카톡|화면|",
+        r"기억|전에|저번|지난|아까|예전|말했|말한|",
+        r"\b(?:now|today|tomorrow|yesterday|tonight|current|latest|recent|news|weather|price|cost|time|date|day|when|search|find|look\s*up|",
+        r"check|calculate|open|launch|run|click|close|save|note|app|file|site|page|link|browser|account|sign|log\s*in|mail|gmail|github|google|",
+        r"screen|remember|earlier|before|last|nearby|near|book|order|send)\b"
+    ))
+    .expect("valid regex")
+});
+
+/// Whether asking a slow local model "does this need tools?" can be left out: nothing in the
+/// message hints at one. "Yes, do that" is asked, as it may accept an offer to look something up.
+fn surely_needs_no_tools(text: &str) -> bool {
+    !MAY_NEED_TOOLS.is_match(text) && !only_steers(text)
 }
 
 /// A small model often takes "connect my GitHub account" for a how-to question it can answer from
@@ -312,6 +339,9 @@ impl ChatTools {
         if tools.iter().any(|t| t == "connect_account") && is_about_signing_in(text) {
             return Ok(true);
         }
+        if hint.is_private() && surely_needs_no_tools(text) {
+            return Ok(false);
+        }
         let earlier = recent_turns(history, 2_000);
         let mut user = String::new();
         if !earlier.is_empty() {
@@ -537,6 +567,44 @@ mod tests {
         let p = router_prompt(&["current_time".to_string()]);
         assert!(p.contains("current date"));
         assert!(!p.contains("search the web"));
+    }
+
+    #[test]
+    fn only_messages_without_any_hint_skip_the_tool_check() {
+        for text in [
+            "요즘 너무 외롭고 힘들어",
+            "엄마랑 싸웠는데 어떻게 화해하지",
+            "나 요즘 잠을 못 자",
+            "회사 그만두고 싶어",
+            "여자친구 생일 선물 뭐가 좋을까",
+            "내 이름은 민수야",
+            "사표 쓰는 게 맞을까",
+            "my boss hates me",
+        ] {
+            assert!(surely_needs_no_tools(text), "{text}");
+        }
+        for text in [
+            "오늘 서울 날씨 어때",
+            "지금 몇 시야",
+            "최신 아이폰 가격 찾아줘",
+            "382 곱하기 917은?",
+            "메모 앱에 장보기 목록 만들어줘",
+            "사파리 열어줘",
+            "비트코인 얼마야",
+            "내 지메일에 새 메일 왔어?",
+            "근처 병원 찾아줘 머리가 아파",
+            "내가 전에 말한 커피가 뭐였지",
+            "open Spotify",
+            "what's the weather in Tokyo",
+            "내일이 무슨 요일이지",
+            "내 화면 요약해줘",
+            "응 그렇게 해줘",
+            "yes, do that",
+            "깃허브에서 내 알림 확인해줘",
+            "이 링크 요약해줘 https://example.com/a",
+        ] {
+            assert!(!surely_needs_no_tools(text), "{text}");
+        }
     }
 
     #[test]

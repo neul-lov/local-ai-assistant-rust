@@ -495,7 +495,6 @@ async fn the_tiny_model_names_chats_and_leaves_when_the_chat_closes() {
         json!({"replies": [
             r#"{"complexity":"agent_tool","sensitivity":"public","target":"cloud_free"}"#,
             "하늘이 파란 이유",
-            "<think>\n\n</think>\n\n천만에요!", // "thanks" is not sorted first
             r#"{"complexity":"agent_tool","sensitivity":"private","target":"heavy_local"}"#,
         ]}),
     );
@@ -513,7 +512,10 @@ async fn the_tiny_model_names_chats_and_leaves_when_the_chat_closes() {
     let session = &first["session_id"];
     wait_for(|| async { w.session(session).await["title"] == "하늘이 파란 이유" }).await;
     let thanks = w.say(Some(session), "고마워").await;
-    assert_eq!(thanks["text"], "천만에요!");
+    assert_eq!(
+        thanks["text"],
+        lai_application::routing::pleasantry_reply("고마워")
+    );
     assert_eq!(tier(&thanks), "tiny_local");
     // It may add privacy where the fixed rules see none.
     w.local(&["로컬"]);

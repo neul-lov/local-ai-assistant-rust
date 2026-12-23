@@ -17,6 +17,8 @@ public struct ChatLine: Identifiable, Equatable, Sendable {
     public var toolTaskID: UUID?
     /// The model that wrote this reply (nil for replies loaded from the history).
     public var route: RouteTaken?
+    /// With this message the conversation became one that stays on this Mac.
+    public var keptLocal = false
 
     public init(
         id: UUID = UUID(), role: Role, text: String, streaming: Bool = false, finishReason: FinishReason? = nil,
@@ -81,6 +83,8 @@ public final class AppState {
     public internal(set) var webStatus: WebStatusPayload?
     // Hybrid model routing (actions in AppState+Routing.swift)
     public internal(set) var routing: RoutingStatus?
+    /// What happens before the first word of a reply appears.
+    public internal(set) var replyWait: ReplyWait = .looking
     /// Conversations known to stay on this Mac.
     var localOnlySessions: Set<UUID> = []
     /// The next message starts a conversation that stays on this Mac.
@@ -526,6 +530,10 @@ public final class AppState {
         transcript.append(ChatLine(role: .user, text: text))
         let replyID = UUID()
         transcript.append(ChatLine(id: replyID, role: .assistant, text: "", streaming: true))
+        let wasLocal = chatIsLocalOnly || nextChatLocalOnly
+        replyWait = .looking
+        let watcher = Task { [weak self] in await self?.watchReply(replyID) }
+        defer { watcher.cancel() }
         let (deltas, sink) = AsyncStream<ChatDeltaPayload>.makeStream()
         let consumer = Task { @MainActor [weak self] in
             var next = 0
@@ -568,6 +576,9 @@ public final class AppState {
                 await self?.refreshContext()
                 // Its title and whether it stays on this Mac may have changed.
                 await self?.refreshSessions()
+                // A later message may have been the personal one: then the note is not this reply's.
+                guard let self, !wasLocal, self.transcript.last?.id == replyID, self.localOnlySessions.contains(reply.sessionID) else { return }
+                self.updateLine(replyID) { $0.keptLocal = true }
             }
             updateLine(replyID) {
                 $0.text = reply.text
