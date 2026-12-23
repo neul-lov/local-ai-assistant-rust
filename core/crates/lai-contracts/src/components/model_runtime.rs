@@ -434,6 +434,10 @@ pub struct GenerationRequest {
     /// Share of the time the engine may work (percent, 100 = no limit; `inference.effort`).
     #[serde(default = "full_duty")]
     pub duty_percent: i64,
+    /// Where the engine may keep what it has read of this conversation for the next message, and
+    /// look for what it kept before. `None`: nothing is written to disk.
+    #[serde(default)]
+    pub state_dir: Option<String>,
 }
 
 fn full_duty() -> i64 {

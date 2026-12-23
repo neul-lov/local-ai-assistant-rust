@@ -109,6 +109,7 @@ pub struct MemoryManager {
     agent_reads_sensitive: AgentReadsSensitive,
     embedder: Option<Arc<dyn EmbeddingProvider>>,
     reranker: Option<Arc<dyn Reranker>>,
+    on_erase: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl MemoryManager {
@@ -119,7 +120,14 @@ impl MemoryManager {
             agent_reads_sensitive: Arc::new(|| false),
             embedder: None,
             reranker: None,
+            on_erase: None,
         }
+    }
+
+    /// Called after something was deleted, for copies kept outside the database.
+    pub fn with_on_erase(mut self, f: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.on_erase = Some(f);
+        self
     }
 
     pub fn with_agent_reads_sensitive(mut self, f: AgentReadsSensitive) -> Self {
@@ -995,6 +1003,12 @@ impl MemoryManager {
             .store
             .erase(target, target_id.clone(), &principal.name, reason, cutoff)
             .await?;
+        if let Some(on_erase) = &self.on_erase {
+            // The daily retention run usually finds nothing to delete.
+            if target != ErasureTarget::Retention || report.removed.values().any(|n| *n > 0) {
+                on_erase();
+            }
+        }
         let mut removed = JsonMap::new();
         for (k, v) in &report.removed {
             removed.insert(k.clone(), (*v).into());

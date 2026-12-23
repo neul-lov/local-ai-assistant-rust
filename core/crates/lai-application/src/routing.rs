@@ -21,7 +21,7 @@
 //! acted on yet.
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -50,6 +50,7 @@ use lai_contracts::tasks::{TaskKind, TaskState};
 use crate::chat_service::{ChatGeneration, ChatModels};
 use crate::cloud_account::{CloudAccount, SettingSource};
 use crate::content_safety::find_secret;
+use crate::context_manager::notes_to_last_message;
 use crate::model_service::{engine_off_error, IdleKind, ModelService, SlotHold};
 use crate::privacy::{private_reason, prompt_reason};
 use crate::tasks::{CancelCallback, TaskGuard, TaskRegistry, TrackOptions};
@@ -312,7 +313,11 @@ pub struct HybridRouter {
     level: LevelSource,
     tasks: TaskRegistry,
     state: Mutex<State>,
+    state_dir: OnceLock<StateDirSource>,
 }
+
+/// The directory for what the large local model has read (see [`HybridRouter::set_state_dir`]).
+pub type StateDirSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 /// Which model is answering; it changes when a local model takes over in the middle.
 pub type RouteCell = Arc<Mutex<RouteTaken>>;
@@ -333,6 +338,8 @@ struct Call {
     tiny: bool,
     /// Why the cloud may not be used; `None`: it may.
     stay: Option<&'static str>,
+    /// A chat reply: the large local model keeps what it has read for the next message.
+    keep_state: bool,
 }
 
 /// Counts a running call for the status.
@@ -408,6 +415,7 @@ impl HybridRouter {
             level: deps.level,
             tasks: deps.tasks,
             state: Mutex::new(State::default()),
+            state_dir: OnceLock::new(),
         });
         let settings = deps.settings.clone();
         deps.models.worker().set_idle(Arc::new(move |kind| {
@@ -703,18 +711,36 @@ impl HybridRouter {
         ready
     }
 
+    /// Where the large local model keeps what it has read of a chat (set once, at startup).
+    /// Without it, or while chats are not stored, nothing is kept.
+    pub fn set_state_dir(&self, source: StateDirSource) {
+        let _ = self.state_dir.set(source);
+    }
+
     async fn start_worker(&self, call: &Call) -> LaiResult<ChunkStream> {
+        // Taken before the model loads: a chat deleted meanwhile takes its directory with it.
+        let state_dir = self
+            .state_dir
+            .get()
+            .filter(|_| call.keep_state)
+            .filter(|_| (self.settings)("memory.persist_chat").as_bool() == Some(true))
+            .and_then(|source| source());
+        let mut messages = call.messages.clone();
+        if state_dir.is_some() {
+            notes_to_last_message(&mut messages);
+        }
         let hold = self.worker(&call.actor, call.stay).await?;
         let stream = self
             .models
             .worker()
-            .generate(
-                call.messages.clone(),
+            .generate_keeping(
+                messages,
                 Some(call.overrides.clone()),
                 &call.actor,
                 call.request_id,
                 &call.title,
                 call.json_schema.clone(),
+                state_dir,
             )
             .await?;
         Ok(holding(stream, hold))
@@ -878,6 +904,7 @@ impl HybridRouter {
             title: title.to_string(),
             tiny: hint.target == RouteTier::TinyLocal,
             stay,
+            keep_state: false,
         }
     }
 
@@ -1366,6 +1393,7 @@ impl ChatModels for HybridRouter {
     ) -> LaiResult<ChatGeneration> {
         let mut call = self.call(messages, overrides.unwrap_or_default(), hint, actor, title);
         call.request_id = request_id;
+        call.keep_state = true;
         self.stream_call(call).await
     }
 

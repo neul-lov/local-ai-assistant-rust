@@ -6,11 +6,14 @@ latest message are kept); if the latest message alone does not fit, ``ContextOve
 """
 
 import codecs
+import ctypes
 import os
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
+
+from lai_engines.states import MIN_NEW_TOKENS, StateFiles
 
 CHATML_FALLBACK: Final[str] = (
     "{% for message in messages %}<|im_start|>{{ message['role'] }}\n{{ message['content'] }}"
@@ -169,6 +172,7 @@ class Engine(Protocol):
         cancelled: Callable[[], bool],
         json_schema: str | None = None,
         throttle: Throttle | None = None,
+        state_dir: str | None = None,
     ) -> Iterator[Event]: ...
 
     def count(self, messages: list[dict[str, str]]) -> int:
@@ -267,6 +271,7 @@ class MlxEngine:
         cancelled: Callable[[], bool],
         json_schema: str | None = None,
         throttle: Throttle | None = None,
+        state_dir: str | None = None,
     ) -> Iterator[Event]:
         """MLX has no grammar sampler: ``json_schema`` is not enforced here; callers validate."""
         from mlx_lm import stream_generate
@@ -370,7 +375,19 @@ class LlamaCppEngine:
         self._stop_ids = {eos_id} if eos_id != -1 else set()
         self.constrains_json = True
         self._throttle: Throttle | None = None
+        self._model_tag = self._describe_model(path)
         self._install_throttle()
+
+    def _describe_model(self, path: str) -> str:
+        """Everything a kept state depends on: another file, context or llama.cpp does not fit it."""
+        import llama_cpp
+
+        stat = os.stat(path)
+        opts = self.options
+        return repr(
+            (path, stat.st_size, stat.st_mtime_ns, self.context_length, opts.gpu_layers, opts.flash_attention)
+            + (llama_cpp.__version__,)
+        )
 
     def _install_throttle(self) -> None:
         """Every decode (prompt batches and single tokens) is followed by the throttle's rest."""
@@ -410,6 +427,7 @@ class LlamaCppEngine:
         cancelled: Callable[[], bool],
         json_schema: str | None = None,
         throttle: Throttle | None = None,
+        state_dir: str | None = None,
     ) -> Iterator[Event]:
         """Token-level loop: the token budget is enforced on tokens (not on decoded text) and
         text is decoded incrementally, so invalid or partial UTF-8 can never stall the budget."""
@@ -434,6 +452,9 @@ class LlamaCppEngine:
         self._throttle = throttle
         if throttle is not None:
             throttle.resume()
+        if state_dir is not None and not self._read_with_state(fitted, prompt, state_dir, cancelled):
+            yield Finished("cancelled", len(prompt), 0)
+            return
         for token in self._llm.generate(
             prompt,
             top_k=params.top_k,
@@ -462,6 +483,77 @@ class LlamaCppEngine:
         if tail:
             yield Piece(tail)
         yield Finished(reason, len(prompt), produced)
+
+    def _lasting_tokens(self, messages: list[dict[str, str]], prompt: list[int]) -> int:
+        """How much of ``prompt`` the next prompt of this chat will start with: everything before the
+        newest message. That message carries notes picked for it alone, and templates write the
+        newest turn differently from earlier ones. Measured on the template itself."""
+        later = [
+            *messages[:-1],
+            {"role": "user", "content": "0"},
+            {"role": "assistant", "content": "0"},
+            {"role": "user", "content": "0"},
+        ]
+        text = self._format(later).prompt
+        other = self._llm.tokenize(text.encode("utf-8"), add_bos=True, special=True)
+        same = 0
+        for a, b in zip(prompt, other, strict=False):
+            if a != b:
+                break
+            same += 1
+        return min(same, len(prompt) - 1)
+
+    def _read_with_state(
+        self, messages: list[dict[str, str]], prompt: list[int], state_dir: str, cancelled: Callable[[], bool]
+    ) -> bool:
+        """Read the lasting part of ``prompt``, from a kept state where there is one, and keep the
+        result. ``generate`` then continues from it. False: cancelled."""
+        import llama_cpp
+
+        llm = self._llm
+        files = StateFiles(state_dir, self._model_tag)
+        lasting = self._lasting_tokens(messages, prompt)
+        saved = files.find(prompt)
+        in_memory = llm.n_tokens
+        if not (0 < in_memory <= lasting and llm.input_ids[:in_memory].tolist() == prompt[:in_memory]):
+            in_memory = 0
+        if saved is not None and saved.tokens > in_memory:
+            self._forget()
+            tokens = (llama_cpp.llama_token * saved.tokens)()
+            count = ctypes.c_size_t(0)
+            read = llama_cpp.llama_state_seq_load_file(
+                llm._ctx.ctx, os.fsencode(saved.path), 0, tokens, saved.tokens, ctypes.byref(count)
+            )
+            if read and list(tokens[: count.value]) == prompt[: saved.tokens]:
+                llm.input_ids[: saved.tokens] = tokens
+                llm.n_tokens = saved.tokens
+                files.used(saved)
+            else:
+                self._forget()
+                files.discard(saved)
+                saved = None
+        elif in_memory == 0:
+            self._forget()
+        start = llm.n_tokens
+        while llm.n_tokens < lasting:
+            if cancelled():
+                return False
+            llm.eval(prompt[llm.n_tokens : min(lasting, llm.n_tokens + llm.n_batch)])
+        kept = saved.tokens if saved is not None else 0
+        if lasting - max(start, kept) >= MIN_NEW_TOKENS or (saved is None and lasting >= MIN_NEW_TOKENS):
+            read_tokens = prompt[:lasting]
+
+            def write(path: str) -> bool:
+                data = (llama_cpp.llama_token * lasting)(*read_tokens)
+                return bool(llama_cpp.llama_state_seq_save_file(llm._ctx.ctx, os.fsencode(path), 0, data, lasting))
+
+            chat = any(m["role"] != "system" for m in messages[:-1])
+            files.save(read_tokens, chat, write, saved)
+        return True
+
+    def _forget(self) -> None:
+        self._llm._ctx.kv_cache_clear()  # type: ignore[no-untyped-call, unused-ignore]
+        self._llm.reset()
 
     def close(self) -> None:
         self._llm.close()

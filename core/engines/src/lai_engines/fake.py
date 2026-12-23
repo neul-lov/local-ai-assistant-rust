@@ -119,6 +119,7 @@ class FakeEngine:
         cancelled: Callable[[], bool],
         json_schema: str | None = None,
         throttle: Throttle | None = None,
+        state_dir: str | None = None,
     ) -> Iterator[Event]:
         spec = self._spec
         if spec.get("fail_generate"):

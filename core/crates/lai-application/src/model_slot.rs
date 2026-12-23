@@ -1257,6 +1257,31 @@ impl ModelSlot {
         title: &str,
         json_schema: Option<String>,
     ) -> LaiResult<ChunkStream> {
+        self.generate_keeping(
+            messages,
+            overrides,
+            actor,
+            request_id,
+            title,
+            json_schema,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::generate`] for a conversation that goes on: the engine keeps what it has read in
+    /// `state_dir`, and starts from what it kept there before.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn generate_keeping(
+        &self,
+        messages: Vec<ChatMessage>,
+        overrides: Option<SamplingOverrides>,
+        actor: &str,
+        request_id: Option<Uuid>,
+        title: &str,
+        json_schema: Option<String>,
+        state_dir: Option<String>,
+    ) -> LaiResult<ChunkStream> {
         let resident_at_start = {
             let inner = self.inner();
             if inner.engine_off {
@@ -1340,6 +1365,7 @@ impl ModelSlot {
             json_schema,
             pace_ms: pacing.token_pause_ms,
             duty_percent: pacing.duty_percent,
+            state_dir,
         };
         // The re-check and the registration are one step under the slot lock: a manual unload or
         // switch either finished before this and is seen here, or waits until the generation is

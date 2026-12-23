@@ -80,7 +80,7 @@ use lai_infra_db::{
 };
 use lai_infra_ipc::UnixSocketIpcServer;
 use lai_infra_models::{
-    resolve_embedding_model, scan_embedding_models, EngineHostConfig, FilesystemModelCatalog,
+    resolve_embedding_model, scan_embedding_models, EngineHostConfig, FilesystemModelCatalog, PromptStates,
     SubprocessEngineHostFactory,
 };
 use lai_infra_screen::{
@@ -366,6 +366,20 @@ impl CoreApplication {
         };
         let mr = model_router.clone();
         settings_service.add_listener(Arc::new(move |keys| mr.settings_changed(keys)));
+        // What the large local model has read of the recent chats, so it does not read them again.
+        let prompt_states = Arc::new(PromptStates::new(settings.base_dir.join("prompt-states")));
+        {
+            let states = prompt_states.clone();
+            model_router.set_state_dir(Arc::new(move || {
+                states.dir().map(|dir| dir.to_string_lossy().into_owned())
+            }));
+            let (states, persist) = (prompt_states.clone(), flag("memory.persist_chat"));
+            settings_service.add_listener(Arc::new(move |keys| {
+                if keys.iter().any(|k| k == "memory.persist_chat") && !persist() {
+                    states.clear();
+                }
+            }));
+        }
 
         let permissions = Arc::new(PermissionService::new(
             Arc::new(SqlitePermissionGrantStore::new(database.clone())),
@@ -461,7 +475,8 @@ impl CoreApplication {
         let memory = Arc::new(
             MemoryManager::new(memory_store, audit.clone())
                 .with_agent_reads_sensitive(Arc::new(flag("memory.agent_can_read_sensitive")))
-                .with_embedder(embeddings.clone()),
+                .with_embedder(embeddings.clone())
+                .with_on_erase(Arc::new(move || prompt_states.clear())),
         );
         let tool_timeout = int("agent.tool_timeout_seconds");
         let tools = Arc::new(ToolRegistry::with_timeout_cap(
