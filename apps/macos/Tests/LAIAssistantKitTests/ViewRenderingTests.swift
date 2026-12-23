@@ -82,6 +82,7 @@ struct ViewRenderingTests {
             let state = try await h.connectedApp()
             await state.activate(modelID: try h.modelID(state, "tiny-mlx"), params: Harness.small)
             let pid = state.modelStatus?.workerPID
+            let others = NSApp.windows // of tests that run at the same time
             let windows = WindowManager(state: state)
 
             windows.toggleChat()
@@ -97,7 +98,7 @@ struct ViewRenderingTests {
             #expect(NSApp.windows.contains { $0.title == L("Long-term Memory") && $0.isVisible })
 
             // Close everything, as the user would.
-            for window in NSApp.windows where window.isVisible { window.close() }
+            for window in NSApp.windows where window.isVisible && !others.contains(window) { window.close() }
             #expect(!panel.isVisible)
             try await Task.sleep(for: .milliseconds(300))
 

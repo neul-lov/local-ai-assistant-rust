@@ -93,6 +93,12 @@ struct AccountRequestTests {
             for _ in 0..<40 where WindowManager.isInFront(window) != wanted { try await Task.sleep(for: .milliseconds(50)) }
             return WindowManager.isInFront(window) == wanted
         }
+        func above(_ window: NSWindow) -> String {
+            let list = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements], CGWindowID(window.windowNumber))
+            let names = (list as? [[String: Any]] ?? []).filter { $0["kCGWindowLayer"] as? Int == 0 }
+                .map { "\($0["kCGWindowOwnerName"] ?? "?") '\($0["kCGWindowName"] ?? "")'" }
+            return "visible: \(window.isVisible), above it: \(names)"
+        }
         windows.showChat(under: NSRect(x: 400, y: 800, width: 30, height: 24))
         let panel = try #require(windows.panel)
         // Tests that run at the same time open their windows in the middle.
@@ -102,11 +108,11 @@ struct AccountRequestTests {
         let cover = NSWindow(contentRect: panel.frame, styleMask: [.titled], backing: .buffered, defer: false)
         cover.isReleasedWhenClosed = false
         defer { cover.orderOut(nil); panel.orderOut(nil) }
-        #expect(try await inFront(true, panel))
+        #expect(try await inFront(true, panel), "\(above(panel))")
         cover.orderFrontRegardless()
         #expect(try await inFront(false, panel))
         windows.toggleChat()
-        #expect(try await inFront(true, panel))
+        #expect(try await inFront(true, panel), "\(above(panel))")
     }
 
     /// The menu bar popover used to close when Settings was used.

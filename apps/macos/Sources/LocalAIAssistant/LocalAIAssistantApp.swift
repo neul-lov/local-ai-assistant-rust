@@ -113,6 +113,8 @@ final class WindowManager {
 
     @objc private func iconClicked() { toggleChat(under: status?.button?.window?.frame) }
 
+    func showChatUnderIcon() { showChat(under: status?.button?.window?.frame) }
+
     private func followIcon() {
         let symbol = withObservationTracking { Self.icon(state) } onChange: { [weak self] in
             Task { @MainActor in self?.followIcon() }
@@ -274,7 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The app was opened (Dock, Launchpad, Finder, Spotlight) while it runs. It has no main window:
     /// show the chat.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        MainActor.assumeIsolated { controller.windows.showChat() }
+        MainActor.assumeIsolated { controller.windows.showChatUnderIcon() }
         return false
     }
 
