@@ -12,7 +12,7 @@ enum KoreanText {
         "Loading the large model on this Mac…": "이 Mac의 큰 모델을 불러오는 중…",
         "The model on this Mac is reading and thinking. This takes a while…": "이 Mac의 모델이 읽고 생각하는 중입니다. 시간이 조금 걸려요…",
         "This is personal, so this chat now stays on this Mac. For other topics a new chat is faster.":
-            "개인적인 내용이라 이 채팅은 이제 이 Mac에서만 답합니다. 다른 주제는 새 채팅이 더 빠릅니다.",
+            "개인적인 내용이라 이 대화는 이제 이 Mac에서만 답합니다. 다른 주제는 새 대화가 더 빠릅니다.",
         "Medium": "보통",
         "High": "높음",
         "(try again)": "(다시 시도)",
