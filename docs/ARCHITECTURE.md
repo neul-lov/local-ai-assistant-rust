@@ -247,7 +247,8 @@ All writes: MemoryManager (the only API) ─▶ SqliteMemoryStore (SQLite = sing
 * **Sampling** (`lai-infra-screen` `pressure.rs`, `apps/macos` `LAINativeHelperKit/SystemPressure.swift`):
   `NativePressure` asks its own on-demand `LAINativeHelper` process for `system.pressure` (memory pressure
   level, available memory, load per core, `ProcessInfo.thermalState`, IOKit power source and battery, Low
-  Power Mode) every `[governor] sample_interval_ms` (5 s). `source = "recorded"` replays a JSON-lines trace
+  Power Mode) every `[governor] sample_interval_ms` (5 s; every sixth time while the Mac is calm and
+  the assistant does nothing). `source = "recorded"` replays a JSON-lines trace
   (`RecordedPressureSource`) instead; `"none"` samples nothing.
 * **Levels** (`lai-contracts` `components/governor.rs`): `classify` maps a sample to NOMINAL / REDUCED /
   CONSTRAINED / CRITICAL (the worst signal wins); `Hysteresis` escalates after 3 consecutive samples above
@@ -264,7 +265,7 @@ All writes: MemoryManager (the only API) ─▶ SqliteMemoryStore (SQLite = sing
   waiting; MLX finishes the one step it already queued (`mx.async_eval` pipelining) and then the GPU is idle. The
   KV cache and sampler state stay in the suspended generator, so nothing is recomputed. A cancel ends a pause at
   once. A level change reaches generations that are already running (`EngineHost::set_pace`, worker op `pace`).
-  Tokens are streamed as they are made (no buffering). `scripts/bench_throttling.py` measures tokens per second,
+  Tokens are streamed as they are made; the chat sends them to the app at most every 40 ms, together. `scripts/bench_throttling.py` measures tokens per second,
   worker CPU time and CPU utilization per pause (fake engine on any machine, real models on the Mac).
 * **GPU** (`apps/macos` `LAINativeHelperKit/GPUActivity.swift`): macOS has no supported GPU utilization API. The
   helper reads what the IOKit registry exposes with public IOKit calls: `IOAccelerator` `PerformanceStatistics`
