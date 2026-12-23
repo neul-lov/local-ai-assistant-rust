@@ -6,13 +6,16 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::io::{self, BufReader, Read, Seek};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 pub const GGUF_MAGIC: &[u8; 4] = b"GGUF";
 const MAX_KV: u64 = 100_000;
 const MAX_STRING: u64 = 16 * 1024 * 1024;
 const KEEP_ARRAY_MAX: u64 = 4096;
+const READ_BUFFER: usize = 256 * 1024;
 
 const TYPE_STRING: u32 = 8;
 const TYPE_ARRAY: u32 = 9;
@@ -163,7 +166,7 @@ fn arr8(raw: &[u8]) -> [u8; 8] {
 }
 
 struct Reader<R> {
-    inner: R,
+    inner: BufReader<R>,
 }
 
 impl<R: Read + Seek> Reader<R> {
@@ -186,7 +189,9 @@ impl<R: Read + Seek> Reader<R> {
 
     fn skip(&mut self, n: u64) -> Result<(), GgufError> {
         let offset = i64::try_from(n).map_err(|_| GgufError::format("GGUF array too large"))?;
-        self.inner.seek(SeekFrom::Current(offset))?;
+        // Stays inside the buffer when it can: a plain `seek` would throw the buffer away and
+        // read the file again for every vocabulary entry.
+        self.inner.seek_relative(offset)?;
         Ok(())
     }
 
@@ -251,7 +256,9 @@ impl<R: Read + Seek> Reader<R> {
 
 /// Parse the header of any seekable GGUF stream.
 pub fn read_gguf_header_from<R: Read + Seek>(inner: R) -> Result<GgufHeader, GgufError> {
-    let mut r = Reader { inner };
+    let mut r = Reader {
+        inner: BufReader::with_capacity(READ_BUFFER, inner),
+    };
     if r.read(4)?.as_slice() != GGUF_MAGIC {
         return Err(GgufError::format("not a GGUF file"));
     }
@@ -280,9 +287,39 @@ pub fn read_gguf_header_from<R: Read + Seek>(inner: R) -> Result<GgufHeader, Ggu
     })
 }
 
-pub fn read_gguf_header(path: &Path) -> Result<GgufHeader, GgufError> {
+/// What tells one state of a file from another: device, inode, size and modification time.
+type FileStamp = (u64, u64, u64, i64, i64);
+
+/// Headers already read. Model files are gigabytes and hardly ever change, while the resource
+/// governor and every model listing ask for their headers again and again.
+static HEADERS: LazyLock<Mutex<HashMap<PathBuf, (FileStamp, Arc<GgufHeader>)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+const MAX_CACHED_HEADERS: usize = 64;
+
+/// The header of the file at `path`, parsed once for as long as the file stays the same.
+pub fn read_gguf_header(path: &Path) -> Result<Arc<GgufHeader>, GgufError> {
     let file = File::open(path)?;
-    read_gguf_header_from(BufReader::new(file))
+    let meta = file.metadata()?;
+    let stamp = (
+        meta.dev(),
+        meta.ino(),
+        meta.len(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+    );
+    let cache = || HEADERS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((known, header)) = cache().get(path) {
+        if *known == stamp {
+            return Ok(header.clone());
+        }
+    }
+    let header = Arc::new(read_gguf_header_from(file)?);
+    let mut headers = cache();
+    if headers.len() >= MAX_CACHED_HEADERS {
+        headers.clear();
+    }
+    headers.insert(path.to_path_buf(), (stamp, header.clone()));
+    Ok(header)
 }
 
 #[cfg(test)]
@@ -337,5 +374,46 @@ mod tests {
         v1.extend([0u8; 16]);
         let err = read_gguf_header_from(Cursor::new(v1)).unwrap_err();
         assert_eq!(err.to_string(), "unsupported GGUF version 1");
+    }
+
+    fn vocabulary(words: usize) -> Vec<u8> {
+        let mut raw = TYPE_STRING.to_le_bytes().to_vec();
+        raw.extend((words as u64).to_le_bytes());
+        for i in 0..words {
+            let word = "w".repeat(i % 40);
+            raw.extend((word.len() as u64).to_le_bytes());
+            raw.extend(word.as_bytes());
+        }
+        raw
+    }
+
+    #[test]
+    fn values_after_a_vocabulary_larger_than_the_buffer_are_read() {
+        let bytes = header_bytes(&[
+            ("tokens", TYPE_ARRAY, vocabulary(50_000)),
+            ("after", 4, 7u32.to_le_bytes().to_vec()),
+        ]);
+        assert!(bytes.len() > 2 * READ_BUFFER);
+        let header = read_gguf_header_from(Cursor::new(bytes)).unwrap();
+        assert_eq!(header.array_length("tokens"), Some(50_000));
+        assert_eq!(header.get_int("after"), Some(7));
+    }
+
+    #[test]
+    fn a_header_is_parsed_again_only_when_the_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.gguf");
+        let write = |n: u32, pad: usize| {
+            let mut bytes = header_bytes(&[("n", 4, n.to_le_bytes().to_vec())]);
+            bytes.extend(vec![0u8; pad]);
+            std::fs::write(&path, bytes).unwrap();
+        };
+        write(1, 0);
+        let first = read_gguf_header(&path).unwrap();
+        assert!(Arc::ptr_eq(&first, &read_gguf_header(&path).unwrap()));
+        write(2, 1);
+        assert_eq!(read_gguf_header(&path).unwrap().get_int("n"), Some(2));
+        std::fs::remove_file(&path).unwrap();
+        assert!(read_gguf_header(&path).is_err());
     }
 }
