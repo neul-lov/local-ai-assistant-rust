@@ -37,7 +37,7 @@ use lai_contracts::text_search::py_isspace;
 use crate::consolidation::ConsolidationService;
 use crate::context_manager::{BuildOptions, ContextManager, ContextPlan, SYSTEM_PROMPT};
 use crate::memory_manager::MemoryManager;
-use crate::routing::is_pleasantry;
+use crate::routing::{is_pleasantry, NOT_SORTED};
 use crate::util::{round_to, truncate_chars};
 
 pub const HISTORY_LIMIT: i64 = 200;
@@ -100,6 +100,9 @@ pub struct ChatService {
     /// sees the conversation. Never written to disk; gone on restart, `memory.clear` or when saving
     /// is turned back on.
     unsaved: Arc<Mutex<HashMap<Uuid, Vec<ChatMessage>>>>,
+    /// Messages the tiny model could not sort (`not_sorted`) in each conversation. They stay on
+    /// this Mac until a later turn sorts them, without locking the whole conversation.
+    unsorted: Arc<Mutex<HashMap<Uuid, Vec<String>>>>,
     busy: BusySessions,
     /// One "new chat" at a time, so rapid repeated requests all see the blank one just made.
     creating: Arc<tokio::sync::Mutex<()>>,
@@ -228,6 +231,7 @@ impl ChatService {
             consolidation,
             auto: Arc::new(|| true),
             unsaved: Arc::new(Mutex::new(HashMap::new())),
+            unsorted: Arc::new(Mutex::new(HashMap::new())),
             busy: Arc::new(Mutex::new(HashMap::new())),
             creating: Arc::new(tokio::sync::Mutex::new(())),
         }
@@ -430,8 +434,70 @@ impl ChatService {
             .models
             .decide(text, local_only || session.local_only)
             .await;
-        if decision.is_private() && !session.local_only {
-            self.store.mark_local_only(session.id).await?;
+        if decision.reason == NOT_SORTED {
+            // The tiny model failed or timed out: this turn stays on this Mac (fail-closed), but
+            // the conversation is not marked local-only for good. Keep the message so a later
+            // turn sorts it again before anything of it may reach the cloud.
+            if !session.local_only {
+                self.unsorted
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .entry(session.id)
+                    .or_default()
+                    .push(text.to_string());
+            }
+            return Ok(decision);
+        }
+        if decision.is_private() {
+            if !session.local_only {
+                self.store.mark_local_only(session.id).await?;
+            }
+            self.unsorted
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&session.id);
+            return Ok(decision);
+        }
+        self.unsorted_decision(session, decision).await
+    }
+
+    /// A public decision for a conversation with messages the tiny model could not sort earlier:
+    /// sort them again first. Until all of them are judged public, the conversation stays on this
+    /// Mac; one judged private marks it local-only like any other private request.
+    async fn unsorted_decision(
+        &self,
+        session: &ChatSessionInfo,
+        decision: RouteDecision,
+    ) -> LaiResult<RouteDecision> {
+        let pending = self
+            .unsorted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&session.id)
+            .cloned()
+            .unwrap_or_default();
+        for earlier in &pending {
+            let sorted = self.models.decide(earlier, false).await;
+            if sorted.reason == NOT_SORTED {
+                // Still unsorted: this turn stays on this Mac too, and it is tried again later.
+                return Ok(RouteDecision::private(DecisionSource::Rules, NOT_SORTED));
+            }
+            if sorted.is_private() {
+                if !session.local_only {
+                    self.store.mark_local_only(session.id).await?;
+                }
+                self.unsorted
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&session.id);
+                return Ok(sorted);
+            }
+        }
+        if !pending.is_empty() {
+            self.unsorted
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&session.id);
         }
         Ok(decision)
     }

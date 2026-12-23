@@ -95,10 +95,44 @@ static OWN: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Words that make an address or a birthday the user's own.
 static FIRST_PERSON: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r"(?i)(?:^|\s)(?:내|나|나의|나는|난|저|저의|저는|제|우리|저희|울)(?:\s|$)|(?:우리|저희)\s*집|\b(?:my|i|i'm|me|our|we)\b",
-    )
+    re(concat!(
+        r"(?i)(?:^|[\s(\[{,.!?~])(?:나|나는|난|나도|나를|나에게|나한테|나한테는|나의|내|내가|내게|내걸|내거|내도|",
+        r"저|저는|전|제|제가|저도|저를|저의|저에게|저한테|저한테는|우리|우리는|우리가|우리의|우리도|",
+        r"저희|저희는|저희가|저희의|울)(?:$|[\s)\]}.,!?~])|",
+        r"(?:우리|저희)\s*집|\b(?:my|i|i'm|me|our|we|mine)\b"
+    ))
 });
+
+/// People close to the user: a sensitive word about them is about the user's own life too.
+static CLOSE_PERSON: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"(?i)(?:^|[\s(\[{,.!?~])(?:엄마|아빠|어머니|아버지|부모님|와이프|아내|남편|남친|여친|",
+        r"남자\s*친구|여자\s*친구|친구|딸|아들|아이|아기|할머니|할아버지|형|누나|오빠|언니|동생|",
+        r"삼촌|이모|고모|가족)(?:가|는|은|이|의|를|에게|한테|랑|와|과|도|만|부터|까지|께|께서|$|[\s)\]}.,!?~])|",
+        r"\b(?:my|our)\s+(?:mom|mother|dad|father|parents?|wife|husband|son|daughter|kid|child|children|family|brother|sister|friend|boyfriend|girlfriend|grandma|grandpa)\b"
+    ))
+});
+
+/// Wording that asks about a subject in general rather than about the writer's own life.
+static GENERAL_QUESTION: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"(?i)(?:하는|볼|낼|쓰는|먹는|고르는|찾는|아는|되는|받는|내는|주는|거는|잡는)\s*법(?:을|를|은|는|이|가|도|만)?(?:$|[\s?.!,])|",
+        r"방법|계산법|양식|서식|템플릿|샘플|예시|예문|가이드|꿀팁|노하우|팁(?:$|[\s?.!,])|",
+        r"뜻(?:은|는|이|가|을|를)?(?:$|[\s?.!,])|의미|차이|종류|특징|장단점|원리|절차|공식|알고리즘|정리해줘|비교해줘|",
+        r"\bhow\s+(?:to|do|does|can|should|is|are)\b|\btemplates?\b|\bforms?\b|\bguides?\b|",
+        r"\bexamples?\b|\bmeaning\b|\bdifference\b|\bdefinition\b|\bexplain\b|\btips?\b|\bwhat\s+(?:is|are|does)\b"
+    ))
+});
+
+/// The writer's own life is around the subject: themselves or someone close to them.
+fn personal_context(text: &str) -> bool {
+    FIRST_PERSON.is_match(text) || CLOSE_PERSON.is_match(text)
+}
+
+/// A general how-to or explanation about a sensitive subject with nothing about the writer in it.
+fn general_question(text: &str) -> bool {
+    GENERAL_QUESTION.is_match(text) && !personal_context(text)
+}
 
 /// Computer talk with the same words as illness and money.
 static NOT_SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
@@ -128,13 +162,18 @@ pub fn private_reason(text: &str) -> Option<&'static str> {
     if ACCOUNT.is_match(&NOT_AN_ACCOUNT.replace_all(text, " ")) {
         return Some("account");
     }
-    if has_contact(text) || OWN.is_match(text) {
+    if has_contact(text) {
+        return Some("personal");
+    }
+    if OWN.is_match(text) && !general_question(text) {
         return Some("personal");
     }
     match classify_sensitivity(&NOT_SENSITIVE.replace_all(text, " ")) {
         Sensitivity::Normal => None,
-        Sensitivity::Personal => FIRST_PERSON.is_match(text).then_some("personal"),
-        _ => Some("personal"),
+        Sensitivity::Personal => personal_context(text).then_some("personal"),
+        // A general question ("how to calculate net pay", "hospital appointment form") is not
+        // about anybody's own life; anything else about a sensitive subject stays closed.
+        Sensitivity::Sensitive => (!general_question(text)).then_some("personal"),
     }
 }
 
@@ -235,6 +274,47 @@ mod tests {
             ("improve my resume", "personal"),
         ] {
             assert_eq!(private_reason(text), Some(reason), "{text}");
+        }
+    }
+
+    #[test]
+    fn general_questions_about_sensitive_subjects_are_not_private() {
+        for text in [
+            "월급 실수령액 계산하는 법",
+            "병원 진료 예약 양식",
+            "연봉 협상 방법",
+            "대출 금리 비교하는 법",
+            "건강 검진 받는 법",
+            "이력서 양식 좀 만들어줘",
+            "신용 점수 계산하는 법",
+            "How to calculate net salary",
+            "diagnosis form template",
+            "what is a hospital appointment",
+        ] {
+            assert_eq!(private_reason(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn sensitive_subjects_about_oneself_or_close_people_stay_private() {
+        for text in [
+            "내 월급 실수령액 계산해줘",
+            "월급 실수령액 계산해줘",
+            "내 연봉 협상 도와줘",
+            "월급 실수령액 계산하는 법 알려주고 내 통장 잔고도 알려줘",
+            "병원 진료 예약 잡아줘",
+            "내 병원 진료 예약 양식 만들어줘",
+            "엄마 병원 진료 예약 양식 만들어줘",
+            "병원에서 고혈압 진단 받았는데 뭐 먹어야 해",
+            "통장 잔고로 살 수 있는 차 추천해줘",
+            "연봉 협상 도와줘",
+            "my salary negotiation tips",
+            "내 계좌 110-123-456789 알려줘",
+            "주민번호 900101-1234567",
+            "카드 4111 1111 1111 1111",
+            "010-1234-5678로 문자 보내줘",
+        ] {
+            assert!(private_reason(text).is_some(), "{text}");
         }
     }
 

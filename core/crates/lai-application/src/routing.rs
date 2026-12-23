@@ -64,6 +64,10 @@ const PRESSURE_WAIT: Duration = Duration::from_secs(10);
 const CLASSIFY_CHARS: usize = 1_200;
 const TITLE_CHARS: usize = 40;
 
+/// Why a request the tiny model could not sort stays on this Mac for this turn only: the
+/// conversation is not marked local-only, and the message is sorted again on a later turn.
+pub const NOT_SORTED: &str = "not_sorted";
+
 pub type LevelSource = Arc<dyn Fn() -> PressureLevel + Send + Sync>;
 
 pub const CLASSIFY_SCHEMA: &str = r#"{"type":"object","properties":{"complexity":{"type":"string","enum":["simple","agent_tool","heavy_coding"]},"sensitivity":{"type":"string","enum":["public","private"]},"target":{"type":"string","enum":["tiny_local","cloud_free","heavy_local"]}},"required":["complexity","sensitivity","target"],"additionalProperties":false}"#;
@@ -147,7 +151,7 @@ pub fn pleasantry_reply(text: &str) -> &'static str {
     let any = |words: &[&str]| words.iter().any(|w| text.contains(w));
     // Two of each, so that the same words do not always come back.
     let pick = |a: &'static str, b: &'static str| {
-        if text.chars().count() % 2 == 0 {
+        if text.chars().count().is_multiple_of(2) {
             a
         } else {
             b
@@ -1321,7 +1325,7 @@ impl RequestRouter for HybridRouter {
         let decision = if unsorted {
             // The user relies on the tiny model to notice what is personal. Without its answer
             // the request stays here.
-            RouteDecision::private(DecisionSource::Rules, "not_sorted")
+            RouteDecision::private(DecisionSource::Rules, NOT_SORTED)
         } else {
             combine(mode, text, local_only, opinion)
         };
