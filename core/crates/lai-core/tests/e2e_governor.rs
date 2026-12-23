@@ -106,7 +106,9 @@ async fn governor_degrades_every_consumer_and_recovers() {
     load(
         &client,
         "tiny.gguf",
-        Some(params_with(json!({"context_length": 32768, "max_tokens": 512}))),
+        Some(params_with(
+            json!({"context_length": 32768, "max_tokens": 512}),
+        )),
     )
     .await;
     ok(
@@ -123,10 +125,15 @@ async fn governor_degrades_every_consumer_and_recovers() {
     assert_eq!(g["sample_interval_ms"], 30);
     assert_eq!(g["helper_pid"], Value::Null);
     assert_eq!(g["policy"]["level"], "nominal");
-    let budget = ok(&client, "resources.snapshot", json!({})).await["snapshot"]["budget_bytes"]
-        .clone();
+    let budget =
+        ok(&client, "resources.snapshot", json!({})).await["snapshot"]["budget_bytes"].clone();
     assert_eq!(budget, json!(15 * GB));
-    let first = ok(&client, "chat.send", json!({"text": "안녕", "overrides": {"max_tokens": 40}})).await;
+    let first = ok(
+        &client,
+        "chat.send",
+        json!({"text": "안녕", "overrides": {"max_tokens": 40}}),
+    )
+    .await;
     let session = first["session_id"].clone();
     assert_eq!(first["completion_tokens"], 40);
     assert_eq!(context_limit(&client, &session).await, 24000);
@@ -155,7 +162,10 @@ async fn governor_degrades_every_consumer_and_recovers() {
         3,
     );
     let g = wait_level(&client, "constrained").await;
-    assert_eq!(g["last_transition"]["reasons"], json!(["memory_available=8%"]));
+    assert_eq!(
+        g["last_transition"]["reasons"],
+        json!(["memory_available=8%"])
+    );
     assert_eq!(g["policy"]["background_consolidation"], false);
     assert_eq!(context_limit(&client, &session).await, 12000);
     assert_eq!(screen_interval(&client).await, 120);
@@ -208,7 +218,10 @@ async fn governor_degrades_every_consumer_and_recovers() {
     assert_eq!(context_limit(&client, &session).await, 24000);
     let samples = g["samples"].as_i64().unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(governor(&client).await["samples"].as_i64().unwrap(), samples);
+    assert_eq!(
+        governor(&client).await["samples"].as_i64().unwrap(),
+        samples
+    );
     // On again: from NOMINAL, counting afresh (the trace still says CRITICAL).
     ok(
         &client,
@@ -221,7 +234,11 @@ async fn governor_degrades_every_consumer_and_recovers() {
     // ---- every change is in the audit trail; the dashboard carries the same state
     let audits = audit_types(&app).await;
     assert!(
-        audits.iter().filter(|t| *t == "resources.governor_level").count() >= 6,
+        audits
+            .iter()
+            .filter(|t| *t == "resources.governor_level")
+            .count()
+            >= 6,
         "{audits:?}"
     );
     let dash = ok(&client, "dashboard.snapshot", json!({})).await;

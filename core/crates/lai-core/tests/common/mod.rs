@@ -443,10 +443,7 @@ pub fn open_fds() -> Vec<String> {
 
 /// Open descriptors on SQLite files (`.sqlite3`, `-wal`, `-shm`): one connection holds a few.
 pub fn sqlite_fds() -> usize {
-    open_fds()
-        .iter()
-        .filter(|p| p.contains(".sqlite3"))
-        .count()
+    open_fds().iter().filter(|p| p.contains(".sqlite3")).count()
 }
 
 /// Every live (non-zombie) descendant of `root`, with its command line.

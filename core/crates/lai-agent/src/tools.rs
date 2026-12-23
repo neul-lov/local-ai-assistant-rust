@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,7 @@ use uuid::Uuid;
 use lai_application::content_safety::neutralize;
 use lai_application::memory_manager::MemoryManager;
 use lai_application::permissions::PermissionService;
+use lai_application::privacy::PRIVATE_TOOLS;
 use lai_contracts::base::Timestamp;
 use lai_contracts::browser_policy::py_repr;
 use lai_contracts::components::agent_core::{ToolErrorCode, ToolInfo, ToolOutcome};
@@ -111,9 +113,21 @@ pub struct ToolContext {
     /// handler that starts something outside the core (a Shortcut) bounds it by this, so it never
     /// keeps running after the call was reported as timed out.
     pub deadline: Option<Instant>,
+    /// Set by a handler whose result holds something from a local-only conversation.
+    private: Arc<AtomicBool>,
 }
 
 impl ToolContext {
+    /// This call's result must stay on this Mac.
+    pub fn mark_private(&self) {
+        self.private.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether any call of the task was marked by [`ToolContext::mark_private`].
+    pub fn found_private(&self) -> bool {
+        self.private.load(Ordering::SeqCst)
+    }
+
     pub fn new(
         task_id: Uuid,
         principal: Principal,
@@ -132,6 +146,7 @@ impl ToolContext {
             goal: String::new(),
             approved: None,
             deadline: None,
+            private: Arc::default(),
         }
     }
 }
@@ -193,6 +208,9 @@ pub struct ToolSpec {
     /// The result goes to the model in memory only: the agent stores a placeholder in its steps
     /// and the archive instead of the result's `text` (screen text is never written to disk).
     pub memory_only: bool,
+    /// Shows the screen or works in one of the user's accounts: a task that calls it stays on
+    /// this Mac from then on (its later model calls never go to a cloud model).
+    pub private: bool,
 }
 
 impl ToolSpec {
@@ -232,6 +250,7 @@ impl ToolSpec {
             capability: Capability::MemoryWrite,
             preflight: None,
             memory_only: false,
+            private: PRIVATE_TOOLS.contains(&name),
         }
     }
 
@@ -393,6 +412,11 @@ impl ToolRegistry {
             .unwrap_or_else(|e| e.into_inner())
             .get(name)
             .is_some_and(|s| s.memory_only)
+    }
+
+    /// Whether using `name` makes a task local-only (see [`ToolSpec::private`]).
+    pub fn is_private(&self, name: &str) -> bool {
+        self.spec(name).is_some_and(|s| s.private)
     }
 
     fn spec(&self, name: &str) -> Option<Arc<ToolSpec>> {
@@ -1327,6 +1351,9 @@ pub fn build_default_tools(registry: &ToolRegistry, memory: Arc<MemoryManager>) 
                 ..MemoryQuery::default()
             };
             let hits = memory.search(query, &ctx.principal).await?;
+            if hits.iter().any(|h| !h.memory.cloud_safe()) {
+                ctx.mark_private();
+            }
             let items: Vec<MemoryItem> = hits.iter().map(|h| item(&h.memory)).collect();
             let untrusted = items
                 .iter()
@@ -1382,6 +1409,13 @@ pub fn build_default_tools(registry: &ToolRegistry, memory: Arc<MemoryManager>) 
             let found = memory
                 .search_archive(&args.query, &ctx.principal, None, args.limit)
                 .await?;
+            // Other conversations can be searched too (a task without one of its own does).
+            if memory
+                .any_local_only(found.iter().map(|(e, _)| e.id).collect())
+                .await?
+            {
+                ctx.mark_private();
+            }
             let hits: Vec<ConversationHit> = found
                 .into_iter()
                 .map(|(e, _)| ConversationHit {
@@ -1734,15 +1768,27 @@ mod tests {
             super::unwrap_echoed_name("x", &obj(serde_json::json!({"x": {"a": 1}}))),
             Some(obj(serde_json::json!({"a": 1})))
         );
-        assert_eq!(super::unwrap_echoed_name("x", &obj(serde_json::json!({"tool": "y", "a": 1}))), None);
-        assert_eq!(super::unwrap_echoed_name("x", &obj(serde_json::json!({"x": 1}))), None);
         assert_eq!(
-            super::unwrap_echoed_name("x", &obj(serde_json::json!({"tool": "x", "arguments": {"a": 1}}))),
+            super::unwrap_echoed_name("x", &obj(serde_json::json!({"tool": "y", "a": 1}))),
+            None
+        );
+        assert_eq!(
+            super::unwrap_echoed_name("x", &obj(serde_json::json!({"x": 1}))),
+            None
+        );
+        assert_eq!(
+            super::unwrap_echoed_name(
+                "x",
+                &obj(serde_json::json!({"tool": "x", "arguments": {"a": 1}}))
+            ),
             Some(obj(serde_json::json!({"a": 1})))
         );
         let schema = obj(serde_json::json!({"properties": {"bundle_id": {}}}));
         assert_eq!(
-            super::drop_duplicates(&schema, &obj(serde_json::json!({"app": "a.b", "bundle_id": "a.b"}))),
+            super::drop_duplicates(
+                &schema,
+                &obj(serde_json::json!({"app": "a.b", "bundle_id": "a.b"}))
+            ),
             Some(obj(serde_json::json!({"bundle_id": "a.b"})))
         );
         for kept in [

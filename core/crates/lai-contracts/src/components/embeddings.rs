@@ -176,7 +176,11 @@ pub trait EmbeddingIndexStore: Send + Sync {
     ) -> crate::errors::LaiResult<bool>;
     /// Delete the vectors of every other model (after a model change). Returns rows removed.
     async fn purge_other_models(&self, keep_model: &str) -> crate::errors::LaiResult<i64>;
-    async fn save_job(&self, job: &EmbeddingReindexJob, cursor: i64) -> crate::errors::LaiResult<()>;
+    async fn save_job(
+        &self,
+        job: &EmbeddingReindexJob,
+        cursor: i64,
+    ) -> crate::errors::LaiResult<()>;
     /// The most recently started job and its cursor.
     async fn latest_job(&self) -> crate::errors::LaiResult<Option<(EmbeddingReindexJob, i64)>>;
 }

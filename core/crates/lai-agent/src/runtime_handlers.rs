@@ -5,12 +5,14 @@ use std::sync::Arc;
 
 use lai_application::automation_service::AutomationService;
 use lai_application::chat_service::ChatService;
+use lai_application::cloud_account::{CloudAccount, CONNECTED_SETTING};
 use lai_application::dispatcher::RequestRouter;
 use lai_application::expect_payload;
 use lai_application::memory::ModelMemoryGovernor;
 use lai_application::memory_manager::MemoryManager;
 use lai_application::model_service::ModelService;
 use lai_application::permissions::PermissionService;
+use lai_application::routing::HybridRouter;
 use lai_application::scheduler_service::SchedulerService;
 use lai_application::settings_service::SettingsService;
 use lai_application::tasks::TaskRegistry;
@@ -20,6 +22,7 @@ use lai_contracts::chat::ChatStore;
 use lai_contracts::components::memory::{ErasureTarget, Principal, PrincipalKind};
 use lai_contracts::components::model_runtime::{ModelCatalog, MODEL_MEMORY_HARD_CAP_BYTES};
 use lai_contracts::components::permissions::{Capability, PermissionRequest};
+use lai_contracts::components::routing::{RequestRouter as _, RouteHint, RouteTier};
 use lai_contracts::dispatch::{EventSink, HealthProvider, RequestContext};
 use lai_contracts::errors::{json_list, LaiError, LaiResult};
 use lai_contracts::ipc::{ClientEnvelope, ClientMessage, ServerEnvelope, ServerMessage};
@@ -28,7 +31,7 @@ use lai_contracts::ipc_payloads::{
     ChatSessionPayload, ChatSessionsResultPayload, DashboardSnapshotPayload, MemoryClearedPayload,
     MemoryStatsPayload, ModelEstimateResultPayload, ModelListResultPayload, ModelRegisteredPayload,
     ModelStatusPayload, PermissionsListResultPayload, PowerAckPayload, PowerEvent, RemovedPayload,
-    ResourcesSnapshotPayload, SettingsValuesPayload, TaskCancelResultPayload,
+    ResourcesSnapshotPayload, RoutingStatusPayload, SettingsValuesPayload, TaskCancelResultPayload,
     TasksListResultPayload,
 };
 use lai_contracts::json_map;
@@ -37,8 +40,8 @@ use uuid::Uuid;
 
 use crate::agent::AgentService;
 use crate::chat_tools::ChatTools;
-use crate::phase3_handlers::Phase3Handlers;
 use crate::handler_util::{register_plain, register_streaming};
+use crate::phase3_handlers::Phase3Handlers;
 
 /// Constructor arguments of [`RuntimeHandlers`] (Python keyword arguments).
 pub struct RuntimeHandlersConfig {
@@ -58,6 +61,8 @@ pub struct RuntimeHandlersConfig {
     /// Phase 7: suspended on `system.power(sleep)` and woken on `wake`.
     pub scheduler: Option<SchedulerService>,
     pub automation: Option<AutomationService>,
+    pub router: Arc<HybridRouter>,
+    pub cloud_account: Arc<CloudAccount>,
 }
 
 pub struct RuntimeHandlers {
@@ -76,6 +81,8 @@ pub struct RuntimeHandlers {
     agent: Option<AgentService>,
     scheduler: Option<SchedulerService>,
     automation: Option<AutomationService>,
+    router: Arc<HybridRouter>,
+    cloud_account: Arc<CloudAccount>,
     /// Tools in the normal chat (web search, apps, UI control), when the agent is available.
     chat_tools: Option<Arc<ChatTools>>,
 }
@@ -153,6 +160,8 @@ impl RuntimeHandlers {
             agent: config.agent,
             scheduler: config.scheduler,
             automation: config.automation,
+            router: config.router,
+            cloud_account: config.cloud_account,
             chat_tools,
         }
     }
@@ -185,6 +194,10 @@ impl RuntimeHandlers {
             "system.power" => power,
             "chat.sessions" => chat_sessions,
             "chat.rename_session" => chat_rename_session,
+            "chat.set_local_only" => chat_set_local_only,
+            "chat.presence" => chat_presence,
+            "routing.status" => routing_status,
+            "routing.set_key" => routing_set_key,
         });
         Ok(())
     }
@@ -379,20 +392,37 @@ impl RuntimeHandlers {
         let p = expect_payload!(request, ClientMessage::ChatSend)?;
         let request_id = request.request_id;
         let mut tool_run = None;
+        let session = self.chat.session(p.session_id).await?;
+        let session_id = session.id;
         // Keep the conversation marked in use for the whole request (tool run included), so a
         // "new chat" meanwhile does not hand the same blank conversation out again.
-        let _hold = p.session_id.map(|id| self.chat.hold(id));
-        if let Some(chat_tools) = self.chat_tools.as_ref().filter(|c| c.enabled(p.use_tools)) {
+        let _hold = self.chat.hold(session_id);
+        // An on-demand local model serves the whole turn: tool check, tools and reply.
+        let work = self.router.work();
+        // Judged before any model sees the text: a private message marks its conversation here.
+        let decision = self
+            .chat
+            .decide(&session, &p.text, p.local_only == Some(true))
+            .await?;
+        let chat_tools = self
+            .chat_tools
+            .as_ref()
+            .filter(|c| c.enabled(p.use_tools) && decision.target != RouteTier::TinyLocal);
+        if let Some(chat_tools) = chat_tools {
             let (session, history) = self
                 .chat
-                .history(p.session_id, 8)
+                .history(Some(session_id), 8)
                 .await
                 .unwrap_or((None, Vec::new()));
-            let session_id = p.session_id.or(session.map(|s| s.id));
-            let _tool_hold = session_id
-                .filter(|_| p.session_id.is_none())
-                .map(|id| self.chat.hold(id));
-            match chat_tools.route(&history, &p.text, &ctx.client_name).await {
+            // Asked again with the turns in hand: another message may have added private ones.
+            let mut hint = decision.hint();
+            if session.is_none_or(|s| s.local_only) {
+                hint = RouteHint::default();
+            }
+            match chat_tools
+                .route(&history, &p.text, &ctx.client_name, hint)
+                .await
+            {
                 Ok(true) => {
                     let (on_step, on_task) = Phase3Handlers::publishers(request_id, events.clone());
                     match chat_tools
@@ -402,6 +432,8 @@ impl RuntimeHandlers {
                             &p.text,
                             &ctx.client_name,
                             request_id,
+                            hint,
+                            work.clone(),
                             on_step,
                             on_task,
                         )
@@ -434,14 +466,15 @@ impl RuntimeHandlers {
         let known = tool_run.as_ref().and_then(|r| r.reply.clone());
         let mut reply = if let Some(known) = known {
             self.chat
-                .send_known(p.session_id, &p.text, &known, on_delta)
+                .send_known(Some(session_id), &p.text, &known, on_delta)
                 .await?
         } else {
             self.chat
                 .send_with_results(
-                    p.session_id,
+                    Some(session_id),
                     &p.text,
                     tool_run.as_ref().map(|r| r.results.as_str()),
+                    Some(decision),
                     p.overrides,
                     &ctx.client_name,
                     Some(request_id),
@@ -450,6 +483,7 @@ impl RuntimeHandlers {
                 .await?
         };
         reply.tool_task_id = tool_run.map(|r| r.task.id);
+        drop(work);
         Ok(ServerEnvelope::response(
             request_id,
             ServerMessage::ChatReply(reply),
@@ -506,6 +540,73 @@ impl RuntimeHandlers {
             request.request_id,
             ServerMessage::ChatSession(ChatSessionPayload { session }),
         ))
+    }
+
+    /// The user keeps a conversation on this Mac. There is no way back: what was said stays.
+    pub async fn chat_set_local_only(
+        &self,
+        request: &ClientEnvelope,
+        _ctx: &RequestContext,
+    ) -> LaiResult<ServerEnvelope> {
+        let p = expect_payload!(request, ClientMessage::ChatSetLocalOnly)?;
+        let session = self.chat.mark_local_only(p.session_id).await?;
+        Ok(ServerEnvelope::response(
+            request.request_id,
+            ServerMessage::ChatSession(ChatSessionPayload { session }),
+        ))
+    }
+
+    // ------------------------------------------------------------------ routing
+
+    async fn routing(&self, request_id: Uuid) -> ServerEnvelope {
+        ServerEnvelope::response(
+            request_id,
+            ServerMessage::RoutingStatusResult(RoutingStatusPayload {
+                status: self.router.status().await,
+            }),
+        )
+    }
+
+    pub async fn routing_status(
+        &self,
+        request: &ClientEnvelope,
+        _ctx: &RequestContext,
+    ) -> LaiResult<ServerEnvelope> {
+        expect_payload!(request, ClientMessage::RoutingStatus)?;
+        Ok(self.routing(request.request_id).await)
+    }
+
+    /// Save (or, without a key, remove) a cloud provider's key. It goes to the Keychain only.
+    pub async fn routing_set_key(
+        &self,
+        request: &ClientEnvelope,
+        ctx: &RequestContext,
+    ) -> LaiResult<ServerEnvelope> {
+        let p = expect_payload!(request, ClientMessage::RoutingSetKey)?;
+        let saved = p.key.as_deref().is_some_and(|k| !k.trim().is_empty());
+        let connected = self.cloud_account.set_key(&p.provider, p.key).await?;
+        // Also makes the router forget earlier failures.
+        self.settings
+            .update(json_map! {CONNECTED_SETTING => connected}, &ctx.client_name)
+            .await?;
+        self.audit
+            .record(
+                AuditEvent::new("routing.set_key", &ctx.client_name, AuditOutcome::Success)
+                    .with_request(Some(request.request_id))
+                    .with_details(json_map! {"provider" => p.provider, "saved" => saved}),
+            )
+            .await?;
+        Ok(self.routing(request.request_id).await)
+    }
+
+    pub async fn chat_presence(
+        &self,
+        request: &ClientEnvelope,
+        _ctx: &RequestContext,
+    ) -> LaiResult<ServerEnvelope> {
+        let p = expect_payload!(request, ClientMessage::ChatPresence)?;
+        self.router.chat_presence(p.open).await;
+        Ok(self.routing(request.request_id).await)
     }
 
     // ------------------------------------------------------------------ settings
@@ -695,6 +796,7 @@ impl RuntimeHandlers {
                 approvals: self.permissions.pending(),
                 health,
                 suspended: self.models.suspended(),
+                routing: Some(self.router.status().await),
                 generated_at: utc_now(),
             }),
         ))
@@ -764,7 +866,7 @@ impl RuntimeHandlers {
         let p = expect_payload!(request, ClientMessage::Power)?;
         let mut cancelled = 0;
         if p.event == PowerEvent::Sleep {
-            cancelled = self.models.suspend().await;
+            cancelled = self.models.suspend().await + self.router.cancel_cloud() as i64;
             if let Some(automation) = &self.automation {
                 automation.on_sleep();
             }

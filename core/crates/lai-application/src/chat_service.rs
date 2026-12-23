@@ -6,6 +6,10 @@
 //! is past the urgent threshold, reply, then schedule background consolidation when it is past the
 //! prepare threshold. Messages are archived (immutable) in the same transaction as the transcript
 //! row.
+//!
+//! Hybrid routing: every turn is judged first ([`ChatModels::decide`]). A private one marks its
+//! conversation local-only *before* any model sees it, and so does screen text in the prompt. The
+//! mark stays, so the private turn is never part of a later cloud prompt.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -23,6 +27,7 @@ use lai_contracts::components::memory::{ErasureTarget, Principal, PrincipalKind}
 use lai_contracts::components::model_runtime::{
     ChatMessage, ChunkStream, FinishReason, GenerationChunk, SamplingOverrides,
 };
+use lai_contracts::components::routing::{DecisionSource, RouteDecision, RouteHint, RouteTaken};
 use lai_contracts::errors::{LaiError, LaiResult};
 use lai_contracts::ipc_payloads::ChatReplyPayload;
 use lai_contracts::text_search::py_isspace;
@@ -30,7 +35,6 @@ use lai_contracts::text_search::py_isspace;
 use crate::consolidation::ConsolidationService;
 use crate::context_manager::{BuildOptions, ContextManager, ContextPlan, SYSTEM_PROMPT};
 use crate::memory_manager::MemoryManager;
-use crate::model_service::ModelService;
 use crate::util::{round_to, truncate_chars};
 
 pub const HISTORY_LIMIT: i64 = 200;
@@ -47,28 +51,29 @@ fn retention_principal() -> Principal {
 /// A setting read on every use (`memory.persist_chat`, `memory.auto_consolidate`).
 pub type FlagSource = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// What the chat needs from the Model Runtime (implemented by [`ModelService`]; tests substitute a
-/// model that records the prompt it was given).
-#[async_trait]
-pub trait ChatModels: Send + Sync {
-    /// Id of the model in the status (`ModelService.status().model.id`), if any.
-    fn status_model_id(&self) -> Option<String>;
-    async fn generate(
-        &self,
-        messages: Vec<ChatMessage>,
-        overrides: Option<SamplingOverrides>,
-        actor: &str,
-        request_id: Option<Uuid>,
-        title: &str,
-    ) -> LaiResult<ChunkStream>;
+/// A reply being generated.
+pub struct ChatGeneration {
+    pub stream: ChunkStream,
+    /// The model answering. It changes when a local model takes over; read it after the stream.
+    pub route: Arc<Mutex<RouteTaken>>,
 }
 
+/// What the chat needs from the models (implemented by [`crate::routing::HybridRouter`]; tests
+/// substitute a model that records the prompt it was given).
 #[async_trait]
-impl ChatModels for ModelService {
-    fn status_model_id(&self) -> Option<String> {
-        self.status().model.map(|m| m.id)
+pub trait ChatModels: Send + Sync {
+    /// How this message is routed. Without a router everything stays on this Mac.
+    async fn decide(&self, _text: &str, _local_only: bool) -> RouteDecision {
+        RouteDecision::private(DecisionSource::Rules, "no_router")
     }
-
+    /// Fails when no model could answer, before anything of the turn is stored.
+    async fn check(&self, _hint: RouteHint) -> LaiResult<()> {
+        Ok(())
+    }
+    /// A title for a chat that begins with this message (`None`: leave it untitled).
+    async fn title(&self, _user_text: &str) -> Option<String> {
+        None
+    }
     async fn generate(
         &self,
         messages: Vec<ChatMessage>,
@@ -76,9 +81,8 @@ impl ChatModels for ModelService {
         actor: &str,
         request_id: Option<Uuid>,
         title: &str,
-    ) -> LaiResult<ChunkStream> {
-        ModelService::generate(self, messages, overrides, actor, request_id, title, None).await
-    }
+        hint: RouteHint,
+    ) -> LaiResult<ChatGeneration>;
 }
 
 pub struct ChatService {
@@ -236,10 +240,12 @@ impl ChatService {
     }
 
     /// Nothing in it yet: no saved message, no turn kept only in memory, no request in flight,
-    /// no title the user gave it, and nothing else (agent task, archived event, memory) about it.
+    /// no title the user gave it, not kept on this Mac by them, and nothing else (agent task,
+    /// archived event, memory) about it.
     async fn is_blank(&self, session: &ChatSessionInfo) -> LaiResult<bool> {
         let cheap = session.message_count == 0
             && session.title.is_none()
+            && !session.local_only
             && !self
                 .unsaved
                 .lock()
@@ -314,7 +320,8 @@ impl ChatService {
         }
     }
 
-    async fn session(&self, session_id: Option<Uuid>) -> LaiResult<ChatSessionInfo> {
+    /// The conversation a request is for (the latest, or a new one, when it names none).
+    pub async fn session(&self, session_id: Option<Uuid>) -> LaiResult<ChatSessionInfo> {
         if let Some(session_id) = session_id {
             return self
                 .store
@@ -397,6 +404,44 @@ impl ChatService {
             .ok_or_else(|| session_not_found(session_id))
     }
 
+    /// Keep a conversation on this Mac from now on.
+    pub async fn mark_local_only(&self, session_id: Uuid) -> LaiResult<ChatSessionInfo> {
+        self.store.mark_local_only(session_id).await?;
+        self.session(Some(session_id)).await
+    }
+
+    /// Judge a message, and mark its conversation local-only when it is private. Nothing of the
+    /// message may reach a model before this returned.
+    pub async fn decide(
+        &self,
+        session: &ChatSessionInfo,
+        text: &str,
+        local_only: bool,
+    ) -> LaiResult<RouteDecision> {
+        let decision = self
+            .models
+            .decide(text, local_only || session.local_only)
+            .await;
+        if decision.is_private() && !session.local_only {
+            self.store.mark_local_only(session.id).await?;
+        }
+        Ok(decision)
+    }
+
+    /// `decision`, or the private one when the conversation became local-only since it was made
+    /// (a tool run read the screen, the user marked it).
+    async fn still_valid(
+        &self,
+        session: &ChatSessionInfo,
+        decision: RouteDecision,
+    ) -> RouteDecision {
+        if session.local_only && !decision.is_private() {
+            RouteDecision::private(DecisionSource::LocalOnly, "conversation_local_only")
+        } else {
+            decision
+        }
+    }
+
     pub async fn history(
         &self,
         session_id: Option<Uuid>,
@@ -427,6 +472,7 @@ impl ChatService {
         text: &str,
         reserve: Option<i64>,
         live: Option<Vec<lai_contracts::components::context::LiveItem>>,
+        for_cloud: bool,
     ) -> LaiResult<ContextPlan> {
         self.context
             .build_with(
@@ -435,6 +481,7 @@ impl ChatService {
                 BuildOptions {
                     reserve,
                     live,
+                    for_cloud,
                     ..BuildOptions::default()
                 },
             )
@@ -446,8 +493,11 @@ impl ChatService {
         session_id: Uuid,
         text: &str,
         reserve: Option<i64>,
+        for_cloud: bool,
     ) -> LaiResult<ContextPlan> {
-        let mut plan = self.build(session_id, text, reserve, None).await?;
+        let mut plan = self
+            .build(session_id, text, reserve, None, for_cloud)
+            .await?;
         if matches!(plan.status.level, ContextLevel::Urgent | ContextLevel::Over) {
             // Never wait for the limit: consolidate before this reply. A failed run changes nothing
             // (the old context stays live), so the reply goes ahead while the context still fits.
@@ -463,7 +513,9 @@ impl ChatService {
                 }
             };
             if report.is_some() {
-                plan = self.build(session_id, text, reserve, None).await?;
+                plan = self
+                    .build(session_id, text, reserve, None, for_cloud)
+                    .await?;
             }
         }
         let mut live = plan.live.clone();
@@ -478,7 +530,7 @@ impl ChatService {
                 live.remove(0);
             }
             plan = self
-                .build(session_id, text, reserve, Some(live.clone()))
+                .build(session_id, text, reserve, Some(live.clone()), for_cloud)
                 .await?;
             log::warn!("context.window_trimmed kept_messages={}", live.len());
         }
@@ -506,8 +558,10 @@ impl ChatService {
         F: FnMut(Uuid, i64, String) -> Fut + Send,
         Fut: Future<Output = LaiResult<()>> + Send,
     {
-        self.send_with_results(session_id, text, None, overrides, actor, request_id, on_delta)
-            .await
+        self.send_with_results(
+            session_id, text, None, None, overrides, actor, request_id, on_delta,
+        )
+        .await
     }
 
     /// A turn whose reply the app already knows: stored and sent like any other, without the model.
@@ -525,9 +579,11 @@ impl ChatService {
         let started = Instant::now();
         let session = self.session(session_id).await?;
         let _hold = self.hold(session.id);
+        let first_turn = session.title.is_none() && session.message_count == 0;
+        let persist = (self.persist)();
         let mut message_id = None;
         let mut tokens = vec![0, 0];
-        if (self.persist)() {
+        if persist {
             // As in `send_with_results`: nothing is counted twice, and a stored turn needs its size.
             tokens = self
                 .context
@@ -544,9 +600,17 @@ impl ChatService {
                 .await?;
             let record = self
                 .store
-                .append(session.id, ChatRole::Assistant, reply.to_string(), tokens[1])
+                .append(
+                    session.id,
+                    ChatRole::Assistant,
+                    reply.to_string(),
+                    tokens[1],
+                )
                 .await?;
             message_id = Some(record.id);
+            if first_turn && !reply.is_empty() {
+                self.name_session(session.id, text);
+            }
         } else {
             keep_unsaved(&self.unsaved, session.id, text, reply);
         }
@@ -558,21 +622,24 @@ impl ChatService {
             finish_reason: FinishReason::Stop,
             prompt_tokens: 0,
             completion_tokens: tokens[1],
-            model_id: self.models.status_model_id().unwrap_or_default(),
+            model_id: String::new(),
             duration_ms: round_to(started.elapsed().as_secs_f64() * 1000.0, 3),
             tool_task_id: None,
+            route: None,
         })
     }
 
     /// `send`, with `tool_results` (what tools found for this message, untrusted) shown to the
     /// model after the user's text. Only the user's text is stored as their message; the results
-    /// count against the context budget of this reply.
+    /// count against the context budget of this reply. `decision` is the message's routing when the
+    /// caller already asked for it ([`ChatService::decide`]); it is made here otherwise.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_with_results<F, Fut>(
         &self,
         session_id: Option<Uuid>,
         text: &str,
         tool_results: Option<&str>,
+        decision: Option<RouteDecision>,
         overrides: Option<SamplingOverrides>,
         actor: &str,
         request_id: Option<Uuid>,
@@ -588,6 +655,13 @@ impl ChatService {
         };
         let session = self.session(session_id).await?;
         let _hold = self.hold(session.id);
+        let decision = match decision {
+            Some(decision) => self.still_valid(&session, decision).await,
+            None => self.decide(&session, text, false).await?,
+        };
+        let mut hint = decision.hint();
+        self.models.check(hint).await?;
+        let first_turn = session.title.is_none() && session.message_count == 0;
         let persist = (self.persist)();
         // The generation reserve is this request's max_tokens when it sets one.
         let reserve = overrides
@@ -600,7 +674,21 @@ impl ChatService {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&session.id);
-            let made = self.plan(session.id, &model_text, reserve).await?;
+            let made = self
+                .plan(session.id, &model_text, reserve, !hint.is_private())
+                .await?;
+            if made.screen_capture.is_some() {
+                if !hint.is_private() {
+                    // Screen text is in the prompt: this turn, and the conversation from here on,
+                    // stays on this Mac.
+                    self.store.mark_local_only(session.id).await?;
+                    hint = RouteHint::default();
+                    self.models.check(hint).await?;
+                }
+                // Screen text is never small talk, even in a conversation that is already
+                // local-only.
+                hint = hint.without_tiny();
+            }
             let messages = made.messages.clone();
             plan = Some(made);
             let user_tokens = self
@@ -614,6 +702,10 @@ impl ChatService {
             self.store
                 .append(session.id, ChatRole::User, text.to_string(), user_tokens)
                 .await?;
+            if first_turn {
+                // Now, not after the reply: a large local model may take minutes for that.
+                self.name_session(session.id, text);
+            }
             messages
         } else {
             // Nothing is stored for this turn, so there is no lifecycle to manage. The model still
@@ -634,7 +726,14 @@ impl ChatService {
             );
             self.fit_unsaved(earlier, &model_text, reserve).await?
         };
-        let model_id = self.models.status_model_id();
+        // Another message of this conversation may have made it local-only while this prompt was
+        // built, and be part of the prompt. It marks before it stores, so looking again now is
+        // enough.
+        if !hint.is_private() && self.session(Some(session.id)).await?.local_only {
+            hint = RouteHint::default();
+            self.models.check(hint).await?;
+        }
+        let mut route: Option<RouteTaken> = None;
         let started = Instant::now();
         let mut partial = Partial {
             store: self.store.clone(),
@@ -647,10 +746,12 @@ impl ChatService {
         };
         let title = format!("Reply: {}", truncate_chars(text, 60));
         let streamed: LaiResult<Option<GenerationChunk>> = async {
-            let mut chunks = self
+            let generation = self
                 .models
-                .generate(messages, overrides, actor, request_id, &title)
+                .generate(messages, overrides, actor, request_id, &title, hint)
                 .await?;
+            let taken = generation.route.clone();
+            let mut chunks = generation.stream;
             // The screen capture's text is only consumed once the model actually answered
             // (first output, or completion): a generation that fails before producing anything
             // leaves the capture for the next try (P5-L2).
@@ -664,6 +765,7 @@ impl ChatService {
                     screen_marked = true;
                 }
                 if chunk.finished {
+                    route = Some(taken.lock().unwrap_or_else(|e| e.into_inner()).clone());
                     return Ok(Some(chunk));
                 }
                 partial.pieces.push(chunk.text.clone());
@@ -729,9 +831,24 @@ impl ChatService {
             finish_reason: final_chunk.finish_reason.unwrap_or(FinishReason::Stop),
             prompt_tokens: final_chunk.prompt_tokens.unwrap_or(0),
             completion_tokens,
-            model_id: model_id.unwrap_or_default(),
+            model_id: route.as_ref().map_or(String::new(), |r| r.model_id.clone()),
             duration_ms: round_to(started.elapsed().as_secs_f64() * 1000.0, 3),
             tool_task_id: None,
+            route,
         })
+    }
+
+    /// Give a new conversation a title in the background (never one the user typed over).
+    fn name_session(&self, session_id: Uuid, text: &str) {
+        let (models, store) = (self.models.clone(), self.store.clone());
+        let text = text.to_string();
+        tokio::spawn(async move {
+            let Some(title) = models.title(&text).await else {
+                return;
+            };
+            if let Err(err) = store.set_auto_title(session_id, title).await {
+                log::warn!("chat.title_not_saved error={}", err.message);
+            }
+        });
     }
 }

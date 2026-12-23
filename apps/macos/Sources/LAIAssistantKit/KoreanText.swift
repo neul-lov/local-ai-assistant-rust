@@ -5,6 +5,7 @@ enum KoreanText {
     /// Interface text, by its English (`L(...)`).
     static let table: [String: String] = [
         "Low": "낮음",
+        "Very low": "매우 낮음",
         "Medium": "보통",
         "High": "높음",
         "(try again)": "(다시 시도)",
@@ -136,7 +137,6 @@ enum KoreanText {
         "Send": "보내기",
         "Waiting for the core…": "코어를 기다리는 중…",
         "The AI engine is off": "AI 엔진이 꺼져 있습니다",
-        "Load a model to start chatting": "대화를 시작하려면 모델을 불러오세요",
         "Message the assistant": "어시스턴트에게 메시지 보내기",
         "New chat": "새 대화",
         "Agent tasks": "에이전트 작업",
@@ -164,9 +164,6 @@ enum KoreanText {
         "stopped": "중지됨",
         "length limit": "길이 제한",
         "{1} tokens · {2} tok/s": "{1} 토큰 · {2} tok/s",
-        "Everything runs on this Mac. Models stay loaded in the background when this window closes.":
-            "모든 것이 이 Mac에서 실행됩니다. 이 창을 닫아도 모델은 백그라운드에 남아 있습니다.",
-        "Pick a model from the menu above.": "위 메뉴에서 모델을 고르세요.",
         "No model found. Put a GGUF file or MLX model folder in {1}, or add one in Settings › Model.":
             "모델이 없습니다. GGUF 파일이나 MLX 모델 폴더를 {1}에 넣거나 설정 › 모델에서 추가하세요.",
         "the models folder": "모델 폴더",
@@ -711,6 +708,66 @@ enum KoreanText {
         "Open dashboard": "대시보드 열기",
         "The core sent an unexpected sign-in address; nothing was opened.":
             "코어가 예상하지 못한 로그인 주소를 보내 아무것도 열지 않았습니다.",
+        "Another OpenAI-compatible server": "다른 OpenAI 호환 서버",
+        "Cloud": "클라우드",
+        "Small local model": "로컬 소형 모델",
+        "Large local model": "로컬 대형 모델",
+        "the cloud model could not be reached": "클라우드 모델에 연결할 수 없습니다",
+        "the cloud model took too long": "클라우드 모델의 응답이 너무 늦습니다",
+        "the cloud model's free limit is used up": "클라우드 모델의 무료 한도를 다 썼습니다",
+        "the message was too long for the cloud model's free plan": "클라우드 모델의 무료 요금제에는 메시지가 너무 깁니다",
+        "the cloud provider has a problem": "클라우드 제공자에 문제가 있습니다",
+        "the cloud provider refused the API key": "클라우드 제공자가 API 키를 거부했습니다",
+        "the cloud provider refused the request": "클라우드 제공자가 요청을 거부했습니다",
+        "the cloud model's answer broke off": "클라우드 모델의 답변이 끊겼습니다",
+        "Only models on this Mac": "이 Mac의 모델만",
+        "Cloud first": "클라우드 우선",
+        "No cloud model set up: models on this Mac answer": "클라우드 모델 설정 안 됨: 이 Mac의 모델이 답합니다",
+        "Stays on this Mac": "이 Mac에만 남음",
+        "Keep on this Mac": "이 Mac에서만",
+        "This chat never goes to a cloud model. Start a new chat to use the cloud again.":
+            "이 대화는 클라우드 모델로 보내지 않습니다. 클라우드를 다시 쓰려면 새 대화를 시작하세요.",
+        "From now on this chat never goes to a cloud model. This cannot be taken back.":
+            "이제부터 이 대화를 클라우드 모델로 보내지 않습니다. 되돌릴 수 없습니다.",
+        "Answered on this Mac: {1}": "이 Mac에서 답함: {1}",
+        "Answered by {1}": "{1}이(가) 답함",
+        "Where answers come from": "답변하는 곳",
+        "Mode": "모드",
+        "Cloud, and a small local model for small talk": "클라우드, 가벼운 대화는 로컬 소형 모델",
+        "Anything about your screen, accounts, passwords, mail, calendar, contacts, health or money is answered on this Mac in every mode, and so is the rest of that chat.":
+            "화면, 계정, 비밀번호, 메일, 캘린더, 연락처, 건강, 돈에 관한 내용과 그 뒤의 대화는 어느 모드에서나 이 Mac에서만 답합니다.",
+        "Last answer": "마지막 답변",
+        "Cloud model": "클라우드 모델",
+        "Local models": "로컬 모델",
+        "Small model (sorts requests, names chats)": "소형 모델 (요청 분류, 대화 제목)",
+        "Free the small model after": "소형 모델을 내리는 시간",
+        "Large model": "대형 모델",
+        "Free the large model after its answer": "답변 후 대형 모델을 내리는 시간",
+        "Free a model you loaded yourself after": "직접 불러온 모델을 내리는 시간",
+        "Name chats automatically": "대화 제목 자동으로 짓기",
+        "Address (e.g. https://example.com/v1)": "주소 (예: https://example.com/v1)",
+        "Model name (empty: the suggested free model)": "모델 이름 (비워 두면 추천 무료 모델)",
+        "Wait for the cloud at most": "클라우드를 기다리는 최대 시간",
+        "What you write in a chat that is not private leaves this Mac and goes to this provider. On free plans it may be used to improve the provider's products.":
+            "비공개가 아닌 대화에 쓴 내용은 이 Mac을 떠나 이 제공자에게 전송됩니다. 무료 요금제에서는 제공자의 제품 개선에 쓰일 수 있습니다.",
+        "API key": "API 키",
+        "Get a key…": "키 발급…",
+        "Kept only in your Keychain, never shown again.": "키체인에만 보관하며 다시 표시하지 않습니다.",
+        "The startup model": "시작 모델",
+        "not set up": "설정 안 됨",
+        "needs an API key": "API 키 필요",
+        "not reachable now": "지금은 연결 안 됨",
+        "not in memory": "메모리에 없음",
+        " min": "분",
+        "Set up a cloud or local model in Settings to start chatting": "대화를 시작하려면 설정에서 클라우드 또는 로컬 모델을 설정하세요",
+        "Cloud: {1}": "클라우드: {1}",
+        "Loads when needed": "필요할 때 불러옴",
+        "Everything runs on this Mac. Models are loaded when they are needed and leave the memory afterwards.":
+            "모든 작업이 이 Mac에서 실행됩니다. 모델은 필요할 때 불러오고 끝나면 메모리에서 내립니다.",
+        "A cloud model answers, so nothing large is loaded here. Anything about your screen, accounts or passwords stays on this Mac.":
+            "클라우드 모델이 답하므로 여기에는 큰 모델을 불러오지 않습니다. 화면, 계정, 비밀번호에 관한 내용은 이 Mac에만 남습니다.",
+        "Pick a model from the menu above, or set up a cloud model in Settings › Model.":
+            "위 메뉴에서 모델을 고르거나 설정 › 모델에서 클라우드 모델을 설정하세요.",
     ]
 
     /// Text the core writes in English (`coreText`): exact, or a pattern with `{1}` places.
@@ -808,6 +865,16 @@ enum KoreanText {
         "Not on this Mac. Place {1} from {2} (about {3}) in the models folder, or register the file as a custom path.":
             "이 Mac에 없습니다. {2}의 {1}(약 {3})을 모델 폴더에 넣거나, 그 파일을 직접 추가하세요.",
         "request cancelled by client": "요청이 취소되었습니다",
+        "this request is private and stays on this Mac, but no local model is set up; choose one in Settings › Model":
+            "비공개 요청이라 이 Mac에서만 답할 수 있는데 설정된 로컬 모델이 없습니다. 설정 › 모델에서 로컬 모델을 고르세요.",
+        "this Mac is under heavy load, so no large model was loaded; try again when it has calmed down":
+            "이 Mac의 부하가 높아 대형 모델을 불러오지 않았습니다. 부하가 줄어든 뒤 다시 시도하세요.",
+        "the cloud model did not answer in time": "클라우드 모델이 제시간에 답하지 않았습니다.",
+        "the cloud model's free limit is used up for now": "클라우드 모델의 무료 한도를 지금은 다 썼습니다.",
+        "the request is too large for the cloud model's plan": "요청이 클라우드 모델 요금제의 한도보다 큽니다.",
+        "that does not look like an API key": "API 키 형식이 아닙니다.",
+        "set the custom provider's address before its key": "키를 저장하기 전에 직접 추가한 제공자의 주소를 먼저 설정하세요.",
+        "no model is loaded": "불러온 모델이 없습니다.",
     ]
 
     /// State words from the wire, with spaces (`stateText`).
@@ -904,7 +971,6 @@ enum KoreanText {
         "ui.show_notifications": "어시스턴트의 알림을 표시합니다.",
         "memory.context_token_budget": "활성 컨텍스트의 토큰 한도입니다 (100 000이나 모델의 컨텍스트 길이를 넘지 않음).",
         "scheduler.enabled": "백그라운드 스케줄러가 예약 작업을 실행하도록 허용합니다.",
-        "model.default_id": "시작할 때 모델 불러오기가 켜져 있으면 이 모델을 불러옵니다.",
         "model.load_on_startup": "코어가 시작될 때 시작 모델을 불러옵니다.",
         "inference.temperature": "샘플링 온도입니다.",
         "inference.top_p": "누적 확률(top-p) 샘플링입니다.",
@@ -912,7 +978,7 @@ enum KoreanText {
         "inference.context_length": "모델을 불러올 때 할당하는 컨텍스트 크기(토큰)입니다.",
         "inference.max_response_length": "답변 하나에서 생성하는 최대 토큰 수입니다.",
         "inference.effort":
-            "낮음과 보통에서는 단계 사이에 GPU와 CPU를 쉬게 하므로 컴퓨팅 자원을 덜 쓰고 답변이 느려집니다. 답변의 품질은 같습니다. 실행 중인 답변에도 바로 적용됩니다.",
+            "이 Mac의 큰 모델이 얼마나 힘껏 작동하는지입니다. 높음보다 낮으면 단계 사이에 GPU와 CPU를 쉬게 하므로 컴퓨팅 자원을 덜 쓰고 답변이 느려집니다. 답변의 품질은 같습니다. 실행 중인 답변에도 바로 적용됩니다.",
         "inference.llama_cpp.gpu_layers": "GPU에 맡길 레이어 수입니다. 다음에 불러올 때 적용됩니다.",
         "inference.llama_cpp.batch_size": "한 번에 처리하는 프롬프트 토큰 수입니다. 다음에 불러올 때 적용됩니다.",
         "inference.llama_cpp.threads": "CPU 스레드 수입니다. 다음에 불러올 때 적용됩니다.",
@@ -969,6 +1035,18 @@ enum KoreanText {
         "browser.navigation_retries":
             "네트워크 오류나 시간 초과로 열지 못한 페이지를 다시 여는 횟수입니다. 단순 페이지 열기만 다시 시도하며 양식 제출, 클릭, 방문 기록 이동은 다시 시도하지 않습니다.",
         "ui.approval_disconnect_grace_seconds": "승인을 표시할 앱 창이 이 시간 동안 연결되지 않으면 대기 중인 승인이 거부됩니다.",
+        "routing.mode": "답변할 모델을 고르는 방식입니다. 비공개 요청은 어느 모드에서나 이 Mac에 남습니다.",
+        "routing.cloud_provider": "OpenAI 호환 클라우드 제공자입니다. 제공자마다 키가 따로 있으며 키체인에만 보관합니다.",
+        "routing.cloud_base_url": "직접 추가한 제공자의 주소입니다. https여야 하며, 이 Mac의 서버는 http도 됩니다.",
+        "routing.cloud_model": "클라우드에서 쓸 모델 이름입니다. 비워 두면 추천 무료 모델을 씁니다.",
+        "routing.cloud_timeout_seconds": "이 시간 안에 답이 시작되지 않으면 이 Mac의 모델이 답합니다.",
+        "routing.router_model_id": "요청을 분류하고 대화 제목을 짓는 소형 모델입니다 (메모리 1.2 GB 이하). 없으면 고정 규칙만 쓰고 제목을 짓지 않습니다.",
+        "routing.router_idle_minutes": "이 시간 동안 쓰지 않으면 소형 모델도 메모리에서 내립니다. 대화 창을 닫으면 바로 내립니다.",
+        "routing.worker_model_id": "비공개 요청과 클라우드가 답하지 못한 요청에 쓰는 로컬 모델입니다. 필요할 때만 불러옵니다.",
+        "routing.worker_idle_seconds": "답변이 끝난 뒤 대형 모델을 메모리에 두는 시간입니다 (0 = 바로 내림).",
+        "routing.loaded_idle_minutes": "메뉴에서 직접 불러온 모델을 쓰지 않을 때 내리는 시간입니다 (0 = 직접 내릴 때까지 유지).",
+        "routing.auto_titles": "소형 모델이 새 대화의 제목을 짓습니다.",
+        "model.default_id": "이 Mac에서 답할 때 쓰는 기본 로컬 모델입니다. 시작할 때 모델 불러오기가 켜져 있으면 시작할 때도 불러옵니다.",
     ]
 
     /// What an agent tool does, by its name (`toolText`).

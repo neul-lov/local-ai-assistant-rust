@@ -110,7 +110,7 @@ const MEMORY_COLS: &str =
     "m.id, m.uid, m.kind, m.subject, m.predicate, m.object, m.content, m.status, \
     m.verification, m.sensitivity, m.confidence, m.importance, m.version, m.session_id, m.task_id, \
     (SELECT s.uid FROM memories s WHERE s.id = m.superseded_by), m.created_by, m.created_at, \
-    m.updated_at, m.valid_until, m.last_accessed_at, m.access_count";
+    m.updated_at, m.valid_until, m.last_accessed_at, m.access_count, m.local_only";
 
 struct MemoryRow {
     id: i64,
@@ -135,6 +135,7 @@ struct MemoryRow {
     valid_until: Option<String>,
     last_accessed_at: Option<String>,
     access_count: i64,
+    local_only: bool,
 }
 
 fn memory_row(r: &Row<'_>) -> rusqlite::Result<MemoryRow> {
@@ -161,6 +162,7 @@ fn memory_row(r: &Row<'_>) -> rusqlite::Result<MemoryRow> {
         valid_until: r.get(19)?,
         last_accessed_at: r.get(20)?,
         access_count: r.get(21)?,
+        local_only: r.get(22)?,
     })
 }
 
@@ -359,6 +361,7 @@ impl<'c> Tx<'c> {
                 last_accessed_at: parse_ts_opt(r.last_accessed_at)?,
                 access_count: r.access_count,
                 sources: sources.remove(&mid).unwrap_or_default(),
+                local_only: r.local_only,
             });
         }
         Ok(out)
@@ -1242,6 +1245,32 @@ impl MemoryStore for SqliteMemoryStore {
             .next())
         })
         .await
+    }
+
+    async fn any_local_only(&self, event_ids: Vec<i64>) -> LaiResult<bool> {
+        self.db
+            .run(move |conn| {
+                for chunk in event_ids.chunks(500) {
+                    let found: bool = conn
+                        .query_row(
+                            &format!(
+                                "SELECT EXISTS (SELECT 1 FROM archive_events e \
+                                 LEFT JOIN memory_sessions s ON s.id = e.session_id \
+                                 LEFT JOIN agent_tasks t ON t.id = e.task_id \
+                                 WHERE e.id IN ({}) AND (s.local_only = 1 OR t.local_only = 1))",
+                                marks(chunk.len())
+                            ),
+                            in_params(chunk).as_params(),
+                            |r| r.get(0),
+                        )
+                        .db()?;
+                    if found {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })
+            .await
     }
 
     async fn search_archive(

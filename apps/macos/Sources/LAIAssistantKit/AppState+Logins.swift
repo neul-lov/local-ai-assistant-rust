@@ -3,10 +3,12 @@ import LAICoreClient
 
 /// How hard the model works (`inference.effort`).
 public enum EffortLevel: String, CaseIterable, Sendable {
+    case veryLow = "very_low"
     case low, medium, high
 
     public var label: String {
         switch self {
+        case .veryLow: L("Very low")
         case .low: L("Low")
         case .medium: L("Medium")
         case .high: L("High")
@@ -15,6 +17,7 @@ public enum EffortLevel: String, CaseIterable, Sendable {
 
     public var symbol: String {
         switch self {
+        case .veryLow: "moon.zzz"
         case .low: "tortoise"
         case .medium: "gauge.with.dots.needle.50percent"
         case .high: "hare"
@@ -23,7 +26,7 @@ public enum EffortLevel: String, CaseIterable, Sendable {
 }
 
 extension AppState {
-    public var effort: EffortLevel { setting("inference.effort")?.stringValue.flatMap(EffortLevel.init) ?? .high }
+    public var effort: EffortLevel { setting("inference.effort")?.stringValue.flatMap(EffortLevel.init) ?? .veryLow }
 
     public func setEffort(_ level: EffortLevel) async {
         await updateSettings(["inference.effort": .string(level.rawValue)])

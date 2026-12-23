@@ -1969,25 +1969,43 @@ fn serve_two_step_site() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
             };
             asked += i32::from(path == "/phone-state");
             let page = match path.as_str() {
-                "/login" => r#"<h1>Sign in</h1><form method="post"><input type="email" name="user" autocomplete="username"><button type="button">Show</button><button>Next</button></form><a href="/forgot">Forgot password?</a>"#,
-                "/signin/password" => r#"<h1>Welcome</h1><form method="post"><input type="password" name="pass"><button type="button">Forgot password?</button><button>Next</button></form>"#,
-                "/signin/code" => r#"<main><h1>2-Step Verification</h1><p>Type the code from your authenticator app</p><form method="post"><input type="tel" name="otp" autocomplete="one-time-code"><button>Verify</button></form></main>"#,
-                "/signin/code?again" => r#"<main><h1>2-Step Verification</h1><p role="alert">Wrong code</p><form method="post"><input type="tel" name="otp" autocomplete="one-time-code"><button>Verify</button></form></main>"#,
+                "/login" => {
+                    r#"<h1>Sign in</h1><form method="post"><input type="email" name="user" autocomplete="username"><button type="button">Show</button><button>Next</button></form><a href="/forgot">Forgot password?</a>"#
+                }
+                "/signin/password" => {
+                    r#"<h1>Welcome</h1><form method="post"><input type="password" name="pass"><button type="button">Forgot password?</button><button>Next</button></form>"#
+                }
+                "/signin/code" => {
+                    r#"<main><h1>2-Step Verification</h1><p>Type the code from your authenticator app</p><form method="post"><input type="tel" name="otp" autocomplete="one-time-code"><button>Verify</button></form></main>"#
+                }
+                "/signin/code?again" => {
+                    r#"<main><h1>2-Step Verification</h1><p role="alert">Wrong code</p><form method="post"><input type="tel" name="otp" autocomplete="one-time-code"><button>Verify</button></form></main>"#
+                }
                 // As on GitHub: a passkey first. Animation frames enable the button of the menu and
                 // fade in the other ways, and a minimized window has none.
-                "/signin/passkey" => r#"<header><a href="/">Home</a></header><main><h1>Two-factor authentication</h1><p>Authenticate using your passkey.</p><button type="button">Use passkey</button><button type="button" id="more" disabled>More options</button>
+                "/signin/passkey" => {
+                    r#"<header><a href="/">Home</a></header><main><h1>Two-factor authentication</h1><p>Authenticate using your passkey.</p><button type="button">Use passkey</button><button type="button" id="more" disabled>More options</button>
 <ul style="display:flex"><li style="visibility:hidden;opacity:0"><form method="post"><button><span style="opacity:0">GitHub Mobile</span></button></form></li><li style="visibility:hidden;opacity:0"><a href="/totp"><span style="opacity:0">Authenticator app</span></a></li><li style="visibility:hidden;opacity:0"><a href="/recovery">2FA recovery code</a></li><li style="visibility:hidden"><a href="/hidden">Something else</a></li></ul></main><footer><a href="/terms">Terms</a></footer>
 <script>let n = 0; requestAnimationFrame(function f() { if (++n < 50) return requestAnimationFrame(f); document.getElementById("more").disabled = false })
-document.getElementById("more").onclick = () => requestAnimationFrame(() => document.querySelectorAll("li, li *").forEach((e) => { e.style.visibility = "visible"; e.style.opacity = 1 }))</script>"#,
-                "/signin/options" => r#"<main><h1>Two-factor authentication</h1><button type="button">More options</button><form method="post" style="visibility:hidden"><button style="opacity:0">Use my phone</button></form></main>"#,
-                "/signin/phone" => r#"<main><h1>Check your phone</h1><p>Tap this number on your phone</p><div style="font-size:48px">42</div><details><summary>More options</summary><a href="/sms">Text message</a></details></main>
-<script>setInterval(async () => { if (await (await fetch("/phone-state")).text() === "yes") location = "/home" }, 200)</script>"#,
+document.getElementById("more").onclick = () => requestAnimationFrame(() => document.querySelectorAll("li, li *").forEach((e) => { e.style.visibility = "visible"; e.style.opacity = 1 }))</script>"#
+                }
+                "/signin/options" => {
+                    r#"<main><h1>Two-factor authentication</h1><button type="button">More options</button><form method="post" style="visibility:hidden"><button style="opacity:0">Use my phone</button></form></main>"#
+                }
+                "/signin/phone" => {
+                    r#"<main><h1>Check your phone</h1><p>Tap this number on your phone</p><div style="font-size:48px">42</div><details><summary>More options</summary><a href="/sms">Text message</a></details></main>
+<script>setInterval(async () => { if (await (await fetch("/phone-state")).text() === "yes") location = "/home" }, 200)</script>"#
+                }
                 "/phone-state" if asked > 30 => "yes",
                 "/phone-state" => "no",
                 _ => "<h1>Hello tester</h1>",
             };
             let (status, extra) = if to.is_empty() {
-                let cookie = if path == "/home" { "set-cookie: sid=two-step; Path=/; HttpOnly\r\n" } else { "" };
+                let cookie = if path == "/home" {
+                    "set-cookie: sid=two-step; Path=/; HttpOnly\r\n"
+                } else {
+                    ""
+                };
                 ("200 OK", cookie.to_string())
             } else {
                 ("303 See Other", format!("location: {to}\r\n"))
@@ -2013,19 +2031,34 @@ async fn test_real_chromium_signs_in_by_itself_and_asks_for_the_second_step() {
     let status = login_status(&host, "the code page", at("code")).await;
     assert_eq!(status["hidden"], true);
     assert_eq!(status["code_refused"], false);
-    assert!(status["message"].as_str().unwrap().contains("authenticator app"));
+    assert!(status["message"]
+        .as_str()
+        .unwrap()
+        .contains("authenticator app"));
     assert_eq!(
         *posts.lock().unwrap(),
-        ["/login user=tester%40example.com", "/signin/password pass=test-only-pw"]
+        [
+            "/login user=tester%40example.com",
+            "/signin/password pass=test-only-pw"
+        ]
     );
     // A choice the page does not offer is not pressed.
-    assert!(call(&host, "answer", json!({"choice": "Delete account"})).await.is_err());
+    assert!(call(&host, "answer", json!({"choice": "Delete account"}))
+        .await
+        .is_err());
 
-    call(&host, "answer", json!({"code": "111111"})).await.unwrap();
+    call(&host, "answer", json!({"code": "111111"}))
+        .await
+        .unwrap();
     let status = login_status(&host, "the code was refused", at("code")).await;
     assert_eq!(status["code_refused"], true);
-    assert!(status["message"].as_str().unwrap().starts_with("Wrong code"));
-    call(&host, "answer", json!({"code": "246810"})).await.unwrap();
+    assert!(status["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("Wrong code"));
+    call(&host, "answer", json!({"code": "246810"}))
+        .await
+        .unwrap();
 
     // The menu cannot open in the minimized window, but its ways are listed; its "GitHub Mobile" is not taken for a request to look at the phone.
     let status = login_status(&host, "all ways to sign in", |s: &Value| {
@@ -2036,7 +2069,9 @@ async fn test_real_chromium_signs_in_by_itself_and_asks_for_the_second_step() {
         status["choices"],
         json!(["GitHub Mobile", "Authenticator app", "2FA recovery code"])
     );
-    call(&host, "answer", json!({"choice": "GitHub Mobile"})).await.unwrap();
+    call(&host, "answer", json!({"choice": "GitHub Mobile"}))
+        .await
+        .unwrap();
 
     // A menu that opens but never fades in.
     let mut status = Value::Null;
@@ -2048,7 +2083,9 @@ async fn test_real_chromium_signs_in_by_itself_and_asks_for_the_second_step() {
         tokio::time::sleep(Duration::from_secs(7)).await;
     }
     assert_eq!(status["choices"], json!(["More options", "Use my phone"]));
-    call(&host, "answer", json!({"choice": "Use my phone"})).await.unwrap();
+    call(&host, "answer", json!({"choice": "Use my phone"}))
+        .await
+        .unwrap();
 
     let status = login_status(&host, "the number", at("number")).await;
     assert_eq!(status["number"], "42");
@@ -2057,7 +2094,11 @@ async fn test_real_chromium_signs_in_by_itself_and_asks_for_the_second_step() {
     let status = login_status(&host, "signed in", at("done")).await;
     assert!(!status.to_string().contains("246810") && !status.to_string().contains("test-only-pw"));
     let done = Value::Object(call(&host, "finish", json!({})).await.unwrap());
-    assert!(done["cookies"].as_array().unwrap().iter().any(|c| c["value"] == "two-step"));
+    assert!(done["cookies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["value"] == "two-step"));
     call(&host, "show", json!({})).await.unwrap();
     let status = Value::Object(call(&host, "status", json!({})).await.unwrap());
     assert_eq!(status["hidden"], false);

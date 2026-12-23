@@ -179,7 +179,9 @@ impl OAuthClient for FakeOAuth {
     ) -> LaiResult<String> {
         let mut s = self.state.lock().unwrap();
         if s.fail_authorization_url {
-            return Err(LaiError::config("the authorization endpoint is not a usable URL"));
+            return Err(LaiError::config(
+                "the authorization endpoint is not a usable URL",
+            ));
         }
         s.challenge = code_challenge.into();
         s.redirect_uri = redirect_uri.into();
@@ -958,13 +960,14 @@ async fn unlink_during_a_refresh_leaves_no_row_token_or_keychain_item() {
     assert!(f.store.list().await.unwrap().is_empty());
     assert!(f.keychain.items.lock().unwrap().is_empty());
     assert!(f.service.list().await.unwrap().is_empty());
-    assert!(f
-        .service
-        .resolve(Some("me@example.com"))
-        .await
-        .unwrap_err()
-        .code
-        == ErrorCode::NotFound);
+    assert!(
+        f.service
+            .resolve(Some("me@example.com"))
+            .await
+            .unwrap_err()
+            .code
+            == ErrorCode::NotFound
+    );
     // The rotated token, if one was issued, was revoked with the rest and holds nothing in the
     // keychain.
     let state = f.oauth.state.lock().unwrap();
@@ -1107,9 +1110,16 @@ async fn each_write_action_checks_only_its_own_scope() {
     let record = f.service.resolve(None).await.unwrap();
     f.service.gmail_send(&record, &mail).await.unwrap();
     assert_eq!(f.google.sent.lock().unwrap().len(), 1);
-    let err = f.service.calendar_create(&record, &event).await.unwrap_err();
+    let err = f
+        .service
+        .calendar_create(&record, &event)
+        .await
+        .unwrap_err();
     assert_eq!(reason(&err), Some(REASON_SCOPE_MISSING));
-    assert_eq!(err.details.get("scope").and_then(|v| v.as_str()), Some(SCOPE_CALENDAR_WRITE));
+    assert_eq!(
+        err.details.get("scope").and_then(|v| v.as_str()),
+        Some(SCOPE_CALENDAR_WRITE)
+    );
     // Read-only still blocks the action whose scope is granted.
     f.set("accounts.read_only", json!(true));
     let err = f.service.gmail_send(&record, &mail).await.unwrap_err();

@@ -9,6 +9,10 @@
 //! * **Evaluate** — deterministic checks (step / call budgets, repeated calls, error streaks) decide
 //!   whether the loop continues; the model never decides its own limits.
 //!
+//! * **Privacy** — a task that uses a private tool (the screen, an account) or finds something from
+//!   a local-only conversation becomes local-only *before* the tool runs: from then on its model
+//!   calls stay on this Mac, also after a crash and resume. So does the conversation it works for.
+//!
 //! A crash leaves `running` tasks and `started` steps behind; on start they become `interrupted`
 //! and `unknown_outcome`, and `resume` continues from the persisted steps.
 //!
@@ -28,6 +32,7 @@ use uuid::Uuid;
 
 use lai_application::content_safety::neutralize;
 use lai_application::memory_manager::MemoryManager;
+use lai_application::privacy::private_reason;
 use lai_application::tasks::{CancelCallback, TaskRegistry, TrackOptions};
 use lai_contracts::audit::{AuditEvent, AuditOutcome, AuditSink};
 use lai_contracts::components::agent_core::{
@@ -41,6 +46,7 @@ use lai_contracts::components::memory::{
     Trust,
 };
 use lai_contracts::components::model_runtime::{ChatMessage, MessageRole};
+use lai_contracts::components::routing::{RequestRouter, RouteHint, WorkHold};
 use lai_contracts::errors::{LaiError, LaiResult};
 use lai_contracts::ipc_payloads::AgentStepEventPayload;
 use lai_contracts::tasks::TaskKind;
@@ -378,6 +384,14 @@ pub struct StartOptions {
     /// First decisions made by the app, not the model (it takes over when they run out). They go
     /// through the same permissions, limits and records.
     pub decided: Vec<AgentDecision>,
+    /// The task's model calls stay on this Mac.
+    pub local_only: bool,
+    /// The caller already judged the request ([`RequestRouter::decide`]), so it is not judged
+    /// again. The fixed rules are applied to the goal in any case.
+    pub judged: bool,
+    /// The caller's hold on an on-demand local model, shared so that one load serves the task and
+    /// what follows it.
+    pub work: Option<WorkHold>,
 }
 
 impl StartOptions {
@@ -427,6 +441,8 @@ struct Inner {
     contexts: Mutex<HashMap<Uuid, String>>,
     /// `StartOptions::decided` of tasks that have not started running yet.
     decided: Mutex<HashMap<Uuid, VecDeque<AgentDecision>>>,
+    /// Judges goals and keeps on-demand models loaded between steps (unset: rules only).
+    router: std::sync::OnceLock<Arc<dyn RequestRouter>>,
 }
 
 /// Cancels a task when the waiting caller goes away (`run` / `resume`: cancelling the caller
@@ -495,11 +511,16 @@ impl AgentService {
                 on_finished: Mutex::new(Vec::new()),
                 contexts: Mutex::new(HashMap::new()),
                 decided: Mutex::new(HashMap::new()),
+                router: std::sync::OnceLock::new(),
             }),
         }
     }
 
     // ------------------------------------------------------------------ public API
+
+    pub fn set_router(&self, router: Arc<dyn RequestRouter>) {
+        let _ = self.inner.router.set(router);
+    }
 
     /// Python `observers.append(...)`.
     pub fn add_observer(&self, observer: TaskCallback) {
@@ -570,7 +591,10 @@ impl AgentService {
 
     /// The agent task created for a scheduled run (`scheduler_run_id`), if any.
     pub async fn find_by_scheduler_run(&self, scheduler_run_id: Uuid) -> LaiResult<Option<Uuid>> {
-        self.inner.store.find_by_scheduler_run(scheduler_run_id).await
+        self.inner
+            .store
+            .find_by_scheduler_run(scheduler_run_id)
+            .await
     }
 
     /// Create the task and start it in the background; returns the queued record at once.
@@ -610,7 +634,11 @@ impl AgentService {
             return Err(LaiError::protocol("max_steps must be between 1 and 100")
                 .detail("max_steps", steps));
         }
-        let record = inner
+        let mut local_only = options.local_only || private_reason(goal).is_some();
+        if let (false, false, Some(router)) = (local_only, options.judged, inner.router.get()) {
+            local_only = router.decide(goal, false).await.is_private();
+        }
+        let mut record = inner
             .store
             .create(
                 options.session_id,
@@ -621,12 +649,17 @@ impl AgentService {
                 options.scheduler_run_id,
             )
             .await?;
+        if local_only && !record.local_only {
+            inner.store.mark_local_only(record.id).await?;
+            record.local_only = true;
+        }
         let mut event = AuditEvent::new("agent.run", &options.actor, AuditOutcome::Success)
             .with_request(options.request_id)
             .with_details(json_map! {
                 "task_id" => record.id.to_string(),
                 "tools" => allowed.join(","),
                 "max_steps" => steps,
+                "local_only" => record.local_only,
             });
         event.session_id = options.session_id;
         inner.audit.record(event).await?;
@@ -651,6 +684,7 @@ impl AgentService {
             options.request_id,
             listeners,
             false,
+            options.work,
         );
         Ok(record)
     }
@@ -706,6 +740,7 @@ impl AgentService {
                 options.request_id,
                 listeners,
                 true,
+                None,
             );
         }
         inner
@@ -873,7 +908,12 @@ impl AgentService {
         request_id: Option<Uuid>,
         listeners: Listeners,
         resumed: bool,
+        work: Option<WorkHold>,
     ) {
+        let own = work.is_none();
+        let work = work
+            .or_else(|| self.inner.router.get().map(|r| r.work()))
+            .unwrap_or_else(WorkHold::none);
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
         let cancel_tx = Arc::new(cancel_tx);
         let (done_tx, done_rx) = watch::channel::<Option<Ended>>(None);
@@ -911,9 +951,12 @@ impl AgentService {
                 let listeners = listeners.clone();
                 let open_seq = open_seq.clone();
                 let record = record.clone();
+                let work = work.clone();
                 async move {
                     let prepared = inner
-                        .prepare(&record, &actor, request_id, resumed, &listeners, open_seq)
+                        .prepare(
+                            &record, &actor, request_id, resumed, &listeners, open_seq, work,
+                        )
                         .await;
                     match prepared {
                         Ok(run) => inner.run_loop(run, &listeners).await,
@@ -958,6 +1001,11 @@ impl AgentService {
                 }
             };
             drop(guard);
+            if own {
+                work.pause(); // nothing keeps the local model for this task any more
+            } else {
+                work.resume(); // the caller goes on with it (a cancel may have come mid-approval)
+            }
             inner
                 .state
                 .lock()
@@ -1013,6 +1061,7 @@ impl Inner {
         resumed: bool,
         listeners: &Listeners,
         open_seq: Arc<Mutex<Option<i64>>>,
+        work: WorkHold,
     ) -> Result<Run, Failure> {
         let goal_event = self.goal_event(record).await?;
         let principal = Principal {
@@ -1030,6 +1079,12 @@ impl Inner {
             Arc::new(move |on: bool| {
                 let store = store.clone();
                 let listeners = listeners.clone();
+                // No large model sits in memory while the user makes up their mind.
+                if on {
+                    work.pause();
+                } else {
+                    work.resume();
+                }
                 Box::pin(async move {
                     let status = if on {
                         AgentTaskStatus::WaitingApproval
@@ -1200,12 +1255,22 @@ impl Inner {
         let mut attempt_messages = run.messages.clone();
         let mut last_error = String::new();
         for _ in 0..=DECISION_RETRIES {
+            if !run.record.local_only {
+                // Its conversation may have become local-only since the last step.
+                let stored = self.store.get(task_id).await?;
+                run.record.local_only = stored.is_none_or(|t| t.local_only);
+            }
             let options = CompleteOptions {
                 actor: run.ctx.requester.clone(),
                 title: format!("Agent step: {}", truncate_chars(&run.record.goal, 50)),
                 json_schema: Some(schema.clone()),
                 max_tokens: Some(DECISION_TOKENS),
                 temperature: Some(0.2),
+                route: if run.record.local_only {
+                    RouteHint::default()
+                } else {
+                    RouteHint::public()
+                },
             };
             let decision = if let Some(decision) = run.decided.pop_front() {
                 decision
@@ -1278,6 +1343,17 @@ impl Inner {
         Ok(None)
     }
 
+    /// From here on the task's model calls stay on this Mac. Stored first: a resumed task is
+    /// rebuilt from its steps and has to know.
+    async fn keep_local(&self, run: &mut Run) -> LaiResult<()> {
+        if !run.record.local_only {
+            self.store.mark_local_only(run.record.id).await?;
+            run.record.local_only = true;
+            log::info!("agent.local_only task_id={}", run.record.id);
+        }
+        Ok(())
+    }
+
     async fn act(
         &self,
         run: &mut Run,
@@ -1324,7 +1400,15 @@ impl Inner {
                 "the task used up its tool-call budget",
             )
         } else {
-            self.tools.call(&tool, &arguments, &mut run.ctx).await?
+            if self.tools.is_private(&tool) {
+                // Before the call: whatever it returns is never part of a cloud prompt.
+                self.keep_local(run).await?;
+            }
+            let outcome = self.tools.call(&tool, &arguments, &mut run.ctx).await?;
+            if run.ctx.found_private() {
+                self.keep_local(run).await?;
+            }
+            outcome
         };
         *run.calls.entry(key).or_insert(0) += 1;
         // A memory-only result (screen text) is shown to the model below but stored as a

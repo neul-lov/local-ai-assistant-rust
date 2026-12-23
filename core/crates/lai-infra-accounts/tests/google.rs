@@ -185,9 +185,11 @@ async fn loopback_ignores_a_foreign_state_and_does_not_wait_on_a_silent_connecti
     let mut good = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .unwrap();
-    good.write_all(b"GET /oauth2callback?code=good&state=right-state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-        .await
-        .unwrap();
+    good.write_all(
+        b"GET /oauth2callback?code=good&state=right-state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    )
+    .await
+    .unwrap();
     let mut page = vec![0u8; 1024];
     let n = good.read(&mut page).await.unwrap();
     assert!(String::from_utf8_lossy(&page[..n]).starts_with("HTTP/1.1 200"));

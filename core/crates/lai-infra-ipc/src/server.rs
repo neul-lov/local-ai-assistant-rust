@@ -602,7 +602,10 @@ impl Inner {
             );
             // Bounded wait as well: a handler that ignores cancellation cannot hang shutdown.
             let waiting = futures::future::join_all(pending.iter().map(|r| r.wait_done()));
-            if tokio::time::timeout(HANDLER_STOP_TIMEOUT, waiting).await.is_err() {
+            if tokio::time::timeout(HANDLER_STOP_TIMEOUT, waiting)
+                .await
+                .is_err()
+            {
                 let stuck = pending.iter().filter(|r| !r.is_done()).count();
                 log(
                     Level::Warn,

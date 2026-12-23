@@ -520,14 +520,19 @@ mod tests {
         const SEARCH: &str = r##"{"$defs": {"MemoryKind": {"enum": ["semantic", "episodic", "procedural", "relational", "working"], "title": "MemoryKind", "type": "string"}}, "additionalProperties": false, "properties": {"query": {"maxLength": 500, "minLength": 1, "title": "Query", "type": "string"}, "kinds": {"items": {"$ref": "#/$defs/MemoryKind"}, "maxItems": 5, "title": "Kinds", "type": "array"}, "limit": {"default": 5, "maximum": 10, "minimum": 1, "title": "Limit", "type": "integer"}}, "required": ["query"], "title": "MemorySearchArgs", "type": "object"}"##;
         let model = ArgsModel::new(SEARCH, &["query"]);
         let out = model
-            .validate(json!({"query": "q", "kinds": ["working", "episodic"]}).as_object().unwrap())
+            .validate(
+                json!({"query": "q", "kinds": ["working", "episodic"]})
+                    .as_object()
+                    .unwrap(),
+            )
             .unwrap();
-        assert_eq!(
-            out.get("kinds"),
-            Some(&json!(["working", "episodic"]))
-        );
+        assert_eq!(out.get("kinds"), Some(&json!(["working", "episodic"])));
         let err = model
-            .validate(json!({"query": "q", "kinds": ["bogus"]}).as_object().unwrap())
+            .validate(
+                json!({"query": "q", "kinds": ["bogus"]})
+                    .as_object()
+                    .unwrap(),
+            )
             .unwrap_err();
         assert_eq!(
             summarize(&err),

@@ -55,7 +55,10 @@ async fn chat_uses_tools_with_steps_on_the_request_and_cites_results() {
     .await
     .unwrap();
     assert_eq!(reply["text"], "12×(3+4)는 84입니다.");
-    let task_id = reply["tool_task_id"].as_str().expect("tool task id").to_string();
+    let task_id = reply["tool_task_id"]
+        .as_str()
+        .expect("tool task id")
+        .to_string();
 
     // The agent's steps arrived on the chat request itself, so the app can show them inline.
     let events = events.lock().unwrap().clone();
@@ -110,7 +113,12 @@ async fn asking_to_connect_an_account_opens_the_box_every_time_without_the_model
     let client = connect(&app, "chat").await;
     set(&client, "chat.tools_enabled", json!(true)).await;
     load(&client, "tiny.gguf", Some(params())).await;
-    let first = ok(&client, "chat.send", json!({"text": "안녕", "use_tools": false})).await;
+    let first = ok(
+        &client,
+        "chat.send",
+        json!({"text": "안녕", "use_tools": false}),
+    )
+    .await;
     let asked = prompts(&log).len();
     for _ in 0..2 {
         let (events, handler) = recorder();
@@ -123,18 +131,29 @@ async fn asking_to_connect_an_account_opens_the_box_every_time_without_the_model
         )
         .await
         .unwrap();
-        assert!(reply["text"].as_str().unwrap().contains("GitHub 로그인 상자를 열었습니다"), "{reply}");
+        assert!(
+            reply["text"]
+                .as_str()
+                .unwrap()
+                .contains("GitHub 로그인 상자를 열었습니다"),
+            "{reply}"
+        );
         let events = events.lock().unwrap().clone();
         // The app keeps the arguments of the started step and opens the box when it completes.
         let step = |status: &str| {
             events.iter().map(|e| &e["payload"]).find(|s| {
-                s["phase"] == "execute" && s["status"] == status && s["detail"]["tool"] == "connect_account"
+                s["phase"] == "execute"
+                    && s["status"] == status
+                    && s["detail"]["tool"] == "connect_account"
             })
         };
         let started = step("started").unwrap_or_else(|| panic!("{events:?}"));
         assert_eq!(started["detail"]["arguments"]["site"], "GitHub");
         assert!(step("completed").is_some(), "{events:?}");
-        assert!(events.iter().any(|e| e["type"] == "chat.delta"), "{events:?}");
+        assert!(
+            events.iter().any(|e| e["type"] == "chat.delta"),
+            "{events:?}"
+        );
     }
     assert_eq!(prompts(&log).len(), asked, "the model was asked");
     let history = ok(
@@ -163,9 +182,17 @@ async fn chat_without_tools_when_the_router_says_no_or_the_message_opts_out() {
 
     let reply = ok(&client, "chat.send", json!({"text": "안녕"})).await;
     assert_eq!(reply["text"], "안녕하세요!");
-    assert!(reply.get("tool_task_id").is_none_or(Value::is_null), "{reply}");
+    assert!(
+        reply.get("tool_task_id").is_none_or(Value::is_null),
+        "{reply}"
+    );
     // `use_tools: false` skips the router: the next scripted reply is the chat reply itself.
-    let reply = ok(&client, "chat.send", json!({"text": "잘 가", "use_tools": false})).await;
+    let reply = ok(
+        &client,
+        "chat.send",
+        json!({"text": "잘 가", "use_tools": false}),
+    )
+    .await;
     assert_eq!(reply["text"], "또 만나요.");
     let listing = ok(&client, "agent.list", json!({"limit": 10})).await;
     assert!(listing["tasks"].as_array().unwrap().is_empty(), "{listing}");
@@ -214,6 +241,8 @@ async fn engine_off_stops_everything_stays_off_and_turns_back_on() {
 
     set(&client, "engine.enabled", json!(false)).await;
     wait_for(|| async { !pid_alive(pid) }).await;
+    // The process is gone a moment before the core has noted it.
+    wait_for(|| state_is(&client, "unloaded")).await;
     let off = status(&client).await;
     assert!(off["model"].is_null(), "{off}");
     assert!(off["worker_pid"].is_null(), "{off}");
@@ -242,7 +271,11 @@ async fn engine_off_stops_everything_stays_off_and_turns_back_on() {
     // Still off after a restart, even with "load on startup".
     client.close().await;
     app.stop().await.unwrap();
-    let app = start(make_settings(tmp.path(), json!({"models": {"auto_restart_on_crash": true}}))).await;
+    let app = start(make_settings(
+        tmp.path(),
+        json!({"models": {"auto_restart_on_crash": true}}),
+    ))
+    .await;
     let client = connect(&app, "power-again").await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let after = status(&client).await;

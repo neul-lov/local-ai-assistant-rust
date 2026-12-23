@@ -18,6 +18,7 @@ use lai_application::memory::ModelMemoryGovernor;
 use lai_application::model_service::ModelService;
 use lai_application::settings_service::SettingsService;
 use lai_application::tasks::TaskRegistry;
+use lai_contracts::components::governor::InferencePacing;
 use lai_contracts::components::llm::{CompleteOptions, LanguageModel};
 use lai_contracts::components::model_runtime::{
     ChatMessage, ChunkStream, FinishReason, InferenceParams, ModelState, SamplingOverrides,
@@ -212,6 +213,7 @@ async fn language_model_adapter_completes_over_the_runtime() {
                 json_schema: None,
                 max_tokens: Some(3),
                 temperature: None,
+                ..CompleteOptions::default()
             },
         )
         .await
@@ -531,6 +533,53 @@ async fn cancel_generation_from_the_dashboard() {
             .unwrap();
         assert_eq!(again, FinishReason::Length);
     }
+}
+
+#[tokio::test]
+async fn a_generation_cancelled_while_pacing_stops_at_once() {
+    let r = rig();
+    r.load("tiny.gguf", small_params()).await.unwrap();
+    let pacing: lai_application::model_service::PacingSource = Arc::new(|| InferencePacing {
+        delay_ms: 5_000,
+        ..InferencePacing::NONE
+    });
+    r.svc.set_pacing(pacing.clone(), pacing);
+    let svc = r.svc.clone();
+    let started = std::time::Instant::now();
+    let waiting = tokio::spawn(async move {
+        svc.generate(
+            vec![ChatMessage::user("hello")],
+            Some(SamplingOverrides {
+                max_tokens: Some(16),
+                ..SamplingOverrides::default()
+            }),
+            "chat",
+            None,
+            "Generating reply",
+            None,
+        )
+        .await
+    });
+    // The generation is queued and waiting out the pacing delay.
+    wait_for(|| async {
+        r.tasks
+            .list()
+            .iter()
+            .any(|t| t.kind == TaskKind::Generation)
+    })
+    .await;
+    let task = r.tasks.list()[0].clone();
+    assert!(r.tasks.cancel(task.id).await);
+    let stream = waiting.await.unwrap().unwrap();
+    let (text, reason, _) = drain(stream).await.unwrap();
+    assert_eq!((text.as_str(), reason), ("", FinishReason::Cancelled));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the cancel did not wait out the 5 s pacing delay"
+    );
+    assert!(r.world.requests.lock().unwrap().is_empty());
+    assert_eq!(r.state(), ModelState::Ready);
+    assert!(r.tasks.list().is_empty());
 }
 
 #[tokio::test]

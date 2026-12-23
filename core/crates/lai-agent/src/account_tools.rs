@@ -560,7 +560,9 @@ mod tests {
         // The longest body the schema allows (20,000 characters) is fully shown, not cut at 2000.
         let body = format!("{}END-OF-BODY", "가".repeat(20_000 - 11));
         assert_eq!(body.chars().count(), 20_000);
-        let to: Vec<String> = (0..10).map(|i| format!("recipient{i}@example.com")).collect();
+        let to: Vec<String> = (0..10)
+            .map(|i| format!("recipient{i}@example.com"))
+            .collect();
         let mail = GmailSendArgs {
             account: None,
             to,
@@ -592,7 +594,10 @@ mod tests {
         let cut = bounded_preview(&text, CONFIRM_PREVIEW_MAX_CHARS);
         assert!(cut.chars().count() <= CONFIRM_PREVIEW_MAX_CHARS);
         let (head, marker) = cut.split_once('\n').unwrap();
-        assert!(marker.starts_with("… [") && marker.ends_with(" more characters omitted]"), "{marker}");
+        assert!(
+            marker.starts_with("… [") && marker.ends_with(" more characters omitted]"),
+            "{marker}"
+        );
         let omitted: usize = marker
             .trim_start_matches("… [")
             .trim_end_matches(" more characters omitted]")

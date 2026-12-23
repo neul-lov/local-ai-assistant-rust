@@ -54,9 +54,9 @@ async fn startup_report() {
     let report = db.startup_report().expect("report");
     assert_eq!(
         report.applied_migrations,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     );
-    assert_eq!(report.schema_version, 10);
+    assert_eq!(report.schema_version, 11);
     assert_eq!(report.integrity, "ok");
     assert!(report.fts5_available && report.json1_available);
     assert_eq!(report.pragmas.journal_mode, "wal");
@@ -230,7 +230,7 @@ async fn recovery_without_backup_reinitializes() {
     db.start().await.unwrap();
     let report = db.startup_report().unwrap();
     assert_eq!(report.recovery.action, RecoveryAction::Reinitialized);
-    assert_eq!(report.schema_version, 10);
+    assert_eq!(report.schema_version, 11);
     assert!(SqliteAuditLog::new(db.clone())
         .recent(100, None)
         .await
@@ -298,7 +298,10 @@ async fn pre_migration_backup_when_upgrading() {
     let upgraded = make_db(tmp.path());
     upgraded.start().await.unwrap();
     let report = upgraded.startup_report().unwrap();
-    assert_eq!(report.applied_migrations, vec![2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!(
+        report.applied_migrations,
+        vec![2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    );
     assert!(report.pre_migration_backup.as_ref().unwrap().exists());
     upgraded.stop().await.unwrap();
 }

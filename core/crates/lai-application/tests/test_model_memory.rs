@@ -257,8 +257,8 @@ fn overflowing_architecture_metadata_is_refused_instead_of_wrapping() {
     arch.key_dim = i64::MAX;
     arch.value_dim = i64::MAX;
     let model = descriptor(arch, 8 * GB, ModelFormat::Gguf);
-    let err = estimate_model_memory(&model, &params(8192), &ModelsConfig::default(), CAP)
-        .unwrap_err();
+    let err =
+        estimate_model_memory(&model, &params(8192), &ModelsConfig::default(), CAP).unwrap_err();
     assert!(err.is(ErrorKind::Protocol));
     assert_eq!(err.details["model_id"], "gguf-0123456789abcdef");
 
@@ -267,14 +267,14 @@ fn overflowing_architecture_metadata_is_refused_instead_of_wrapping() {
     arch.hidden_size = i64::MAX;
     arch.vocab_size = i64::MAX;
     let model = descriptor(arch, 8 * GB, ModelFormat::Gguf);
-    let err = estimate_model_memory(&model, &params(32768), &ModelsConfig::default(), CAP)
-        .unwrap_err();
+    let err =
+        estimate_model_memory(&model, &params(32768), &ModelsConfig::default(), CAP).unwrap_err();
     assert!(err.is(ErrorKind::Protocol));
 
     let mut arch = gemma4_12b();
     arch.key_dim = -1;
     let model = descriptor(arch, 8 * GB, ModelFormat::Gguf);
-    let err = estimate_model_memory(&model, &params(8192), &ModelsConfig::default(), CAP)
-        .unwrap_err();
+    let err =
+        estimate_model_memory(&model, &params(8192), &ModelsConfig::default(), CAP).unwrap_err();
     assert!(err.is(ErrorKind::Protocol));
 }

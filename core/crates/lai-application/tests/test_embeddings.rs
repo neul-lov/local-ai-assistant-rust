@@ -18,11 +18,11 @@ use lai_application::embedding::{
 use lai_application::embedding_reindex::{EmbeddingReindexer, ReindexConfig};
 use lai_application::memory::ModelMemoryGovernor;
 use lai_application::memory_manager::MemoryManager;
+use lai_contracts::base::Timestamp;
 use lai_contracts::components::embeddings::{
     EmbeddingCoverage, EmbeddingIndexStore, EmbeddingModelInfo, EmbeddingReindexJob, EmbeddingWork,
     EmbeddingWorkerState, ReindexJobStatus,
 };
-use lai_contracts::base::Timestamp;
 use lai_contracts::components::governor::PressureLevel;
 use lai_contracts::components::memory::*;
 use lai_contracts::components::model_runtime::{
@@ -117,7 +117,10 @@ impl EngineHost for Host {
         self.alive.load(Ordering::SeqCst)
     }
     async fn load(&self, spec: EngineLoadSpec) -> LaiResult<EngineInfo> {
-        assert!(spec.embedding, "the embedding worker loads in embedding mode");
+        assert!(
+            spec.embedding,
+            "the embedding worker loads in embedding mode"
+        );
         self.engine.loads.fetch_add(1, Ordering::SeqCst);
         let dim: usize = if spec.path.contains("64") { 64 } else { 32 };
         *self.dim.lock().unwrap() = dim;
@@ -296,7 +299,13 @@ impl Fx {
             DatabaseConfig::default(),
         ));
         db.start().await.unwrap();
-        Self::on(dir, db, Arc::new(Engine::default()), Arc::new(Knobs::default())).await
+        Self::on(
+            dir,
+            db,
+            Arc::new(Engine::default()),
+            Arc::new(Knobs::default()),
+        )
+        .await
     }
 
     /// A second "core" over the same database (restart).
@@ -304,7 +313,11 @@ impl Fx {
         self.reindexer.shutdown().await;
         self.service.unload("shutdown").await;
         let Fx {
-            _dir, db, engine, knobs, ..
+            _dir,
+            db,
+            engine,
+            knobs,
+            ..
         } = self;
         Self::on(_dir, db, engine, knobs).await
     }
@@ -406,7 +419,9 @@ impl Fx {
         self.db
             .run(|conn| {
                 let mut stmt = conn
-                    .prepare("SELECT memory_id, model, dim FROM memory_embeddings ORDER BY memory_id")
+                    .prepare(
+                        "SELECT memory_id, model, dim FROM memory_embeddings ORDER BY memory_id",
+                    )
                     .unwrap();
                 let rows = stmt
                     .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -463,7 +478,11 @@ async fn korean_paraphrases_that_fts_misses_are_found_by_the_vector_path() {
     for text in KOREAN_SET {
         fx.remember(text).await;
     }
-    assert_eq!(fx.coverage().await, (8, 8, 0), "every memory embedded on write");
+    assert_eq!(
+        fx.coverage().await,
+        (8, 8, 0),
+        "every memory embedded on write"
+    );
 
     // Paraphrase queries sharing no word with their memory.
     let cases = [
@@ -490,11 +509,17 @@ async fn korean_paraphrases_that_fts_misses_are_found_by_the_vector_path() {
             )
             .await
             .unwrap();
-        if fts.first().is_some_and(|h| h.memory.content == KOREAN_SET[expected]) {
+        if fts
+            .first()
+            .is_some_and(|h| h.memory.content == KOREAN_SET[expected])
+        {
             fts_hits.push(query);
         }
         let hits = fx.search(query, 3).await;
-        assert_eq!(hits[0].memory.content, KOREAN_SET[expected], "query {query}");
+        assert_eq!(
+            hits[0].memory.content, KOREAN_SET[expected],
+            "query {query}"
+        );
         assert_ne!(hits[0].method, RetrievalMethod::Fts);
         hybrid_hits += 1;
     }
@@ -531,7 +556,11 @@ async fn switched_off_or_missing_model_falls_back_to_fts_only() {
     fx.knobs.enabled.store(false, Ordering::SeqCst);
     fx.remember(KOREAN_SET[0]).await;
     assert!(fx.vector_rows().await.is_empty());
-    assert_eq!(fx.engine.loads.load(Ordering::SeqCst), 0, "no worker while switched off");
+    assert_eq!(
+        fx.engine.loads.load(Ordering::SeqCst),
+        0,
+        "no worker while switched off"
+    );
     let hits = fx.search("서핑", 3).await;
     assert_eq!(hits[0].method, RetrievalMethod::Fts);
     assert_eq!(fx.service.status().state, EmbeddingWorkerState::Disabled);
@@ -586,14 +615,20 @@ async fn the_worker_holds_an_evictable_lease_and_yields_to_the_chat_model() {
     let memory = fx.remember(KOREAN_SET[1]).await; // the memory itself is saved
     assert_eq!(fx.engine.live_workers(), 0);
     assert_eq!(fx.governor.reserved_bytes(), budget - 100 * MB);
-    assert_eq!(fx.coverage().await, (2, 1, 1), "the new memory waits for a reindex");
+    assert_eq!(
+        fx.coverage().await,
+        (2, 1, 1),
+        "the new memory waits for a reindex"
+    );
     assert!(fx.manager.get(memory.uid, &fx.user).await.is_ok());
     // Search still works (FTS5), the vector path is skipped quietly.
     let hits = fx.search("매운 음식", 3).await;
     assert_eq!(hits[0].memory.uid, memory.uid);
 
     // The chat model unloads: the worker comes back on demand and the reindex catches up.
-    fx.governor.release(&chat.iter().map(|l| l.id).collect::<Vec<_>>()).await;
+    fx.governor
+        .release(&chat.iter().map(|l| l.id).collect::<Vec<_>>())
+        .await;
     let job = fx.reindexer.start(false).await.unwrap();
     assert_eq!(job.total, 1);
     fx.reindexer.wait_idle().await;
@@ -634,11 +669,7 @@ async fn the_worker_never_reserves_past_the_budget() {
         }])
         .await
         .unwrap();
-    let err = fx
-        .service
-        .embed(vec!["안녕".into()])
-        .await
-        .unwrap_err();
+    let err = fx.service.embed(vec!["안녕".into()]).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::MemoryCapExceeded);
     assert_eq!(fx.engine.loads.load(Ordering::SeqCst), 0);
     fx.assert_within_budget();
@@ -766,7 +797,10 @@ async fn a_reindex_resumes_after_a_core_restart() {
     let fx = fx.restart().await; // the job is persisted as running, mid-way
     let (job, cursor) = fx.store.latest_job().await.unwrap().unwrap();
     assert_eq!(job.status, ReindexJobStatus::Running);
-    assert!(cursor > 0 && job.done >= 10 && job.done < 40, "{job:?} cursor {cursor}");
+    assert!(
+        cursor > 0 && job.done >= 10 && job.done < 40,
+        "{job:?} cursor {cursor}"
+    );
     let before = fx.engine.texts.load(Ordering::SeqCst);
     fx.engine.embed_delay_ms.store(0, Ordering::SeqCst);
 
@@ -814,14 +848,16 @@ async fn a_reindex_waits_for_generation_and_pressure() {
     fx.knobs.generating.store(true, Ordering::SeqCst);
     fx.reindexer.start(false).await.unwrap();
     eventually("paused for the generation", || {
-        fx.reindexer_paused_reason().is_some_and(|r| r.contains("generation"))
+        fx.reindexer_paused_reason()
+            .is_some_and(|r| r.contains("generation"))
     })
     .await;
     assert_eq!(fx.engine.texts.load(Ordering::SeqCst), 0);
     fx.knobs.generating.store(false, Ordering::SeqCst);
     *fx.knobs.pressure.lock().unwrap() = PressureLevel::Constrained;
     eventually("paused for pressure", || {
-        fx.reindexer_paused_reason().is_some_and(|r| r.contains("constrained"))
+        fx.reindexer_paused_reason()
+            .is_some_and(|r| r.contains("constrained"))
     })
     .await;
     assert_eq!(fx.engine.texts.load(Ordering::SeqCst), 0);
@@ -858,12 +894,20 @@ async fn a_model_change_re_embeds_with_the_new_dimension() {
     for text in &KOREAN_SET[..4] {
         fx.remember(text).await;
     }
-    assert!(fx.vector_rows().await.iter().all(|(_, m, d)| m == "qwen3-embedding-0.6b-q8_0" && *d == 32));
+    assert!(fx
+        .vector_rows()
+        .await
+        .iter()
+        .all(|(_, m, d)| m == "qwen3-embedding-0.6b-q8_0" && *d == 32));
     *fx.knobs.model_id.lock().unwrap() = "bge-m3".into();
     fx.refresh();
     fx.service.settings_changed().await; // unloads the old worker
     assert_eq!(fx.engine.live_workers(), 0);
-    assert_eq!(fx.coverage().await, (4, 0, 4), "nothing is indexed for the new model");
+    assert_eq!(
+        fx.coverage().await,
+        (4, 0, 4),
+        "nothing is indexed for the new model"
+    );
     // Search keeps working (FTS5 + the new model's vectors, of which there are none yet).
     assert!(!fx.search("서핑", 3).await.is_empty());
     let job = fx.reindexer.start(false).await.unwrap();
@@ -871,11 +915,17 @@ async fn a_model_change_re_embeds_with_the_new_dimension() {
     fx.reindexer.wait_idle().await;
     let rows = fx.vector_rows().await;
     assert_eq!(rows.len(), 4, "the old model's vectors were purged");
-    assert!(rows.iter().all(|(_, m, d)| m == "bge-m3-q8_0-dim64" && *d == 64));
+    assert!(rows
+        .iter()
+        .all(|(_, m, d)| m == "bge-m3-q8_0-dim64" && *d == 64));
     let hits = fx.search("해변 파도타기", 3).await;
     assert_eq!(hits[0].memory.content, KOREAN_SET[0]);
     let specs = fx.engine.load_specs.lock().unwrap();
-    assert!(specs.last().unwrap().path.ends_with("bge-m3-q8_0-dim64.gguf"));
+    assert!(specs
+        .last()
+        .unwrap()
+        .path
+        .ends_with("bge-m3-q8_0-dim64.gguf"));
 }
 
 #[tokio::test]
@@ -940,7 +990,11 @@ async fn the_budget_and_cap_hold_through_a_load_evict_reload_cycle() {
 
 // --------------------------------------------------------------------------- vector-path filters
 
-async fn remember_with(fx: &Fx, content: &str, edit: impl FnOnce(&mut MemoryProposal)) -> MemoryRecord {
+async fn remember_with(
+    fx: &Fx,
+    content: &str,
+    edit: impl FnOnce(&mut MemoryProposal),
+) -> MemoryRecord {
     let mut proposal = MemoryProposal::new(MemoryKind::Semantic, "user", content);
     edit(&mut proposal);
     fx.manager
@@ -960,7 +1014,12 @@ fn agent_in(session: Uuid) -> Principal {
     }
 }
 
-async fn vector_search(fx: &Fx, text: &str, principal: &Principal, tags: Option<Vec<String>>) -> Vec<MemoryHit> {
+async fn vector_search(
+    fx: &Fx,
+    text: &str,
+    principal: &Principal,
+    tags: Option<Vec<String>>,
+) -> Vec<MemoryHit> {
     fx.manager
         .search(
             MemoryQuery {
@@ -986,7 +1045,10 @@ async fn the_vector_path_keeps_working_memory_inside_its_session() {
     .await;
     // "멍멍이는 뭐라고 불러?" shares no word with the memory: only the vector path finds it.
     let seen = vector_search(&fx, "멍멍이는 뭐라고 불러?", &agent_in(mine), None).await;
-    assert!(seen.iter().any(|h| h.memory.uid == working.uid), "own session sees it");
+    assert!(
+        seen.iter().any(|h| h.memory.uid == working.uid),
+        "own session sees it"
+    );
     let leaked = vector_search(&fx, "멍멍이는 뭐라고 불러?", &agent_in(other), None).await;
     assert!(
         leaked.iter().all(|h| h.memory.uid != working.uid),
@@ -1003,12 +1065,20 @@ async fn the_vector_path_drops_expired_memories_and_honours_tags() {
     .await;
     let tagged = remember_with(&fx, KOREAN_SET[1], |p| p.tags = vec!["food".into()]).await;
     let hits = fx.search("멍멍이는 뭐라고 불러?", 5).await;
-    assert!(hits.iter().all(|h| h.memory.uid != expired.uid), "expired memory returned: {hits:?}");
+    assert!(
+        hits.iter().all(|h| h.memory.uid != expired.uid),
+        "expired memory returned: {hits:?}"
+    );
 
     let user = fx.user.clone();
-    let other_tag = vector_search(&fx, "얼큰한 요리 괜찮아?", &user, Some(vec!["pets".into()])).await;
-    assert!(other_tag.iter().all(|h| h.memory.uid != tagged.uid), "tag filter ignored: {other_tag:?}");
-    let same_tag = vector_search(&fx, "얼큰한 요리 괜찮아?", &user, Some(vec!["food".into()])).await;
+    let other_tag =
+        vector_search(&fx, "얼큰한 요리 괜찮아?", &user, Some(vec!["pets".into()])).await;
+    assert!(
+        other_tag.iter().all(|h| h.memory.uid != tagged.uid),
+        "tag filter ignored: {other_tag:?}"
+    );
+    let same_tag =
+        vector_search(&fx, "얼큰한 요리 괜찮아?", &user, Some(vec!["food".into()])).await;
     assert_eq!(same_tag.first().map(|h| h.memory.uid), Some(tagged.uid));
 }
 
@@ -1025,7 +1095,13 @@ async fn filtered_out_vectors_do_not_crowd_out_allowed_ones() {
         .await;
     }
     let allowed = remember_with(&fx, "사용자의 반려견은 갈색이다", |_| {}).await;
-    let hits = vector_search(&fx, "멍멍이는 뭐라고 불러?", &agent_in(Uuid::new_v4()), None).await;
+    let hits = vector_search(
+        &fx,
+        "멍멍이는 뭐라고 불러?",
+        &agent_in(Uuid::new_v4()),
+        None,
+    )
+    .await;
     assert!(hits.iter().all(|h| h.memory.kind != MemoryKind::Working));
     assert!(hits.iter().any(|h| h.memory.uid == allowed.uid), "{hits:?}");
 }
@@ -1052,9 +1128,21 @@ async fn a_chat_reservation_racing_the_worker_start_keeps_the_budget() {
         *held.lock().unwrap() = leases.iter().map(|l| l.id).collect();
     }));
     fx.remember(KOREAN_SET[0]).await; // the memory is saved; its vector waits
-    assert_eq!(chat.lock().unwrap().len(), 1, "the chat model got its memory");
-    assert_eq!(fx.engine.live_workers(), 0, "no worker runs without a lease");
-    assert_eq!(fx.engine.loads.load(Ordering::SeqCst), 0, "the load never started");
+    assert_eq!(
+        chat.lock().unwrap().len(),
+        1,
+        "the chat model got its memory"
+    );
+    assert_eq!(
+        fx.engine.live_workers(),
+        0,
+        "no worker runs without a lease"
+    );
+    assert_eq!(
+        fx.engine.loads.load(Ordering::SeqCst),
+        0,
+        "the load never started"
+    );
     assert_eq!(fx.governor.evictable_bytes(), 0);
     assert_eq!(fx.governor.reserved_bytes(), budget - 100 * MB);
     fx.assert_within_budget();

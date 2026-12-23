@@ -261,7 +261,12 @@ impl SchedulerService {
     }
 
     pub fn ai_paused(&self) -> bool {
-        let gate = self.inner.ai_gate.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let gate = self
+            .inner
+            .ai_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         self.inner.ai_paused.load(Ordering::SeqCst) || gate.is_some_and(|enabled| !enabled())
     }
 

@@ -50,7 +50,13 @@ const QWEN3_QUERY_INSTRUCTION: &str =
     "Instruct: Given a search query, retrieve the stored memories that answer it\nQuery:";
 
 /// Architectures without a KV cache (bidirectional encoders).
-const ENCODERS: [&str; 5] = ["bert", "nomic-bert", "jina-bert-v2", "xlm-roberta", "t5encoder"];
+const ENCODERS: [&str; 5] = [
+    "bert",
+    "nomic-bert",
+    "jina-bert-v2",
+    "xlm-roberta",
+    "t5encoder",
+];
 
 #[derive(Clone, Debug)]
 pub struct EmbeddingConfig {
@@ -73,7 +79,7 @@ impl Default for EmbeddingConfig {
             context_length: 2048,
             overhead_bytes: 384 * 1024 * 1024,
             batch_size: 16,
-            idle_unload: Duration::from_secs(300),
+            idle_unload: Duration::from_secs(15),
             sample_interval: Duration::from_millis(500),
             load_timeout_seconds: 120.0,
         }
@@ -82,7 +88,11 @@ impl Default for EmbeddingConfig {
 
 /// The lease the worker reserves for `model` at `context_length`: weights + KV cache (decoders)
 /// + one full-context activation batch + runtime overhead. Pessimistic, like the chat estimate.
-pub fn embedding_lease_bytes(model: &EmbeddingModelInfo, context_length: i64, overhead: i64) -> i64 {
+pub fn embedding_lease_bytes(
+    model: &EmbeddingModelInfo,
+    context_length: i64,
+    overhead: i64,
+) -> i64 {
     let ctx = context_length.min(model.context_length).max(1);
     let dims = model.dimensions.max(1);
     let kv = if ENCODERS.contains(&model.architecture.as_str()) {
@@ -269,8 +279,10 @@ impl EmbeddingService {
                 .detail("setting", "memory.embeddings_enabled"));
         }
         let Some(model) = self.resolved_model() else {
-            return Err(LaiError::not_found("no embedding model matches the setting")
-                .detail("model_id", self.model_id_setting()));
+            return Err(
+                LaiError::not_found("no embedding model matches the setting")
+                    .detail("model_id", self.model_id_setting()),
+            );
         };
         let _lifecycle = self.lifecycle.lock().await;
         let stale = {
@@ -374,11 +386,11 @@ impl EmbeddingService {
         };
         let loaded = host.load(spec).await;
         let result = match loaded {
-            Ok(info) if info.dimensions.is_some_and(|d| d != model.dimensions) => {
-                Err(LaiError::model_load("the embedding model reports another dimension")
+            Ok(info) if info.dimensions.is_some_and(|d| d != model.dimensions) => Err(
+                LaiError::model_load("the embedding model reports another dimension")
                     .detail("expected", model.dimensions)
-                    .detail("reported", info.dimensions))
-            }
+                    .detail("reported", info.dimensions),
+            ),
             Ok(info) => Ok(info),
             Err(err) => Err(err),
         };
@@ -387,7 +399,10 @@ impl EmbeddingService {
                 let still_mine = {
                     let mut slot = self.slot();
                     let mine = !lease_lost.load(Ordering::SeqCst)
-                        && slot.worker.as_ref().is_some_and(|w| w.generation == generation);
+                        && slot
+                            .worker
+                            .as_ref()
+                            .is_some_and(|w| w.generation == generation);
                     if mine {
                         slot.state = EmbeddingWorkerState::Ready;
                         slot.last_error = None;
@@ -399,7 +414,11 @@ impl EmbeddingService {
                     // Evicted while loading (the governor has already dropped the lease).
                     {
                         let mut slot = self.slot();
-                        if slot.worker.as_ref().is_some_and(|w| w.generation == generation) {
+                        if slot
+                            .worker
+                            .as_ref()
+                            .is_some_and(|w| w.generation == generation)
+                        {
                             slot.worker = None;
                             slot.state = EmbeddingWorkerState::Evicted;
                         }
@@ -423,7 +442,11 @@ impl EmbeddingService {
                 host.kill("load failed");
                 self.governor.release_now(&lease_ids);
                 let mut slot = self.slot();
-                if slot.worker.as_ref().is_some_and(|w| w.generation == generation) {
+                if slot
+                    .worker
+                    .as_ref()
+                    .is_some_and(|w| w.generation == generation)
+                {
                     slot.worker = None;
                     slot.state = EmbeddingWorkerState::Failed;
                 }
@@ -437,7 +460,11 @@ impl EmbeddingService {
     fn lost_before_load(&self, generation: u64) -> LaiError {
         let mut slot = self.slot();
         // Still in the slot: `evicted` ran before it was there and counted nothing.
-        if slot.worker.as_ref().is_some_and(|w| w.generation == generation) {
+        if slot
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.generation == generation)
+        {
             slot.worker = None;
             slot.state = EmbeddingWorkerState::Evicted;
             slot.last_error = Some("evicted: the chat model needs the memory".into());
@@ -451,7 +478,11 @@ impl EmbeddingService {
     fn evicted(&self, generation: u64, reason: &str) {
         let host = {
             let mut slot = self.slot();
-            if !slot.worker.as_ref().is_some_and(|w| w.generation == generation) {
+            if !slot
+                .worker
+                .as_ref()
+                .is_some_and(|w| w.generation == generation)
+            {
                 return;
             }
             let worker = slot.worker.take();
@@ -483,7 +514,11 @@ impl EmbeddingService {
     fn crashed(&self, generation: u64, detail: &str) {
         let lease_ids = {
             let mut slot = self.slot();
-            if !slot.worker.as_ref().is_some_and(|w| w.generation == generation) {
+            if !slot
+                .worker
+                .as_ref()
+                .is_some_and(|w| w.generation == generation)
+            {
                 return;
             }
             let worker = slot.worker.take();
@@ -608,7 +643,9 @@ impl EmbeddingService {
                 }
             })?;
             if vectors.iter().any(|v| v.len() as i64 != model.dimensions) {
-                return Err(LaiError::model("the embedding model returned another dimension"));
+                return Err(LaiError::model(
+                    "the embedding model returned another dimension",
+                ));
             }
             self.slot().last_used = Instant::now();
             self.embedded_texts

@@ -179,10 +179,10 @@ impl RetryPolicy {
                 .detail("max_attempts", self.max_attempts));
         }
         if !(0..=86_400).contains(&self.backoff_seconds) {
-            return Err(LaiError::validation(
-                "backoff_seconds must be between 0 and 86400",
-            )
-            .detail("backoff_seconds", self.backoff_seconds));
+            return Err(
+                LaiError::validation("backoff_seconds must be between 0 and 86400")
+                    .detail("backoff_seconds", self.backoff_seconds),
+            );
         }
         Ok(())
     }
@@ -249,8 +249,10 @@ impl TaskSpec {
         }
         self.trigger.validate()?;
         if self.max_runtime_seconds <= 0 {
-            return Err(LaiError::validation("max_runtime_seconds must be greater than 0")
-                .detail("max_runtime_seconds", self.max_runtime_seconds));
+            return Err(
+                LaiError::validation("max_runtime_seconds must be greater than 0")
+                    .detail("max_runtime_seconds", self.max_runtime_seconds),
+            );
         }
         if !(1..=5).contains(&self.priority) {
             return Err(LaiError::validation("priority must be between 1 and 5")
@@ -336,8 +338,10 @@ impl TaskUpdate {
         }
         if let Some(max) = self.max_runtime_seconds {
             if max <= 0 {
-                return Err(LaiError::validation("max_runtime_seconds must be greater than 0")
-                    .detail("max_runtime_seconds", max));
+                return Err(
+                    LaiError::validation("max_runtime_seconds must be greater than 0")
+                        .detail("max_runtime_seconds", max),
+                );
             }
         }
         if let (Some(enabled), Some(paused)) = (self.enabled, self.paused) {
@@ -548,8 +552,10 @@ pub fn parse_task_arguments(kind: &str, arguments: &JsonMap) -> LaiResult<TaskKi
             }
             if let Some(tools) = &parsed.allowed_tools {
                 if tools.len() > 32 {
-                    return Err(LaiError::validation("allowed_tools allows at most 32 tools")
-                        .detail("kind", kind));
+                    return Err(
+                        LaiError::validation("allowed_tools allows at most 32 tools")
+                            .detail("kind", kind),
+                    );
                 }
                 for tool in tools {
                     let n = tool.chars().count();
@@ -685,24 +691,53 @@ mod tests {
 
     #[test]
     fn triggers_are_mutually_exclusive_and_bounded() {
-        assert!(trigger(json!({"run_at": "2026-12-22T09:00:00+09:00"})).validate().is_ok());
+        assert!(trigger(json!({"run_at": "2026-12-22T09:00:00+09:00"}))
+            .validate()
+            .is_ok());
         assert!(trigger(json!({"interval_seconds": 60})).validate().is_ok());
-        assert!(trigger(json!({"cron": "0 9 * * 1-5", "timezone": "Asia/Seoul"})).validate().is_ok());
+        assert!(
+            trigger(json!({"cron": "0 9 * * 1-5", "timezone": "Asia/Seoul"}))
+                .validate()
+                .is_ok()
+        );
         assert!(trigger(json!({})).validate().is_err());
-        assert!(trigger(json!({"interval_seconds": 60, "cron": "0 9 * * *"})).validate().is_err());
-        assert!(trigger(json!({"run_at": "2026-12-22T00:00:00Z", "interval_seconds": 5})).validate().is_err());
+        assert!(
+            trigger(json!({"interval_seconds": 60, "cron": "0 9 * * *"}))
+                .validate()
+                .is_err()
+        );
+        assert!(
+            trigger(json!({"run_at": "2026-12-22T00:00:00Z", "interval_seconds": 5}))
+                .validate()
+                .is_err()
+        );
         assert!(trigger(json!({"interval_seconds": 0})).validate().is_err());
-        assert!(trigger(json!({"interval_seconds": MAX_INTERVAL_SECONDS + 1})).validate().is_err());
-        assert!(trigger(json!({"cron": "0 9 * * *", "timezone": "Mars/Olympus"})).validate().is_err());
+        assert!(
+            trigger(json!({"interval_seconds": MAX_INTERVAL_SECONDS + 1}))
+                .validate()
+                .is_err()
+        );
+        assert!(
+            trigger(json!({"cron": "0 9 * * *", "timezone": "Mars/Olympus"}))
+                .validate()
+                .is_err()
+        );
         assert!(trigger(json!({"cron": ""})).validate().is_err());
-        assert_eq!(trigger(json!({"interval_seconds": 5})).timezone, "Asia/Seoul");
+        assert_eq!(
+            trigger(json!({"interval_seconds": 5})).timezone,
+            "Asia/Seoul"
+        );
         assert!(trigger(json!({"interval_seconds": 5})).is_recurring());
         assert!(!trigger(json!({"run_at": "2026-12-22T00:00:00Z"})).is_recurring());
     }
 
     #[test]
     fn spec_and_retry_constraints() {
-        let mut spec = TaskSpec::new("아침 알림", "reminder", trigger(json!({"interval_seconds": 60})));
+        let mut spec = TaskSpec::new(
+            "아침 알림",
+            "reminder",
+            trigger(json!({"interval_seconds": 60})),
+        );
         assert!(spec.validate().is_ok());
         spec.priority = 6;
         assert!(spec.validate().is_err());
@@ -730,8 +765,7 @@ mod tests {
 
     #[test]
     fn update_distinguishes_null_from_omitted() {
-        let omitted: TaskUpdate =
-            serde_json::from_value(json!({"task_id": Uuid::nil()})).unwrap();
+        let omitted: TaskUpdate = serde_json::from_value(json!({"task_id": Uuid::nil()})).unwrap();
         assert_eq!(omitted.expires_at, None);
         let cleared: TaskUpdate =
             serde_json::from_value(json!({"task_id": Uuid::nil(), "expires_at": null})).unwrap();
@@ -775,15 +809,62 @@ mod tests {
     fn kind_allowlist_and_arguments() {
         let ids: Vec<String> = task_kind_infos().into_iter().map(|k| k.id).collect();
         assert_eq!(ids, ["agent_goal", "backup", "reminder"]);
-        assert!(parse_task_arguments("agent_goal", &json!({"goal": "오늘 날짜 알려줘"}).as_object().unwrap().clone()).is_ok());
-        assert!(parse_task_arguments("agent_goal", &json!({"goal": ""}).as_object().unwrap().clone()).is_err());
-        assert!(parse_task_arguments("agent_goal", &json!({"goal": "x".repeat(4001)}).as_object().unwrap().clone()).is_err());
-        assert!(parse_task_arguments("agent_goal", &json!({"goal": "x", "allowed_tools": vec!["a"; 33]}).as_object().unwrap().clone()).is_err());
+        assert!(parse_task_arguments(
+            "agent_goal",
+            &json!({"goal": "오늘 날짜 알려줘"})
+                .as_object()
+                .unwrap()
+                .clone()
+        )
+        .is_ok());
+        assert!(parse_task_arguments(
+            "agent_goal",
+            &json!({"goal": ""}).as_object().unwrap().clone()
+        )
+        .is_err());
+        assert!(parse_task_arguments(
+            "agent_goal",
+            &json!({"goal": "x".repeat(4001)})
+                .as_object()
+                .unwrap()
+                .clone()
+        )
+        .is_err());
+        assert!(parse_task_arguments(
+            "agent_goal",
+            &json!({"goal": "x", "allowed_tools": vec!["a"; 33]})
+                .as_object()
+                .unwrap()
+                .clone()
+        )
+        .is_err());
         assert!(parse_task_arguments("backup", &json!({}).as_object().unwrap().clone()).is_ok());
-        assert!(parse_task_arguments("backup", &json!({"path": "/tmp"}).as_object().unwrap().clone()).is_err());
-        assert!(parse_task_arguments("reminder", &json!({"title": "물 마시기", "body": "한 잔"}).as_object().unwrap().clone()).is_ok());
-        assert!(parse_task_arguments("reminder", &json!({"title": "x".repeat(201)}).as_object().unwrap().clone()).is_err());
-        let err = parse_task_arguments("shell", &json!({"command": "id"}).as_object().unwrap().clone()).unwrap_err();
+        assert!(parse_task_arguments(
+            "backup",
+            &json!({"path": "/tmp"}).as_object().unwrap().clone()
+        )
+        .is_err());
+        assert!(parse_task_arguments(
+            "reminder",
+            &json!({"title": "물 마시기", "body": "한 잔"})
+                .as_object()
+                .unwrap()
+                .clone()
+        )
+        .is_ok());
+        assert!(parse_task_arguments(
+            "reminder",
+            &json!({"title": "x".repeat(201)})
+                .as_object()
+                .unwrap()
+                .clone()
+        )
+        .is_err());
+        let err = parse_task_arguments(
+            "shell",
+            &json!({"command": "id"}).as_object().unwrap().clone(),
+        )
+        .unwrap_err();
         assert_eq!(err.code, crate::errors::ErrorCode::ValidationFailed);
     }
 }

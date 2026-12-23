@@ -467,12 +467,13 @@ pub struct InferencePacing {
 pub const MAX_TOKEN_PAUSE_MS: i64 = 1_000;
 
 /// `inference.effort` values, least to most compute.
-pub const EFFORT_LEVELS: &[&str] = &["low", "medium", "high"];
+pub const EFFORT_LEVELS: &[&str] = &["very_low", "low", "medium", "high"];
 
 /// The share of the time the engine may work at an effort (percent). The reply is the same at
 /// every effort: only how hard the GPU and CPU work, and so how fast it arrives, changes.
 pub fn effort_duty_percent(effort: &str) -> i64 {
     match effort {
+        "very_low" => 12,
         "low" => 30,
         "medium" => 60,
         _ => 100,

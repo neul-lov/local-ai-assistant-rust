@@ -32,6 +32,7 @@ use lai_agent::web_tools::build_web_tools;
 use lai_application::account_service::{AccountGrants, AccountService, AccountServiceDeps};
 use lai_application::automation_service::{AutomationParams, AutomationService};
 use lai_application::chat_service::ChatService;
+use lai_application::cloud_account::CloudAccount;
 use lai_application::consolidation::ConsolidationService;
 use lai_application::context_manager::ContextManager;
 use lai_application::dispatcher::RequestRouter;
@@ -40,17 +41,18 @@ use lai_application::embedding_reindex::{EmbeddingReindexer, ReindexConfig};
 use lai_application::governor::{RecordedPressureSource, SystemGovernor};
 use lai_application::handlers::SystemHandlers;
 use lai_application::lifecycle::{AuditLifecycleMarker, LifecycleManager};
-use lai_application::llm::RuntimeLanguageModel;
 use lai_application::memory::ModelMemoryGovernor;
 use lai_application::memory_manager::MemoryManager;
 use lai_application::model_service::ModelService;
 use lai_application::notifications::NotificationService;
 use lai_application::permissions::PermissionService;
+use lai_application::routing::{HybridRouter, RouterDeps};
 use lai_application::scheduler_service::{SchedulerDeps, SchedulerService};
 use lai_application::screen_service::ScreenService;
 use lai_application::settings_service::SettingsService;
 use lai_application::tasks::TaskRegistry;
 use lai_contracts::audit::AuditSink;
+use lai_contracts::chat::ChatStore;
 use lai_contracts::components::automation::AutomationBackend;
 use lai_contracts::components::browser::BrowserWorkerHost;
 use lai_contracts::components::context::ContextStore;
@@ -70,6 +72,7 @@ use lai_infra_accounts::{GoogleOAuth, GoogleRest, TcpLoopbackListener};
 use lai_infra_browser::{
     find_chromium, find_window_chromium, SubprocessBrowserHost, WorkerCommand,
 };
+use lai_infra_cloud::CloudLanguageModel;
 use lai_infra_db::{
     SqliteAccountStore, SqliteAgentStore, SqliteAuditLog, SqliteChatStore, SqliteContextStore,
     SqliteDatabase, SqliteMemoryStore, SqliteModelRegistry, SqliteNotificationOutbox,
@@ -167,6 +170,9 @@ pub struct CoreApplication {
     pub system_governor: SystemGovernor,
     pub catalog: Arc<dyn ModelCatalog>,
     pub model_service: Arc<ModelService>,
+    /// Hybrid routing: which model answers (cloud, tiny local, large local), and the cloud account.
+    pub model_router: Arc<HybridRouter>,
+    pub cloud_account: Arc<CloudAccount>,
     pub permissions: Arc<PermissionService>,
     pub chat_store: Arc<SqliteChatStore>,
     pub memory: Arc<MemoryManager>,
@@ -297,11 +303,14 @@ impl CoreApplication {
         let g = system_governor.clone();
         {
             // The user's effort on top of the governor's pacing.
-            let value = value.clone();
-            model_service.set_pacing(Arc::new(move || {
-                g.pacing()
-                    .with_effort(value("inference.effort").as_str().unwrap_or("high"))
-            }));
+            let (value, tiny) = (value.clone(), g.clone());
+            model_service.set_pacing(
+                Arc::new(move || {
+                    g.pacing()
+                        .with_effort(value("inference.effort").as_str().unwrap_or("very_low"))
+                }),
+                Arc::new(move || tiny.pacing()),
+            );
         }
         let governed = system_governor.govern(value.clone());
         let governed_int = {
@@ -329,6 +338,35 @@ impl CoreApplication {
             }
         }));
 
+        // ---- Hybrid routing: every model call goes through the router. It keeps private work on
+        // this Mac, sends the rest to the cloud model when one is set up, and loads a local model
+        // only when one has to answer. The key is read from the Keychain for each call.
+        let keychain = Arc::new(Self::keychain(&settings));
+        let cloud_account = Arc::new(CloudAccount::new(Arc::new(value.clone()), keychain.clone()));
+        let cloud = {
+            let value = value.clone();
+            Arc::new(CloudLanguageModel::new(
+                cloud_account.clone(),
+                Arc::new(move || {
+                    let seconds = value("routing.cloud_timeout_seconds").as_u64();
+                    Duration::from_secs(seconds.unwrap_or(30))
+                }),
+            )?)
+        };
+        let model_router = {
+            let sg = system_governor.clone();
+            HybridRouter::new(RouterDeps {
+                models: model_service.clone(),
+                cloud,
+                account: cloud_account.clone(),
+                settings: Arc::new(value.clone()),
+                level: Arc::new(move || sg.level()),
+                tasks: tasks.clone(),
+            })
+        };
+        let mr = model_router.clone();
+        settings_service.add_listener(Arc::new(move |keys| mr.settings_changed(keys)));
+
         let permissions = Arc::new(PermissionService::new(
             Arc::new(SqlitePermissionGrantStore::new(database.clone())),
             audit.clone(),
@@ -338,7 +376,7 @@ impl CoreApplication {
         let chat_store = Arc::new(SqliteChatStore::new(database.clone()));
 
         // ---- Phase 3: long-term memory, agent core, context lifecycle
-        let llm = Arc::new(RuntimeLanguageModel::new(model_service.clone()));
+        let llm = model_router.clone();
         let memory_store = Arc::new(SqliteMemoryStore::new(database.clone()));
         // ---- Phase 8.5: Korean embeddings. The worker's memory is an evictable lease in the
         // 15 GB budget: a chat model reservation evicts it, and it never evicts anything itself.
@@ -384,10 +422,9 @@ impl CoreApplication {
             system_governor.set_own_activity(
                 Arc::new(move || ms.generating()),
                 Arc::new(move || {
-                    [ms2.status().worker_pid, emb.status().pid]
-                        .into_iter()
-                        .flatten()
-                        .collect()
+                    let mut pids = ms2.worker_pids();
+                    pids.extend(emb.status().pid);
+                    pids
                 }),
             );
         }
@@ -497,7 +534,6 @@ impl CoreApplication {
         build_screen_tools(&tools, screen.clone())?;
 
         // ---- Phase 6: Account Hub (tokens only in the Keychain and in memory)
-        let keychain = Arc::new(Self::keychain(&settings));
         let accounts = AccountService::new(AccountServiceDeps {
             store: Arc::new(SqliteAccountStore::new(database.clone())),
             secrets: keychain.clone(),
@@ -552,6 +588,7 @@ impl CoreApplication {
             Arc::new(int("agent.max_steps")),
             Arc::new(int("agent.max_tool_calls")),
         );
+        agent.set_router(model_router.clone());
         let b = browser.clone();
         agent.add_on_finished(Arc::new(move |task_id| {
             let b = b.clone();
@@ -601,7 +638,8 @@ impl CoreApplication {
         let sc = scheduler.clone();
         settings_service.add_listener(Arc::new(move |keys| sc.settings_changed(keys)));
         // ---- AI engine power (`engine.enabled`): off stops the models, cancels replies and agent
-        // tasks, and holds scheduled AI runs; on loads the model that was loaded before.
+        // tasks, and holds scheduled AI runs; on loads the model the user had loaded before. A model
+        // the router had loaded on demand is loaded again when a request needs it.
         {
             let engine_on = Arc::new(flag("engine.enabled"));
             // Read when each starts, after the settings are loaded: "off" survives restarts.
@@ -609,22 +647,14 @@ impl CoreApplication {
             scheduler.set_ai_gate(engine_on.clone());
             let (ms, ag, sc) = (model_service.clone(), agent.clone(), scheduler.clone());
             let switching = Arc::new(tokio::sync::Mutex::new(()));
-            let default_model = {
-                let value = value.clone();
-                move || {
-                    value("model.default_id")
-                        .as_str()
-                        .filter(|id| !id.is_empty())
-                        .map(str::to_string)
-                }
-            };
+            let (settings, mr) = (settings_service.clone(), model_router.clone());
             settings_service.add_listener(Arc::new(move |keys| {
                 if !keys.iter().any(|k| k == "engine.enabled") {
                     return;
                 }
                 let (ms, ag, sc) = (ms.clone(), ag.clone(), sc.clone());
                 let (engine_on, switching) = (engine_on.clone(), switching.clone());
-                let fallback = default_model();
+                let (fallback, mr) = (settings.startup_model(), mr.clone());
                 tokio::spawn(async move {
                     // One change at a time, each to the newest choice: a quick off and on would
                     // otherwise end in the order the two finish.
@@ -641,7 +671,8 @@ impl CoreApplication {
                             log_error("engine.agent_cancel_failed", &err);
                         }
                     }
-                    let cancelled = ms.set_engine_enabled(false, None, "user").await;
+                    let cloud = mr.cancel_cloud() as i64;
+                    let cancelled = cloud + ms.set_engine_enabled(false, None, "user").await;
                     log::info!("engine.off cancelled_generations={cancelled}");
                 });
             }));
@@ -685,7 +716,7 @@ impl CoreApplication {
         let chat = Arc::new(
             ChatService::new(
                 chat_store.clone(),
-                model_service.clone(),
+                model_router.clone(),
                 Arc::new(flag("memory.persist_chat")),
                 memory.clone(),
                 context.clone(),
@@ -752,6 +783,8 @@ impl CoreApplication {
             system_governor,
             catalog,
             model_service,
+            model_router,
+            cloud_account,
             permissions,
             chat_store,
             memory,
@@ -923,6 +956,8 @@ impl CoreApplication {
             agent: Some(self.agent.clone()),
             scheduler: Some(self.scheduler.clone()),
             automation: Some(self.automation.clone()),
+            router: self.model_router.clone(),
+            cloud_account: self.cloud_account.clone(),
         }));
         let p3 = Arc::new(Phase3Handlers::new(
             self.agent.clone(),
@@ -1025,11 +1060,29 @@ impl CoreApplication {
         }
     }
 
-    /// Finish consolidation runs a crash interrupted. Extraction needs the model's tokenizer, so
-    /// this waits until a model is loaded; runs stay safely parked (old context still in use).
+    /// Whether interrupted consolidation runs can go on without loading a large model for them:
+    /// one is loaded anyway, or the cloud may read every conversation concerned.
+    async fn can_recover(&self) -> bool {
+        if self.model_service.loaded_model_id().is_some() {
+            return true;
+        }
+        if !self.model_router.cloud_ready().await {
+            return false;
+        }
+        for run in self.context_store.open_runs().await.unwrap_or_default() {
+            match self.chat_store.session(run.session_id).await {
+                Ok(Some(session)) if !session.local_only => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Finish consolidation runs a crash interrupted. Runs stay safely parked until a model is at
+    /// hand (old context still in use); the next long turn of the conversation finishes them too.
     async fn recovery_loop(self: Arc<Self>) {
         loop {
-            if self.model_service.loaded_model_id().is_some() {
+            if self.can_recover().await {
                 match self.context_store.open_runs().await {
                     Ok(runs) if runs.is_empty() => return,
                     Ok(_) => match self.consolidation.resume_open().await {

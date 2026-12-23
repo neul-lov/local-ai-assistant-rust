@@ -132,13 +132,18 @@ impl EmbeddingReindexer {
                 .detail("setting", "memory.embeddings_enabled"));
         }
         let Some(model) = self.service.resolved_model() else {
-            return Err(LaiError::not_found("no embedding model matches the setting")
-                .detail("model_id", self.service.model_id_setting()));
+            return Err(
+                LaiError::not_found("no embedding model matches the setting")
+                    .detail("model_id", self.service.model_id_setting()),
+            );
         };
         // Vectors of other models are never read again: drop them (a model change re-embeds).
         let purged = self.store.purge_other_models(&model.id).await?;
         if purged > 0 {
-            log::info!("embedding.reindex_purged rows={purged} keep_model={}", model.id);
+            log::info!(
+                "embedding.reindex_purged rows={purged} keep_model={}",
+                model.id
+            );
         }
         let coverage = self.store.coverage(&model.id, model.dimensions).await?;
         let now = Timestamp::now();
@@ -146,7 +151,11 @@ impl EmbeddingReindexer {
             id: Uuid::new_v4(),
             model_id: model.id.clone(),
             status: ReindexJobStatus::Running,
-            total: if force { coverage.eligible } else { coverage.stale },
+            total: if force {
+                coverage.eligible
+            } else {
+                coverage.stale
+            },
             done: 0,
             failed: 0,
             force,
@@ -181,7 +190,10 @@ impl EmbeddingReindexer {
         let Some((mut job, cursor)) = self.store.latest_job().await? else {
             return Ok(None);
         };
-        if !matches!(job.status, ReindexJobStatus::Running | ReindexJobStatus::Paused) {
+        if !matches!(
+            job.status,
+            ReindexJobStatus::Running | ReindexJobStatus::Paused
+        ) {
             return Ok(None);
         }
         job.status = ReindexJobStatus::Running;
@@ -214,7 +226,10 @@ impl EmbeddingReindexer {
         let Some((mut job, cursor)) = self.store.latest_job().await? else {
             return Ok(None);
         };
-        if matches!(job.status, ReindexJobStatus::Running | ReindexJobStatus::Paused) {
+        if matches!(
+            job.status,
+            ReindexJobStatus::Running | ReindexJobStatus::Paused
+        ) {
             let now = Timestamp::now();
             job.status = ReindexJobStatus::Cancelled;
             job.pause_reason = None;
@@ -344,12 +359,18 @@ impl EmbeddingReindexer {
                     job.pause_reason = None;
                     job.finished_at = Some(now);
                     self.save(&mut job, cursor).await;
-                    log::info!("embedding.reindex_cancelled job={} done={}", job.id, job.done);
+                    log::info!(
+                        "embedding.reindex_cancelled job={} done={}",
+                        job.id,
+                        job.done
+                    );
                 }
                 return;
             }
             if let Some(reason) = self.pause_reason(&job) {
-                if job.status != ReindexJobStatus::Paused || job.pause_reason.as_deref() != Some(&reason) {
+                if job.status != ReindexJobStatus::Paused
+                    || job.pause_reason.as_deref() != Some(&reason)
+                {
                     job.status = ReindexJobStatus::Paused;
                     job.pause_reason = Some(reason);
                     self.save(&mut job, cursor).await;
@@ -379,7 +400,11 @@ impl EmbeddingReindexer {
                     }
                 };
                 job.model_id = model.id.clone();
-                job.total = if job.force { coverage.eligible } else { coverage.stale };
+                job.total = if job.force {
+                    coverage.eligible
+                } else {
+                    coverage.stale
+                };
                 job.done = 0;
                 job.failed = 0;
                 cursor = 0;
@@ -450,7 +475,10 @@ impl EmbeddingReindexer {
                         match stored {
                             Ok(_) => job.done += 1,
                             Err(err) => {
-                                log::error!("embedding.reindex_put_failed id={} error={err}", item.memory_id);
+                                log::error!(
+                                    "embedding.reindex_put_failed id={} error={err}",
+                                    item.memory_id
+                                );
                                 job.failed += 1;
                             }
                         }

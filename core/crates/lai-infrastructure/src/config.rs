@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 
 use lai_contracts::base::{JsonMap, JsonValue};
 use lai_contracts::config::{
-    AccountsConfig, AutomationConfig, GovernorConfig, BrowserConfig, ConfigIssue, DatabaseConfig, IPCConfig,
-    Issues, LoggingConfig, MemoryConfig, ModelsConfig, ResourceBudgetConfig,
+    AccountsConfig, AutomationConfig, BrowserConfig, ConfigIssue, DatabaseConfig, GovernorConfig,
+    IPCConfig, Issues, LoggingConfig, MemoryConfig, ModelsConfig, ResourceBudgetConfig,
     MAX_UNIX_SOCKET_PATH_BYTES,
 };
 use lai_contracts::errors::{LaiError, LaiResult};

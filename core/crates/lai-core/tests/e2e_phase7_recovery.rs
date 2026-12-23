@@ -89,7 +89,10 @@ async fn restart_recovery_resumes_agent_task_whose_run_link_was_not_written() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(run.agent_task_id, None, "the run link was never written back");
+    assert_eq!(
+        run.agent_task_id, None,
+        "the run link was never written back"
+    );
     let agent_task = first
         .agent_store
         .create(
@@ -116,7 +119,10 @@ async fn restart_recovery_resumes_agent_task_whose_run_link_was_not_written() {
     for _ in 0..400 {
         runs = runs_for(&client, &task_id).await;
         if runs.first().is_some_and(|r| {
-            matches!(r["status"].as_str(), Some("failed" | "succeeded" | "cancelled"))
+            matches!(
+                r["status"].as_str(),
+                Some("failed" | "succeeded" | "cancelled")
+            )
         }) {
             break;
         }
@@ -124,7 +130,10 @@ async fn restart_recovery_resumes_agent_task_whose_run_link_was_not_written() {
     }
     assert_eq!(runs.len(), 1, "one slot row, never a duplicate: {runs:?}");
     assert_eq!(runs[0]["id"], run.id.to_string());
-    assert_eq!(runs[0]["attempt"], 2, "the interrupted slot was retried: {runs:?}");
+    assert_eq!(
+        runs[0]["attempt"], 2,
+        "the interrupted slot was retried: {runs:?}"
+    );
     assert_eq!(
         runs[0]["agent_task_id"],
         agent_task.id.to_string(),
@@ -134,7 +143,11 @@ async fn restart_recovery_resumes_agent_task_whose_run_link_was_not_written() {
     // that the existing task was resumed (resume_count) and no second agent task exists.
     let tasks = ok(&client, "agent.list", json!({})).await["tasks"].clone();
     let tasks = tasks.as_array().unwrap();
-    assert_eq!(tasks.len(), 1, "no duplicate agent task was spawned: {tasks:?}");
+    assert_eq!(
+        tasks.len(),
+        1,
+        "no duplicate agent task was spawned: {tasks:?}"
+    );
     assert_eq!(tasks[0]["id"], agent_task.id.to_string());
     assert!(
         tasks[0]["resume_count"].as_i64().unwrap() >= 1,

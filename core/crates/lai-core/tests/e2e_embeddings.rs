@@ -63,7 +63,10 @@ async fn snapshot(client: &IpcClient) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn embeddings_end_to_end_with_eviction_and_reindex() {
     let tmp = short_tmp();
-    let settings = make_settings(tmp.path(), json!({"models": {"auto_restart_on_crash": true}}));
+    let settings = make_settings(
+        tmp.path(),
+        json!({"models": {"auto_restart_on_crash": true}}),
+    );
     let models = settings.models_dir();
     std::fs::create_dir_all(models.join("embeddings")).unwrap();
     let embedder = models.join("embeddings/Qwen3-Embedding-0.6B-test.gguf");
@@ -81,11 +84,14 @@ async fn embeddings_end_to_end_with_eviction_and_reindex() {
     assert_eq!(status["model"]["dimensions"], 64);
     assert_eq!(status["worker"]["state"], "idle");
     let listing = ok(&client, "model.list", json!({})).await;
-    assert!(listing["models"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|m| !m.to_string().contains("embeddings")), "{listing}");
+    assert!(
+        listing["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| !m.to_string().contains("embeddings")),
+        "{listing}"
+    );
 
     // Writes are embedded on the way in by a separate worker process holding a lease.
     for text in MEMORIES {
@@ -147,7 +153,10 @@ async fn embeddings_end_to_end_with_eviction_and_reindex() {
         .unwrap();
     let (_, chat) = load(&client, "padded.gguf", None).await;
     let need = chat["estimate"]["total_bytes"].as_i64().unwrap();
-    assert!(need > budget - lease && need <= budget, "need {need}, lease {lease}");
+    assert!(
+        need > budget - lease && need <= budget,
+        "need {need}, lease {lease}"
+    );
     let status = embeddings(&client).await;
     assert_eq!(status["worker"]["state"], "evicted", "{status}");
     assert_eq!(status["worker"]["evictions"], 1);
@@ -185,7 +194,12 @@ async fn embeddings_end_to_end_with_eviction_and_reindex() {
     assert_eq!(status["job"]["done"], 1);
 
     // Cancel with nothing running is a no-op; `force` re-embeds everything.
-    ok(&client, "memory.reindex_embeddings", json!({"action": "cancel"})).await;
+    ok(
+        &client,
+        "memory.reindex_embeddings",
+        json!({"action": "cancel"}),
+    )
+    .await;
     ok(
         &client,
         "memory.reindex_embeddings",
@@ -265,7 +279,11 @@ async fn an_interrupted_reindex_resumes_after_a_core_restart() {
     )
     .await;
     for i in 0..40 {
-        remember(&client, &format!("{} (메모 {i})", MEMORIES[i % MEMORIES.len()])).await;
+        remember(
+            &client,
+            &format!("{} (메모 {i})", MEMORIES[i % MEMORIES.len()]),
+        )
+        .await;
     }
     assert_eq!(embeddings(&client).await["stale"], 40);
     ok(

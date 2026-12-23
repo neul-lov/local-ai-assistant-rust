@@ -32,8 +32,8 @@ use lai_contracts::components::automation::{
 };
 use lai_contracts::errors::{ErrorCode, LaiError, LaiResult};
 use lai_contracts::json_map;
-use lai_contracts::JsonValue;
 use lai_contracts::lifecycle::{Component, HealthCheck};
+use lai_contracts::JsonValue;
 
 /// Default `automation.user_pause_seconds`.
 pub const DEFAULT_USER_PAUSE_SECONDS: f64 = 2.0;
@@ -389,8 +389,14 @@ impl AutomationService {
         let _guard = self.inner.gate_lock.lock().await;
         if acts {
             if let Err(err) = self.wait_until_idle().await {
-                self.audit_ui(op, &app, task_id, AuditOutcome::Denied, Some(err.code.as_str()))
-                    .await;
+                self.audit_ui(
+                    op,
+                    &app,
+                    task_id,
+                    AuditOutcome::Denied,
+                    Some(err.code.as_str()),
+                )
+                .await;
                 return Err(err);
             }
         } else if self.suspended() {

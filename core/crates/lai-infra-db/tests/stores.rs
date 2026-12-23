@@ -756,7 +756,14 @@ async fn agent_task_is_linked_to_a_scheduled_run_once() {
     let agents = SqliteAgentStore::new(f.db.clone());
     let run_id = Uuid::new_v4();
     let task = agents
-        .create(None, "goal".into(), vec![], 5, "scheduler".into(), Some(run_id))
+        .create(
+            None,
+            "goal".into(),
+            vec![],
+            5,
+            "scheduler".into(),
+            Some(run_id),
+        )
         .await
         .unwrap();
     assert_eq!(task.scheduler_run_id, Some(run_id));
@@ -773,7 +780,14 @@ async fn agent_task_is_linked_to_a_scheduled_run_once() {
     assert!(json.get("scheduler_run_id").is_none());
     // One agent task per scheduled run (partial UNIQUE index).
     assert!(agents
-        .create(None, "dup".into(), vec![], 5, "scheduler".into(), Some(run_id))
+        .create(
+            None,
+            "dup".into(),
+            vec![],
+            5,
+            "scheduler".into(),
+            Some(run_id)
+        )
         .await
         .is_err());
     // Tasks without a scheduled run stay unlinked.
@@ -941,4 +955,112 @@ async fn model_registry() -> LaiResult<()> {
     assert_eq!(registry.paths().await?, ["/models/b"]);
     f.db.stop().await?;
     Ok(())
+}
+
+// ------------------------------------------------------------------ local-only (migration 0011)
+
+#[tokio::test]
+async fn a_local_only_conversation_marks_its_tasks_and_memories_for_good() {
+    let f = Fixture::new().await;
+    let chats = SqliteChatStore::new(f.db.clone());
+    let agents = SqliteAgentStore::new(f.db.clone());
+    let memories = SqliteMemoryStore::new(f.db.clone());
+    let (private, open) = (
+        chats.create_session(None).await.unwrap(),
+        chats.create_session(None).await.unwrap(),
+    );
+    assert!(!private.local_only && !open.local_only);
+    let before = remember(&memories, private.id, "saved before the mark").await;
+    let other = remember(&memories, open.id, "from another conversation").await;
+    let running = agents
+        .create(Some(private.id), "goal".into(), vec![], 5, "t".into(), None)
+        .await
+        .unwrap();
+    assert!(!running.local_only);
+
+    chats.mark_local_only(private.id).await.unwrap();
+    chats.mark_local_only(private.id).await.unwrap(); // again: nothing changes
+    assert!(chats.session(private.id).await.unwrap().unwrap().local_only);
+    assert!(!chats.session(open.id).await.unwrap().unwrap().local_only);
+    assert!(agents.get(running.id).await.unwrap().unwrap().local_only);
+    // Tasks and memories made in it afterwards are marked as they are written.
+    let later = agents
+        .create(Some(private.id), "goal".into(), vec![], 5, "t".into(), None)
+        .await
+        .unwrap();
+    assert!(later.local_only);
+    let after = remember(&memories, private.id, "saved after the mark").await;
+    let local = |uid| {
+        let memories = &memories;
+        async move { memories.get(uid).await.unwrap().unwrap().local_only }
+    };
+    assert!(local(before).await && local(after).await);
+    assert!(!local(other).await);
+    // One way, whatever writes to the tables.
+    for table in ["memory_sessions", "agent_tasks", "memories"] {
+        assert!(
+            f.exec(format!(
+                "UPDATE {table} SET local_only = 0 WHERE local_only = 1"
+            ))
+            .await
+            .is_err(),
+            "{table}"
+        );
+    }
+    assert!(chats
+        .mark_local_only(Uuid::new_v4())
+        .await
+        .is_err_and(|e| e.is(ErrorKind::NotFound)));
+}
+
+#[tokio::test]
+async fn a_task_that_turns_local_only_takes_its_conversation_along() {
+    let f = Fixture::new().await;
+    let chats = SqliteChatStore::new(f.db.clone());
+    let agents = SqliteAgentStore::new(f.db.clone());
+    let memories = SqliteMemoryStore::new(f.db.clone());
+    let session = chats.create_session(None).await.unwrap();
+    let task = agents
+        .create(Some(session.id), "goal".into(), vec![], 5, "t".into(), None)
+        .await
+        .unwrap();
+    let alone = agents
+        .create(None, "no conversation".into(), vec![], 5, "t".into(), None)
+        .await
+        .unwrap();
+    let event = |task_id| {
+        let mut e = NewArchiveEvent::new(
+            format!("test:{}", Uuid::new_v4()),
+            ArchiveKind::ToolResult,
+            Trust::Tool,
+            "result",
+        );
+        e.task_id = Some(task_id);
+        e
+    };
+    let events = memories
+        .archive(vec![event(task.id), event(alone.id)])
+        .await
+        .unwrap();
+    assert!(!memories.any_local_only(vec![events[0].id]).await.unwrap());
+    agents.mark_local_only(task.id).await.unwrap();
+    assert!(chats.session(session.id).await.unwrap().unwrap().local_only);
+    assert!(memories
+        .any_local_only(vec![events[1].id, events[0].id])
+        .await
+        .unwrap());
+    assert!(!memories.any_local_only(vec![events[1].id]).await.unwrap());
+    assert!(!agents.get(alone.id).await.unwrap().unwrap().local_only);
+}
+
+#[tokio::test]
+async fn an_automatic_title_never_replaces_one() {
+    let f = Fixture::new().await;
+    let chats = SqliteChatStore::new(f.db.clone());
+    let s = chats.create_session(None).await.unwrap();
+    assert!(chats.set_auto_title(s.id, "first".into()).await.unwrap());
+    assert!(!chats.set_auto_title(s.id, "second".into()).await.unwrap());
+    let now = chats.session(s.id).await.unwrap().unwrap();
+    assert_eq!(now.title.as_deref(), Some("first"));
+    assert_eq!(now.updated_at, s.updated_at);
 }

@@ -88,7 +88,10 @@ pub fn estimate_model_memory(
     // All products and sums are checked: corrupt GGUF metadata (e.g. a huge block_count) must
     // fail the estimate instead of wrapping around (debug: panic, release: negative estimate that
     // passes the fit check).
-    let dims = arch.key_dim.checked_add(arch.value_dim).ok_or_else(overflow)?;
+    let dims = arch
+        .key_dim
+        .checked_add(arch.value_dim)
+        .ok_or_else(overflow)?;
     let kv_attention = checked_prod(&[
         arch.kv_layers,
         arch.kv_heads,
@@ -98,14 +101,12 @@ pub fn estimate_model_memory(
     ])
     .ok_or_else(overflow)?;
     let recurrent_layers = (arch.layers - arch.kv_layers).max(0);
-    let kv_recurrent = checked_prod(&[
-        recurrent_layers,
-        arch.hidden_size,
-        RECURRENT_STATE_DIM,
-        F32,
-    ])
-    .ok_or_else(overflow)?;
-    let kv = kv_attention.checked_add(kv_recurrent).ok_or_else(overflow)?;
+    let kv_recurrent =
+        checked_prod(&[recurrent_layers, arch.hidden_size, RECURRENT_STATE_DIM, F32])
+            .ok_or_else(overflow)?;
+    let kv = kv_attention
+        .checked_add(kv_recurrent)
+        .ok_or_else(overflow)?;
     let overhead_weight = (weights as f64 * config.overhead_fraction) as i64;
     let overhead = config
         .engine_overhead_bytes
@@ -264,13 +265,13 @@ impl ModelMemoryGovernor {
             };
             let reclaimable: i64 = evictable.iter().map(|h| bytes_of(&leases, h)).sum();
             if evict.is_some() || reserved - reclaimable + wanted > budget {
-                return Err(
-                    LaiError::memory_cap_exceeded("the model memory cap would be exceeded")
-                        .detail("requested_bytes", wanted)
-                        .detail("reserved_bytes", reserved)
-                        .detail("budget_bytes", budget)
-                        .detail("hard_cap_bytes", MODEL_MEMORY_HARD_CAP_BYTES),
-                );
+                return Err(LaiError::memory_cap_exceeded(
+                    "the model memory cap would be exceeded",
+                )
+                .detail("requested_bytes", wanted)
+                .detail("reserved_bytes", reserved)
+                .detail("budget_bytes", budget)
+                .detail("hard_cap_bytes", MODEL_MEMORY_HARD_CAP_BYTES));
             }
             let mut free = budget - reserved;
             while free < wanted && !evictable.is_empty() {
@@ -285,7 +286,10 @@ impl ModelMemoryGovernor {
                 for id in &holder.lease_ids {
                     leases.shift_remove(id);
                 }
-                log::warn!("resources.evicted owner={owner} for={}", requests.first().map_or("", |r| r.owner.as_str()));
+                log::warn!(
+                    "resources.evicted owner={owner} for={}",
+                    requests.first().map_or("", |r| r.owner.as_str())
+                );
                 (holder.evict)(&owner);
             }
         }

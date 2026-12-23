@@ -154,8 +154,7 @@ impl SubprocessHelperLauncher {
 #[async_trait]
 impl ScreenHelperLauncher for SubprocessHelperLauncher {
     fn executable(&self) -> Option<String> {
-        (self.resolver)()
-            .map(|c| c.program.display().to_string())
+        (self.resolver)().map(|c| c.program.display().to_string())
     }
 
     async fn launch(&self) -> LaiResult<Arc<dyn ScreenHelper>> {

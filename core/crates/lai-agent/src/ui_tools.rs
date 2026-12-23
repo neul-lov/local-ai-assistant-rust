@@ -43,10 +43,42 @@ pub const UI_SCROLL_SCHEMA: &str = r##"{"additionalProperties": false, "properti
 
 /// Words that make a click a confirm-tier action (sending, deleting, buying, submitting).
 pub const CONFIRM_WORDS: &[&str] = &[
-    "send", "delete", "remove", "erase", "trash", "buy", "purchase", "pay", "order", "checkout",
-    "check out", "submit", "post", "publish", "transfer", "confirm", "sign", "place order",
-    "전송", "보내기", "보내", "삭제", "제거", "지우기", "휴지통", "구매", "구입", "결제", "주문",
-    "제출", "게시", "등록", "송금", "이체", "확인", "서명",
+    "send",
+    "delete",
+    "remove",
+    "erase",
+    "trash",
+    "buy",
+    "purchase",
+    "pay",
+    "order",
+    "checkout",
+    "check out",
+    "submit",
+    "post",
+    "publish",
+    "transfer",
+    "confirm",
+    "sign",
+    "place order",
+    "전송",
+    "보내기",
+    "보내",
+    "삭제",
+    "제거",
+    "지우기",
+    "휴지통",
+    "구매",
+    "구입",
+    "결제",
+    "주문",
+    "제출",
+    "게시",
+    "등록",
+    "송금",
+    "이체",
+    "확인",
+    "서명",
 ];
 
 pub type UiEnabled = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -253,7 +285,12 @@ impl Ctx {
         })
     }
 
-    async fn run(&self, op: &str, args: JsonValue, ctx: &ToolContext) -> Result<JsonValue, ToolError> {
+    async fn run(
+        &self,
+        op: &str,
+        args: JsonValue,
+        ctx: &ToolContext,
+    ) -> Result<JsonValue, ToolError> {
         self.check_enabled()?;
         self.automation
             .ui(op, args, Some(ctx.task_id))
@@ -264,7 +301,11 @@ impl Ctx {
 
 fn describe(seen: &SeenElement) -> String {
     match &seen.label {
-        Some(label) => format!("{} \u{201c}{}\u{201d}", seen.role.trim_start_matches("AX"), label),
+        Some(label) => format!(
+            "{} \u{201c}{}\u{201d}",
+            seen.role.trim_start_matches("AX"),
+            label
+        ),
         None => seen.role.trim_start_matches("AX").to_string(),
     }
 }
@@ -284,7 +325,14 @@ pub fn build_ui_tools(
     let pc = c.clone();
     let preflight = move |args: UiSnapshotArgs, _ctx: ToolContext| {
         let pc = pc.clone();
-        async move { pc.need(&args.app, "read the window's controls and text".into(), false).await }
+        async move {
+            pc.need(
+                &args.app,
+                "read the window's controls and text".into(),
+                false,
+            )
+            .await
+        }
     };
     let hc = c.clone();
     registry.register(
@@ -333,7 +381,8 @@ pub fn build_ui_tools(
             let (bundle, _) = pc.bundle_id(&args.app).await?;
             let seen = pc.seen(&ctx, &bundle, &args.element_id)?;
             let confirm = needs_confirm(&seen);
-            pc.need(&args.app, format!("click {}", describe(&seen)), confirm).await
+            pc.need(&args.app, format!("click {}", describe(&seen)), confirm)
+                .await
         }
     };
     let hc = c.clone();
@@ -376,10 +425,17 @@ pub fn build_ui_tools(
             let (bundle, _) = pc.bundle_id(&args.app).await?;
             let seen = pc.seen(&ctx, &bundle, &args.element_id)?;
             let shown: String = args.text.chars().take(600).collect();
-            let more = if args.text.chars().count() > 600 { "…" } else { "" };
+            let more = if args.text.chars().count() > 600 {
+                "…"
+            } else {
+                ""
+            };
             pc.need(
                 &args.app,
-                format!("type into {}: \u{201c}{shown}{more}\u{201d}", describe(&seen)),
+                format!(
+                    "type into {}: \u{201c}{shown}{more}\u{201d}",
+                    describe(&seen)
+                ),
                 false,
             )
             .await
@@ -466,8 +522,12 @@ pub fn build_ui_tools(
     let preflight_scroll = move |args: UiScrollArgs, _ctx: ToolContext| {
         let pc = pc.clone();
         async move {
-            pc.need(&args.app, format!("scroll {} ×{}", args.direction, args.amount), false)
-                .await
+            pc.need(
+                &args.app,
+                format!("scroll {} ×{}", args.direction, args.amount),
+                false,
+            )
+            .await
         }
     };
     let hc = c;
@@ -515,14 +575,25 @@ mod tests {
 
     #[test]
     fn confirm_words() {
-        for label in ["Send", "Delete Message", "Buy now", "결제하기", "전송", "Place Order", "Submit form"] {
+        for label in [
+            "Send",
+            "Delete Message",
+            "Buy now",
+            "결제하기",
+            "전송",
+            "Place Order",
+            "Submit form",
+        ] {
             assert!(needs_confirm(&button(Some(label))), "{label}");
         }
         for label in ["Sender list", "Bold", "Format", "새 문서", "Postpone"] {
             assert!(!needs_confirm(&button(Some(label))), "{label}");
         }
         assert!(needs_confirm(&button(None)) && needs_confirm(&button(Some(" "))));
-        let field = SeenElement { role: "AXTextField".into(), label: None };
+        let field = SeenElement {
+            role: "AXTextField".into(),
+            label: None,
+        };
         assert!(!needs_confirm(&field));
     }
 
@@ -536,7 +607,13 @@ mod tests {
 
     #[test]
     fn schemas_parse() {
-        for s in [UI_SNAPSHOT_SCHEMA, UI_CLICK_SCHEMA, UI_TYPE_SCHEMA, UI_KEY_SCHEMA, UI_SCROLL_SCHEMA] {
+        for s in [
+            UI_SNAPSHOT_SCHEMA,
+            UI_CLICK_SCHEMA,
+            UI_TYPE_SCHEMA,
+            UI_KEY_SCHEMA,
+            UI_SCROLL_SCHEMA,
+        ] {
             serde_json::from_str::<JsonValue>(s).unwrap();
         }
     }

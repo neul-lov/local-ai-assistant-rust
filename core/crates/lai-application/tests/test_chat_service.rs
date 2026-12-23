@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use futures::stream::{self, StreamExt};
 use uuid::Uuid;
 
-use lai_application::chat_service::{ChatModels, ChatService};
+use lai_application::chat_service::{ChatGeneration, ChatModels, ChatService};
 use lai_application::consolidation::ConsolidationService;
 use lai_application::context_manager::ContextManager;
 use lai_application::memory_manager::MemoryManager;
@@ -22,8 +22,9 @@ use lai_application::tasks::TaskRegistry;
 use lai_contracts::chat::ChatStore;
 use lai_contracts::components::llm::LanguageModel;
 use lai_contracts::components::model_runtime::{
-    ChatMessage, ChunkStream, FinishReason, GenerationChunk, SamplingOverrides,
+    ChatMessage, FinishReason, GenerationChunk, SamplingOverrides,
 };
+use lai_contracts::components::routing::{RouteHint, RouteTaken, RouteTier};
 use lai_contracts::errors::{ErrorKind, LaiResult};
 
 use common::db::FakeDb;
@@ -39,10 +40,6 @@ struct FakeModels {
 
 #[async_trait]
 impl ChatModels for FakeModels {
-    fn status_model_id(&self) -> Option<String> {
-        None
-    }
-
     async fn generate(
         &self,
         messages: Vec<ChatMessage>,
@@ -50,7 +47,8 @@ impl ChatModels for FakeModels {
         _actor: &str,
         _request_id: Option<Uuid>,
         _title: &str,
-    ) -> LaiResult<ChunkStream> {
+        _hint: RouteHint,
+    ) -> LaiResult<ChatGeneration> {
         self.prompts.lock().unwrap().push(messages);
         let chunks = vec![
             Ok(GenerationChunk {
@@ -70,7 +68,15 @@ impl ChatModels for FakeModels {
                 completion_tokens: Some(3),
             }),
         ];
-        Ok(stream::iter(chunks).boxed())
+        Ok(ChatGeneration {
+            stream: stream::iter(chunks).boxed(),
+            route: Arc::new(Mutex::new(RouteTaken {
+                tier: RouteTier::HeavyLocal,
+                model_id: "fake".into(),
+                fell_back: false,
+                reason: "test".into(),
+            })),
+        })
     }
 }
 
@@ -305,10 +311,20 @@ async fn blank_conversations_are_hidden_from_the_list_not_deleted() {
         blank.push(stack.chats.create_session(None).await.unwrap().id);
     }
     let titled = stack.session("named but empty").await;
-    let listed: Vec<Uuid> = stack.service.sessions(100).await.unwrap().iter().map(|s| s.id).collect();
+    let listed: Vec<Uuid> = stack
+        .service
+        .sessions(100)
+        .await
+        .unwrap()
+        .iter()
+        .map(|s| s.id)
+        .collect();
     assert_eq!(listed, [titled, used]);
     for id in blank {
-        assert!(stack.chats.session(id).await.unwrap().is_some(), "hidden, not deleted");
+        assert!(
+            stack.chats.session(id).await.unwrap().is_some(),
+            "hidden, not deleted"
+        );
     }
     // The page is still filled after the blank ones are dropped.
     assert_eq!(stack.service.sessions(1).await.unwrap().len(), 1);
@@ -322,7 +338,13 @@ async fn a_conversation_in_use_is_neither_reused_nor_hidden() {
     let hold = stack.service.hold(busy);
     let other = stack.service.new_session(None).await.unwrap().id;
     assert_ne!(other, busy);
-    assert!(stack.service.sessions(100).await.unwrap().iter().any(|s| s.id == busy));
+    assert!(stack
+        .service
+        .sessions(100)
+        .await
+        .unwrap()
+        .iter()
+        .any(|s| s.id == busy));
     drop(hold);
     assert_eq!(stack.service.new_session(None).await.unwrap().id, other);
 }
@@ -335,6 +357,13 @@ async fn unsaved_turns_keep_a_conversation_from_being_reused() {
     stack.send(session, "안녕").await.unwrap();
     let next = stack.service.new_session(None).await.unwrap().id;
     assert_ne!(next, session);
-    let listed: Vec<Uuid> = stack.service.sessions(100).await.unwrap().iter().map(|s| s.id).collect();
+    let listed: Vec<Uuid> = stack
+        .service
+        .sessions(100)
+        .await
+        .unwrap()
+        .iter()
+        .map(|s| s.id)
+        .collect();
     assert_eq!(listed, [session]);
 }

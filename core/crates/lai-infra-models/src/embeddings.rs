@@ -9,7 +9,13 @@ use lai_contracts::components::embeddings::EmbeddingModelInfo;
 use crate::gguf_reader::{read_gguf_header, GgufHeader};
 
 /// Architectures that only make sense as encoders.
-const ENCODER_ARCHITECTURES: [&str; 5] = ["bert", "nomic-bert", "jina-bert-v2", "xlm-roberta", "t5encoder"];
+const ENCODER_ARCHITECTURES: [&str; 5] = [
+    "bert",
+    "nomic-bert",
+    "jina-bert-v2",
+    "xlm-roberta",
+    "t5encoder",
+];
 
 fn pooling_name(value: i64) -> Option<String> {
     match value {
@@ -68,8 +74,7 @@ pub fn scan_embedding_models(dir: &Path) -> Vec<EmbeddingModelInfo> {
         .map(|e| e.path())
         .filter(|p| {
             p.is_file()
-                && p
-                    .extension()
+                && p.extension()
                     .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("gguf"))
                 && !p
                     .file_name()
@@ -123,12 +128,19 @@ mod tests {
             info("qwen3-embedding-0.6bx"),
         ];
         assert_eq!(
-            resolve_embedding_model(&models, "Qwen3-Embedding-0.6B").unwrap().id,
+            resolve_embedding_model(&models, "Qwen3-Embedding-0.6B")
+                .unwrap()
+                .id,
             "qwen3-embedding-0.6b-q8_0"
         );
-        assert_eq!(resolve_embedding_model(&models, "bge-m3").unwrap().id, "bge-m3-q8_0");
         assert_eq!(
-            resolve_embedding_model(&models, "qwen3-embedding-0.6bx").unwrap().id,
+            resolve_embedding_model(&models, "bge-m3").unwrap().id,
+            "bge-m3-q8_0"
+        );
+        assert_eq!(
+            resolve_embedding_model(&models, "qwen3-embedding-0.6bx")
+                .unwrap()
+                .id,
             "qwen3-embedding-0.6bx"
         );
         // A prefix must end at a separator: `qwen` is not `qwen3-...`, `qwen3` is.

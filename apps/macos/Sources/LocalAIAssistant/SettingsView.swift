@@ -258,6 +258,7 @@ struct ModelSettingsTab: View {
 
     var body: some View {
         Form {
+            RoutingSettings(state: state)
             Section(L("Models")) {
                 ForEach(state.models) { model in
                     ModelRow(state: state, model: model, isLoaded: model.id == state.modelStatus?.model?.id) {
@@ -315,6 +316,8 @@ struct ModelSettingsTab: View {
             }
         }
         .formStyle(.grouped)
+        .task { await state.refreshRouting() }
+        .onChange(of: state.setting("routing.mode")) { Task { await state.refreshRouting() } }
     }
 
     private func rescan() async {

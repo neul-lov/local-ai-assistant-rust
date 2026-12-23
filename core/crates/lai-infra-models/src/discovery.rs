@@ -888,5 +888,4 @@ mod tests {
         assert_eq!(full_attention_layers(i64::MAX, 1), i64::MAX);
         assert_eq!(full_attention_layers(i64::MAX, i64::MAX), 1);
     }
-
 }

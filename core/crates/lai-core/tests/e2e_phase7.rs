@@ -101,7 +101,10 @@ async fn phase7_scheduler_and_automation_end_to_end() {
         json!({"target": "com.apple.Notes"}),
     )
     .await;
-    assert_eq!(state["state"]["automation_targets"], json!(["com.apple.Notes"]));
+    assert_eq!(
+        state["state"]["automation_targets"],
+        json!(["com.apple.Notes"])
+    );
     let err = remote(
         rpc(
             &client,
@@ -259,7 +262,11 @@ async fn phase7_scheduler_and_automation_end_to_end() {
         }
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
-    assert!(ran, "the reminder did not run: {:?}", runs_for(&client, &reminder_id).await);
+    assert!(
+        ran,
+        "the reminder did not run: {:?}",
+        runs_for(&client, &reminder_id).await
+    );
     let runs = runs_for(&client, &reminder_id).await;
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0]["attempt"], 1);
@@ -271,7 +278,11 @@ async fn phase7_scheduler_and_automation_end_to_end() {
     assert_eq!(done["next_run_at"], Value::Null);
     // the slot stays claimed after it finished
     tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_eq!(runs_for(&client, &reminder_id).await.len(), 1, "no duplicate run");
+    assert_eq!(
+        runs_for(&client, &reminder_id).await.len(),
+        1,
+        "no duplicate run"
+    );
 
     // ---- sleep holds runs; wake runs the missed slot once
     let asleep = ok(
@@ -304,16 +315,15 @@ async fn phase7_scheduler_and_automation_end_to_end() {
     }
     assert!(woke, "the held reminder did not run after wake");
     tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_eq!(runs_for(&client, &asleep_id).await.len(), 1, "wake never duplicates a slot");
+    assert_eq!(
+        runs_for(&client, &asleep_id).await.len(),
+        1,
+        "wake never duplicates a slot"
+    );
 
     // ---- scheduler.cancel: the task is cancelled and never runs
-    let cancelled = ok(
-        &client,
-        "scheduler.cancel",
-        json!({"task_id": backup_id}),
-    )
-    .await["task"]
-        .clone();
+    let cancelled =
+        ok(&client, "scheduler.cancel", json!({"task_id": backup_id})).await["task"].clone();
     assert_eq!(cancelled["status"], "cancelled");
     assert_eq!(cancelled["next_run_at"], Value::Null);
     let err = remote(
@@ -347,9 +357,7 @@ async fn phase7_scheduler_and_automation_end_to_end() {
     ] {
         assert!(types.iter().any(|x| x == t), "{t} missing in {types:?}");
     }
-    assert!(types
-        .iter()
-        .any(|x| x == "automation.permission_requested"));
+    assert!(types.iter().any(|x| x == "automation.permission_requested"));
     // No reminder body and no argument text in the audit log.
     let details: Vec<String> = app
         .database

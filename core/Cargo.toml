@@ -10,6 +10,7 @@ members = [
     "crates/lai-infra-browser",
     "crates/lai-infra-screen",
     "crates/lai-infra-accounts",
+    "crates/lai-infra-cloud",
     "crates/lai-application",
     "crates/lai-agent",
     "crates/lai-core",
@@ -34,6 +35,7 @@ lai-infra-models = { path = "crates/lai-infra-models" }
 lai-infra-browser = { path = "crates/lai-infra-browser" }
 lai-infra-screen = { path = "crates/lai-infra-screen" }
 lai-infra-accounts = { path = "crates/lai-infra-accounts" }
+lai-infra-cloud = { path = "crates/lai-infra-cloud" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 uuid = { version = "1", features = ["v4", "serde"] }

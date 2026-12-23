@@ -85,11 +85,7 @@ impl NativeKeychain {
         log_path: Option<PathBuf>,
         idle: Duration,
     ) -> Self {
-        Self::with_resolver_and_idle(
-            Arc::new(move || command.clone()),
-            log_path,
-            idle,
-        )
+        Self::with_resolver_and_idle(Arc::new(move || command.clone()), log_path, idle)
     }
 
     /// Look the helper up on every start (`resolver` runs each time the helper must be started).

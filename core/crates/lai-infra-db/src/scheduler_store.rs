@@ -191,7 +191,8 @@ fn to_run(row: RunRow) -> LaiResult<TaskRun> {
 }
 
 fn json_col<T: serde::Serialize>(value: &T, what: &str) -> LaiResult<String> {
-    serde_json::to_string(value).map_err(|e| LaiError::internal(format!("bad {what}")).detail("error", e.to_string()))
+    serde_json::to_string(value)
+        .map_err(|e| LaiError::internal(format!("bad {what}")).detail("error", e.to_string()))
 }
 
 fn is_paused(task: &ScheduledTask) -> bool {
@@ -358,9 +359,7 @@ impl SchedulerStore for SqliteSchedulerStore {
 
     async fn get_task(&self, task_id: Uuid) -> LaiResult<Option<ScheduledTask>> {
         let id = task_id.to_string();
-        self.db
-            .run(move |conn| task_by_id(conn, &id))
-            .await
+        self.db.run(move |conn| task_by_id(conn, &id)).await
     }
 
     async fn update_task(&self, task: ScheduledTask) -> LaiResult<bool> {
@@ -777,7 +776,11 @@ mod tests {
         assert_eq!(first.as_ref().unwrap().attempt, 1);
         assert_eq!(first.as_ref().unwrap().status, TaskRunStatus::Running);
         // second claim of the same slot does nothing
-        assert!(store.claim_slot(created.id, slot, 3, now).await.unwrap().is_none());
+        assert!(store
+            .claim_slot(created.id, slot, 3, now)
+            .await
+            .unwrap()
+            .is_none());
         let runs = store.list_runs(Some(created.id), 10).await.unwrap();
         assert_eq!(runs.len(), 1);
         // the task is running and has no next_run_at while it runs
@@ -799,26 +802,60 @@ mod tests {
             .await
             .unwrap();
         let slot = created.next_run_at.unwrap();
-        let run = store.claim_slot(created.id, slot, 3, Timestamp::now()).await.unwrap().unwrap();
+        let run = store
+            .claim_slot(created.id, slot, 3, Timestamp::now())
+            .await
+            .unwrap()
+            .unwrap();
         store
-            .finish_run(run.id, TaskRunStatus::Failed, Timestamp::now(), Some("boom".into()), JsonValue::Null)
+            .finish_run(
+                run.id,
+                TaskRunStatus::Failed,
+                Timestamp::now(),
+                Some("boom".into()),
+                JsonValue::Null,
+            )
             .await
             .unwrap();
-        let retry = store.claim_slot(created.id, slot, 3, Timestamp::now()).await.unwrap().unwrap();
+        let retry = store
+            .claim_slot(created.id, slot, 3, Timestamp::now())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(retry.id, run.id);
         assert_eq!(retry.attempt, 2);
         store
-            .finish_run(run.id, TaskRunStatus::Failed, Timestamp::now(), Some("boom".into()), JsonValue::Null)
+            .finish_run(
+                run.id,
+                TaskRunStatus::Failed,
+                Timestamp::now(),
+                Some("boom".into()),
+                JsonValue::Null,
+            )
             .await
             .unwrap();
-        let third = store.claim_slot(created.id, slot, 3, Timestamp::now()).await.unwrap().unwrap();
+        let third = store
+            .claim_slot(created.id, slot, 3, Timestamp::now())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(third.attempt, 3);
         store
-            .finish_run(run.id, TaskRunStatus::Failed, Timestamp::now(), Some("boom".into()), JsonValue::Null)
+            .finish_run(
+                run.id,
+                TaskRunStatus::Failed,
+                Timestamp::now(),
+                Some("boom".into()),
+                JsonValue::Null,
+            )
             .await
             .unwrap();
         // max attempts reached
-        assert!(store.claim_slot(created.id, slot, 3, Timestamp::now()).await.unwrap().is_none());
+        assert!(store
+            .claim_slot(created.id, slot, 3, Timestamp::now())
+            .await
+            .unwrap()
+            .is_none());
         let runs = store.list_runs(Some(created.id), 10).await.unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].attempt, 3);
@@ -837,12 +874,26 @@ mod tests {
             .await
             .unwrap();
         let slot = created.next_run_at.unwrap();
-        let run = store.claim_slot(created.id, slot, 3, Timestamp::now()).await.unwrap().unwrap();
+        let run = store
+            .claim_slot(created.id, slot, 3, Timestamp::now())
+            .await
+            .unwrap()
+            .unwrap();
         store
-            .finish_run(run.id, TaskRunStatus::Succeeded, Timestamp::now(), None, serde_json::json!({"ok": true}))
+            .finish_run(
+                run.id,
+                TaskRunStatus::Succeeded,
+                Timestamp::now(),
+                None,
+                serde_json::json!({"ok": true}),
+            )
             .await
             .unwrap();
-        assert!(store.claim_slot(created.id, slot, 3, Timestamp::now()).await.unwrap().is_none());
+        assert!(store
+            .claim_slot(created.id, slot, 3, Timestamp::now())
+            .await
+            .unwrap()
+            .is_none());
         let runs = store.list_runs(None, 10).await.unwrap();
         assert_eq!(runs[0].status, TaskRunStatus::Succeeded);
         assert_eq!(runs[0].result["ok"], true);
@@ -860,7 +911,11 @@ mod tests {
             .await
             .unwrap();
         let slot = created.next_run_at.unwrap();
-        let run = store.claim_slot(created.id, slot, 3, Timestamp::now()).await.unwrap().unwrap();
+        let run = store
+            .claim_slot(created.id, slot, 3, Timestamp::now())
+            .await
+            .unwrap()
+            .unwrap();
         let recovered = store.recover_running(Timestamp::now()).await.unwrap();
         assert_eq!(recovered.len(), 1);
         assert_eq!(recovered[0].id, run.id);
@@ -868,7 +923,11 @@ mod tests {
         let task = store.get_task(created.id).await.unwrap().unwrap();
         assert_eq!(task.status, TaskStatus::Interrupted);
         // the interrupted slot can be retried, never duplicated
-        let retried = store.claim_slot(created.id, slot, 3, Timestamp::now()).await.unwrap().unwrap();
+        let retried = store
+            .claim_slot(created.id, slot, 3, Timestamp::now())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(retried.id, run.id);
         assert_eq!(retried.attempt, 2);
     }
@@ -891,8 +950,14 @@ mod tests {
 
         let slot = created.next_run_at.unwrap();
         let now = Timestamp::now();
-        assert!(store.record_skipped(created.id, slot, "battery", now).await.unwrap());
-        assert!(!store.record_skipped(created.id, slot, "battery", now).await.unwrap());
+        assert!(store
+            .record_skipped(created.id, slot, "battery", now)
+            .await
+            .unwrap());
+        assert!(!store
+            .record_skipped(created.id, slot, "battery", now)
+            .await
+            .unwrap());
         let run = store.claim_slot(created.id, slot, 3, now).await.unwrap();
         assert!(run.is_none());
         let runs = store.list_runs(Some(created.id), 10).await.unwrap();
@@ -926,7 +991,10 @@ mod tests {
             .unwrap();
         assert_eq!(run.agent_task_id, None);
         let agent_task_id = Uuid::new_v4();
-        store.set_run_agent_task(run.id, agent_task_id).await.unwrap();
+        store
+            .set_run_agent_task(run.id, agent_task_id)
+            .await
+            .unwrap();
         let linked = store.get_run(run.id).await.unwrap().unwrap();
         assert_eq!(linked.agent_task_id, Some(agent_task_id));
     }
@@ -962,7 +1030,11 @@ mod tests {
         assert!(got.paused && !got.spec.enabled);
         // paused tasks cannot claim
         let slot = ok.next_run_at.unwrap();
-        assert!(store.claim_slot(ok.id, slot, 3, Timestamp::now()).await.unwrap().is_none());
+        assert!(store
+            .claim_slot(ok.id, slot, 3, Timestamp::now())
+            .await
+            .unwrap()
+            .is_none());
         assert!(store.delete_task(ok.id).await.unwrap());
         assert!(store.get_task(ok.id).await.unwrap().is_none());
         let _ = MigrationRunner::bundled();

@@ -216,6 +216,7 @@ impl MemoryTx for Tx {
                 last_accessed_at: None,
                 access_count: 0,
                 sources: Vec::new(),
+                local_only: false,
             },
             content_norm: new.content_norm,
             versions: Vec::new(),
@@ -1539,11 +1540,7 @@ async fn an_edit_that_committed_is_not_reported_as_failed_when_embedding_fails()
         task_id: None,
     };
     let memory = manager
-        .remember(
-            fact("사용자는 사과를 좋아한다"),
-            user.clone(),
-            "remember",
-        )
+        .remember(fact("사용자는 사과를 좋아한다"), user.clone(), "remember")
         .await
         .unwrap()
         .memory

@@ -1608,7 +1608,12 @@ async fn engine_off_holds_agent_runs_but_not_reminders() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(fx.service.ai_paused());
     assert!(runner.started.lock().unwrap().is_empty());
-    assert!(fx.store.list_runs(Some(agent.id), 10).await.unwrap().is_empty());
+    assert!(fx
+        .store
+        .list_runs(Some(agent.id), 10)
+        .await
+        .unwrap()
+        .is_empty());
     // On again: it runs once.
     engine_on.store(true, Ordering::SeqCst);
     fx.service.set_ai_paused(false);

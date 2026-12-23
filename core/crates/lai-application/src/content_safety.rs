@@ -15,8 +15,10 @@ use regex::Regex;
 
 use lai_contracts::components::memory::Sensitivity;
 
+/// `\b` between ASCII letters and digits only: Korean particles follow a word or a number directly
+/// ("gmail에서", "1234-5678로"), and the Unicode `\b` sees no end there.
 fn re(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("valid regex")
+    Regex::new(&pattern.replace(r"\b", r"(?-u:\b)")).expect("valid regex")
 }
 
 static SECRET_PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
@@ -129,6 +131,13 @@ static SENSITIVE_RE: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
+static CONTACT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"[\w.+-]+@[\w-]+\.[\w.-]+|",
+        r"\b01[016789][ -]?\d{3,4}[ -]?\d{4}\b|\b0\d{1,2}[ -]\d{3,4}[ -]\d{4}\b|\+\d{1,3}[ -]?\d{2,4}[ -]?\d{3,4}[ -]?\d{3,4}"
+    ))
+});
+
 static PERSONAL_RE: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"(?i)(?:[\w.+-]+@[\w-]+\.[\w.-]+|",
@@ -136,6 +145,11 @@ static PERSONAL_RE: LazyLock<Regex> = LazyLock::new(|| {
         r"주소|사는\s*곳|생일|생년월일|address|birthday|date\s*of\s*birth)"
     ))
 });
+
+/// An e-mail address or a phone number.
+pub fn has_contact(text: &str) -> bool {
+    CONTACT_RE.is_match(text)
+}
 
 pub fn classify_sensitivity(text: &str) -> Sensitivity {
     if SENSITIVE_RE.is_match(text) {
@@ -196,6 +210,15 @@ mod tests {
             Some("payment_card")
         );
         assert_eq!(find_secret("주민번호 900101-1234567"), Some("korean_rrn"));
+        assert_eq!(find_secret("900101-1234567이야"), Some("korean_rrn"));
+        assert_eq!(
+            find_secret("4111 1111 1111 1111로 결제"),
+            Some("payment_card")
+        );
+        assert_eq!(
+            find_secret("키는 sk-abcdefghijklmnopqrstuvwx입니다"),
+            Some("api_token")
+        );
         assert_eq!(
             find_secret("-----BEGIN RSA PRIVATE KEY----- abc"),
             Some("private_key")

@@ -15,6 +15,8 @@ public struct ChatLine: Identifiable, Equatable, Sendable {
     public var durationMs: Double?
     /// The agent task that ran tools (web search, apps, ...) for this reply; its steps are in `agentSteps`.
     public var toolTaskID: UUID?
+    /// The model that wrote this reply (nil for replies loaded from the history).
+    public var route: RouteTaken?
 
     public init(
         id: UUID = UUID(), role: Role, text: String, streaming: Bool = false, finishReason: FinishReason? = nil,
@@ -77,6 +79,14 @@ public final class AppState {
     /// Live steps per task, as broadcast by the core (most recent last, capped per task).
     public internal(set) var agentSteps: [UUID: [AgentStepEventPayload]] = [:]
     public internal(set) var webStatus: WebStatusPayload?
+    // Hybrid model routing (actions in AppState+Routing.swift)
+    public internal(set) var routing: RoutingStatus?
+    /// Conversations known to stay on this Mac.
+    var localOnlySessions: Set<UUID> = []
+    /// The next message starts a conversation that stays on this Mac.
+    var nextChatLocalOnly = false
+    /// The chat window is open (told to the core again after a reconnect).
+    var chatOpen = false
     /// Website sign-ins (actions in AppState+Logins.swift).
     public internal(set) var logins: LoginsListResultPayload?
     /// The sign-in box a chat asked for (`connect_account`); shown in the chat.
@@ -176,6 +186,7 @@ public final class AppState {
         generation?.cancel()
         generation = nil
         isGenerating = false
+        await setChatOpen(false) // a core that keeps running frees the tiny model
         phaseWatcher = nil
         poller = nil
         await connection.stop(terminateLaunchedCore: terminateLaunchedCore)
@@ -228,6 +239,7 @@ public final class AppState {
         await refreshSettings()
         await refreshModels()
         await refreshDashboard()
+        await tellPresence()
         await loadHistory()
         await refreshGrants()
         await refreshMemoryStats()
@@ -251,6 +263,7 @@ public final class AppState {
     public func refreshDashboard() async {
         do {
             dashboard = try await connection.call(CoreRequests.DashboardSnapshot.self)
+            if let status = dashboard?.routing { routing = status }
         } catch ConnectionError.notConnected {
             // shown through `phase`
         } catch {
@@ -397,6 +410,7 @@ public final class AppState {
         // `sessionID` is another one when the user already opened the next conversation.
         guard !isGenerating, !isResettingConversation, sessionID == requested else { return }
         sessionID = history.session?.id
+        if let session = history.session { note(session) }
         transcript = history.messages.compactMap { record in
             switch record.role {
             case .user: ChatLine(role: .user, text: record.content)
@@ -424,6 +438,8 @@ public final class AppState {
         dropIdleSignInBox()
         guard let session = await run({ [connection] in try await connection.call(CoreRequests.ChatNewSession.self, ChatNewSessionPayload()).session }) else { return }
         sessionID = session.id
+        note(session)
+        nextChatLocalOnly = false
         transcript = []
         contextStatus = nil
         focusInputRequests += 1
@@ -436,6 +452,7 @@ public final class AppState {
         defer { isResettingConversation = false }
         await stopGeneration()
         sessionID = nil
+        nextChatLocalOnly = false
         transcript = []
         contextStatus = nil
     }
@@ -457,6 +474,7 @@ public final class AppState {
         await stopGeneration()
         dropIdleSignInBox()
         sessionID = id
+        nextChatLocalOnly = false
         isResettingConversation = false
         await loadHistory()
         await refreshContext()
@@ -532,7 +550,10 @@ public final class AppState {
             }
         }
         defer { agentSink.finish() }
-        let payload = ChatSendPayload(sessionID: sessionID, text: text, overrides: overrides)
+        let localOnly = nextChatLocalOnly
+        nextChatLocalOnly = false
+        if localOnly, let id = sessionID { localOnlySessions.insert(id) }
+        let payload = ChatSendPayload(sessionID: sessionID, text: text, overrides: overrides, localOnly: localOnly ? true : nil)
         do {
             let reply = try await connection.chat(payload, onAgent: { agentSink.yield($0) }) { sink.yield($0) }
             sink.finish()
@@ -541,11 +562,12 @@ public final class AppState {
             await agentConsumer.value
             // A newer session/clear (or a new reply) took ownership; leave its state alone.
             guard generationToken == token else { return }
-            let newSession = sessionID != reply.sessionID
             sessionID = reply.sessionID
+            if localOnly { localOnlySessions.insert(reply.sessionID) }
             Task { [weak self] in
                 await self?.refreshContext()
-                if newSession { await self?.refreshSessions() }
+                // Its title and whether it stays on this Mac may have changed.
+                await self?.refreshSessions()
             }
             updateLine(replyID) {
                 $0.text = reply.text
@@ -554,6 +576,7 @@ public final class AppState {
                 $0.completionTokens = reply.completionTokens
                 $0.durationMs = reply.durationMs
                 if let task = reply.toolTaskID { $0.toolTaskID = task }
+                $0.route = reply.route
             }
         } catch {
             sink.finish()
@@ -667,6 +690,7 @@ public final class AppState {
         guard let _ = await run({ [connection] in try await connection.call(CoreRequests.MemoryClear.self) }) else { return }
         transcript = []
         sessionID = nil
+        nextChatLocalOnly = false
         contextStatus = nil
         agentSteps = [:]
         agentDetail = nil

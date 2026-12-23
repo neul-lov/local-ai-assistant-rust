@@ -22,6 +22,7 @@ use lai_contracts::components::agent_core::{
 };
 use lai_contracts::components::llm::{CompleteOptions, LanguageModel};
 use lai_contracts::components::model_runtime::ChatMessage;
+use lai_contracts::components::routing::{RouteHint, WorkHold};
 use lai_contracts::errors::LaiResult;
 use lai_contracts::{json_map, JsonMap, JsonValue};
 
@@ -92,11 +93,26 @@ fn router_prompt(tools: &[String]) -> String {
 fn is_about_signing_in(text: &str) -> bool {
     let text = text.to_lowercase();
     let any = |words: &[&str]| words.iter().any(|w| text.contains(w));
-    any(&["로그인", "sign in", "sign me in", "log in", "log me in", "login"])
-        || (any(&["연결", "연동", "connect", "link"])
-            && any(&[
-                "계정", "account", "깃허브", "github", "구글", "google", "지메일", "gmail", "네이버", "naver",
-            ]))
+    any(&[
+        "로그인",
+        "sign in",
+        "sign me in",
+        "log in",
+        "log me in",
+        "login",
+    ]) || (any(&["연결", "연동", "connect", "link"])
+        && any(&[
+            "계정",
+            "account",
+            "깃허브",
+            "github",
+            "구글",
+            "google",
+            "지메일",
+            "gmail",
+            "네이버",
+            "naver",
+        ]))
 }
 
 /// The site of a short, plain request to connect or sign in to an account this app knows. The app
@@ -109,17 +125,79 @@ fn site_to_connect(text: &str) -> Option<&'static str> {
         ("Naver", &["naver", "네이버"]),
     ];
     const NOT_PLAIN: &[&str] = &[
-        "어떻게", "방법", "왜", "뭐", "무엇", "설명", "차이", "없이", "않", "말고", "안 ", "안돼", "안되", "못", "했", "됐",
-        "됨", "되어", "되나", "돼 있", "돼있", "실패", "오류", "에러", "해제", "끊", "로그아웃", "코드", "만들", "구현",
-        "버튼", "기능", "페이지", "캘린더", "드라이브", "how", "why", "what", "which", "explain", "without", "n't", "not ",
-        "fail", "error", "disconnect", "unlink", "connected", "code", "build", "write", "button", "page",
-        "calendar", "drive", "://",
+        "어떻게",
+        "방법",
+        "왜",
+        "뭐",
+        "무엇",
+        "설명",
+        "차이",
+        "없이",
+        "않",
+        "말고",
+        "안 ",
+        "안돼",
+        "안되",
+        "못",
+        "했",
+        "됐",
+        "됨",
+        "되어",
+        "되나",
+        "돼 있",
+        "돼있",
+        "실패",
+        "오류",
+        "에러",
+        "해제",
+        "끊",
+        "로그아웃",
+        "코드",
+        "만들",
+        "구현",
+        "버튼",
+        "기능",
+        "페이지",
+        "캘린더",
+        "드라이브",
+        "how",
+        "why",
+        "what",
+        "which",
+        "explain",
+        "without",
+        "n't",
+        "not ",
+        "fail",
+        "error",
+        "disconnect",
+        "unlink",
+        "connected",
+        "code",
+        "build",
+        "write",
+        "button",
+        "page",
+        "calendar",
+        "drive",
+        "://",
     ];
     let text = text.trim().to_lowercase();
     let any = |words: &[&str]| words.iter().any(|w| text.contains(w));
     if text.chars().count() > 60
         || any(NOT_PLAIN)
-        || !any(&["로그인", "연결", "연동", "sign in", "sign me in", "log in", "log me in", "login", "connect", "link my"])
+        || !any(&[
+            "로그인",
+            "연결",
+            "연동",
+            "sign in",
+            "sign me in",
+            "log in",
+            "log me in",
+            "login",
+            "connect",
+            "link my",
+        ])
     {
         return None;
     }
@@ -219,8 +297,14 @@ impl ChatTools {
             .collect()
     }
 
-    /// Does this message need tools? (One short constrained generation.)
-    pub async fn route(&self, history: &[ChatRecord], text: &str, actor: &str) -> LaiResult<bool> {
+    /// Does this message need tools? (One short constrained generation, routed by `hint`.)
+    pub async fn route(
+        &self,
+        history: &[ChatRecord],
+        text: &str,
+        actor: &str,
+        hint: RouteHint,
+    ) -> LaiResult<bool> {
         let tools = self.tool_names();
         if tools.is_empty() {
             return Ok(false);
@@ -250,6 +334,7 @@ impl ChatTools {
                     json_schema: Some(ROUTER_SCHEMA.to_string()),
                     max_tokens: Some(24),
                     temperature: Some(0.0),
+                    route: hint,
                 },
             )
             .await?;
@@ -264,11 +349,13 @@ impl ChatTools {
     #[allow(clippy::too_many_arguments)]
     pub async fn run(
         &self,
-        session_id: Option<Uuid>,
+        session_id: Uuid,
         history: &[ChatRecord],
         text: &str,
         actor: &str,
         request_id: Uuid,
+        hint: RouteHint,
+        work: WorkHold,
         on_step: StepCallback,
         on_task: TaskCallback,
     ) -> LaiResult<ToolRun> {
@@ -287,8 +374,18 @@ impl ChatTools {
                 answer,
             };
             vec![
-                decision(AgentAction::CallTool, Some("connect_account"), json_map! {"site" => site}, None),
-                decision(AgentAction::FinalAnswer, None, JsonMap::new(), Some(box_opened_reply(site, text))),
+                decision(
+                    AgentAction::CallTool,
+                    Some("connect_account"),
+                    json_map! {"site" => site},
+                    None,
+                ),
+                decision(
+                    AgentAction::FinalAnswer,
+                    None,
+                    JsonMap::new(),
+                    Some(box_opened_reply(site, text)),
+                ),
             ]
         });
         let earlier = recent_turns(history, 3_000);
@@ -312,7 +409,7 @@ impl ChatTools {
             .start(
                 text,
                 StartOptions {
-                    session_id,
+                    session_id: Some(session_id),
                     actor: actor.to_string(),
                     allowed_tools: Some(tools),
                     max_steps: Some(steps),
@@ -322,6 +419,9 @@ impl ChatTools {
                     scheduler_run_id: None,
                     context: Some(context),
                     decided,
+                    local_only: hint.is_private(),
+                    judged: true,
+                    work: Some(work),
                 },
             )
             .await?;
@@ -365,7 +465,9 @@ impl ChatTools {
                     && s.tool.as_deref() == Some("connect_account")
                     && s.status == StepStatus::Completed
             });
-        let reply = site.filter(|_| opened).map(|site| box_opened_reply(site, text));
+        let reply = site
+            .filter(|_| opened)
+            .map(|site| box_opened_reply(site, text));
         let results = if blocks.is_empty() && task.status == AgentTaskStatus::Succeeded {
             "<tool_results status=\"not_used\">\nNo tool was used for this message.\n</tool_results>\n\
              Answer the message above from what you know. Nothing failed, and nothing was done or checked: do not say \
@@ -396,7 +498,11 @@ impl ChatTools {
                 crate::agent::today_line()
             )
         };
-        Ok(ToolRun { task, results, reply })
+        Ok(ToolRun {
+            task,
+            results,
+            reply,
+        })
     }
 }
 

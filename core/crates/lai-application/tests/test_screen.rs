@@ -998,8 +998,14 @@ async fn a_screen_section_never_causes_context_overflow() {
     let budget = Arc::new(Mutex::new(8_000_i64));
     let b = budget.clone();
     let context = Arc::new(
-        ContextManager::new(db.clone(), db.clone(), memory, lm, Arc::new(move || *b.lock().unwrap()))
-            .with_screen(source.clone()),
+        ContextManager::new(
+            db.clone(),
+            db.clone(),
+            memory,
+            lm,
+            Arc::new(move || *b.lock().unwrap()),
+        )
+        .with_screen(source.clone()),
     );
     use lai_contracts::chat::ChatStore;
     let session = db.create_session(Some("t".into())).await.unwrap().id;
@@ -1009,9 +1015,7 @@ async fn a_screen_section_never_causes_context_overflow() {
     assert!(base.status.used_tokens <= 8_000);
     // Pin the limit to exactly what the base prompt uses: a 5 % screen section would overflow.
     *budget.lock().unwrap() = base.status.used_tokens;
-    *source.context.lock().unwrap() = Some(screen_context(
-        &"화면에 있는 아주 긴 글 ".repeat(500),
-    ));
+    *source.context.lock().unwrap() = Some(screen_context(&"화면에 있는 아주 긴 글 ".repeat(500)));
     let plan = context.build(session, Some(&user)).await.unwrap();
     assert!(plan.status.used_tokens <= plan.status.limit_tokens);
     assert!(plan.status.level != ContextLevel::Over);
@@ -1027,7 +1031,9 @@ async fn a_screen_section_never_causes_context_overflow() {
     assert!(plan.status.used_tokens <= plan.status.limit_tokens);
     assert!(plan.status.breakdown.screen > 0 && plan.status.breakdown.screen <= 150);
     assert!(plan.screen_capture.is_some());
-    assert!(plan.messages[0].content.contains(SCREEN_CUT_MARK.trim_start()));
+    assert!(plan.messages[0]
+        .content
+        .contains(SCREEN_CUT_MARK.trim_start()));
 }
 
 struct FailThenReplyModels {
@@ -1036,9 +1042,6 @@ struct FailThenReplyModels {
 
 #[async_trait]
 impl lai_application::chat_service::ChatModels for FailThenReplyModels {
-    fn status_model_id(&self) -> Option<String> {
-        None
-    }
     async fn generate(
         &self,
         _messages: Vec<lai_contracts::components::model_runtime::ChatMessage>,
@@ -1046,11 +1049,11 @@ impl lai_application::chat_service::ChatModels for FailThenReplyModels {
         _actor: &str,
         _request_id: Option<uuid::Uuid>,
         _title: &str,
-    ) -> LaiResult<lai_contracts::components::model_runtime::ChunkStream> {
+        hint: lai_contracts::components::routing::RouteHint,
+    ) -> LaiResult<lai_application::chat_service::ChatGeneration> {
+        assert!(hint.is_private(), "screen text is in this prompt");
         use futures::stream::{self, StreamExt};
-        use lai_contracts::components::model_runtime::{
-            FinishReason, GenerationChunk,
-        };
+        use lai_contracts::components::model_runtime::{FinishReason, GenerationChunk};
         if self.fail.load(Ordering::SeqCst) {
             return Err(LaiError::model("no model is loaded"));
         }
@@ -1073,7 +1076,16 @@ impl lai_application::chat_service::ChatModels for FailThenReplyModels {
                 completion_tokens: Some(1),
             }),
         ];
-        Ok(stream::iter(chunks).boxed())
+        let route = lai_contracts::components::routing::RouteTaken {
+            tier: lai_contracts::components::routing::RouteTier::HeavyLocal,
+            model_id: "fake".into(),
+            fell_back: false,
+            reason: "test".into(),
+        };
+        Ok(lai_application::chat_service::ChatGeneration {
+            stream: stream::iter(chunks).boxed(),
+            route: Arc::new(std::sync::Mutex::new(route)),
+        })
     }
 }
 
@@ -1125,9 +1137,14 @@ async fn a_failed_generation_does_not_consume_the_screen_capture() {
     let session = db.create_session(None).await.unwrap().id;
     let send = || async {
         service
-            .send(Some(session), "뭐가 보여?", None, "test", None, |_, _, _| async {
-                Ok(())
-            })
+            .send(
+                Some(session),
+                "뭐가 보여?",
+                None,
+                "test",
+                None,
+                |_, _, _| async { Ok(()) },
+            )
             .await
     };
     // The model fails before producing anything: the capture is not used up.

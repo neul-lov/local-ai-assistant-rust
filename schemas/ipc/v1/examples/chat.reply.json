@@ -6,6 +6,12 @@
     "message_id": 2,
     "model_id": "gguf-3f2a9c1d7e5b4a60",
     "prompt_tokens": 31,
+    "route": {
+      "fell_back": true,
+      "model_id": "gguf-3f2a9c1d7e5b4a60",
+      "reason": "rate_limited",
+      "tier": "heavy_local"
+    },
     "session_id": "11111111-2222-4333-8444-555555555555",
     "text": "Hi! How can I help?"
   },

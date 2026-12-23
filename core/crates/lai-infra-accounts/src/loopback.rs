@@ -181,11 +181,8 @@ async fn handle_connection(
     let mut buf = vec![0u8; MAX_REQUEST];
     let mut used = 0;
     let head = loop {
-        let read = tokio::time::timeout(
-            CONNECTION_READ_TIMEOUT,
-            stream.read(&mut buf[used..]),
-        )
-        .await;
+        let read =
+            tokio::time::timeout(CONNECTION_READ_TIMEOUT, stream.read(&mut buf[used..])).await;
         match read {
             Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break None,
             Ok(Ok(n)) => {
@@ -202,9 +199,7 @@ async fn handle_connection(
         Some(Some(result)) => {
             let state_matches = match &result {
                 LoopbackResult::Code { state, .. } => state == expected_state,
-                LoopbackResult::Denied { state, .. } => {
-                    state.as_deref() == Some(expected_state)
-                }
+                LoopbackResult::Denied { state, .. } => state.as_deref() == Some(expected_state),
             };
             if !state_matches {
                 write_response(

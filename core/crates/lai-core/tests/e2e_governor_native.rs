@@ -17,10 +17,15 @@ use lai_contracts::components::governor::{classify, PressureSample};
 
 fn built_helper() -> Option<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../apps/macos/.build");
-    ["debug", "release", "arm64-apple-macosx/debug", "arm64-apple-macosx/release"]
-        .iter()
-        .map(|d| root.join(d).join("LAINativeHelper"))
-        .find(|p| p.is_file())
+    [
+        "debug",
+        "release",
+        "arm64-apple-macosx/debug",
+        "arm64-apple-macosx/release",
+    ]
+    .iter()
+    .map(|d| root.join(d).join("LAINativeHelper"))
+    .find(|p| p.is_file())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -63,7 +68,10 @@ async fn governor_reads_this_mac_through_the_real_helper() {
     let (level, reasons) = classify(&sample);
     assert_eq!(g["sampled_level"], json!(level.as_str()));
     assert_eq!(g["reasons"], json!(reasons));
-    eprintln!("this Mac: {sample:?} -> {level} {reasons:?}; level in force {}", g["level"]);
+    eprintln!(
+        "this Mac: {sample:?} -> {level} {reasons:?}; level in force {}",
+        g["level"]
+    );
 
     ok(
         &client,

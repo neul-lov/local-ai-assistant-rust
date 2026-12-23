@@ -52,8 +52,10 @@ impl WebHandlers {
     ) -> LaiResult<ServerEnvelope> {
         let p = expect_payload!(request, ClientMessage::WebSetKey)?;
         if p.provider != "brave" {
-            return Err(LaiError::validation("only a Brave Search API key can be saved")
-                .request_id(request.request_id));
+            return Err(
+                LaiError::validation("only a Brave Search API key can be saved")
+                    .request_id(request.request_id),
+            );
         }
         self.web
             .set_brave_key(p.key)

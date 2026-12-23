@@ -659,11 +659,7 @@ impl AccountService {
 
     /// `force = false` (a tool call needing a token) reuses a token another caller refreshed
     /// while this one waited for the lock; `force = true` (`accounts.refresh`) always asks Google.
-    async fn refresh_record(
-        &self,
-        record: AccountRecord,
-        force: bool,
-    ) -> LaiResult<AccountRecord> {
+    async fn refresh_record(&self, record: AccountRecord, force: bool) -> LaiResult<AccountRecord> {
         let _one = self.inner.refreshing.lock().await;
         let lock = self.account_lock(record.id);
         let _account_guard = lock.lock().await;

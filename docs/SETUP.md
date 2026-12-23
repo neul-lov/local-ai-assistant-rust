@@ -69,6 +69,17 @@ Put models in `models/` inside the data folder: a `.gguf` file, or an MLX model 
 (Phase 8.5, optional) go in `models/embeddings/`. The model memory budget is capped at 15 GB whatever
 the settings say.
 
+Settings › Model has two choices for local models: a large one for private requests and for when the cloud
+does not answer, and optionally a tiny one (at most 1.2 GB, e.g. Qwen3.5-0.8B Q4 GGUF) that sorts requests and
+names chats. Both are loaded only when needed.
+
+## Cloud model (optional)
+
+Settings › Model › Cloud model: choose Groq, OpenRouter, Google Gemini or another OpenAI-compatible server,
+make a key on the provider's page and save it there. It goes to the Keychain only. Without a key every answer
+comes from this Mac. Anything about the screen, accounts, passwords, mail or calendar stays on this Mac in
+every mode; "Only models on this Mac" turns the cloud off altogether.
+
 ## Google accounts (optional)
 
 Linking a Google account needs a Google Cloud "Desktop app" OAuth client id in `config.toml` in the data

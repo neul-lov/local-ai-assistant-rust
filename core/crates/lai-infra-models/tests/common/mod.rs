@@ -131,7 +131,12 @@ pub fn build_gguf_llama_random(target: &Path) -> PathBuf {
 /// A tiny embedding model: random weights and `llama.pooling_type` = mean, so the embedding scan
 /// lists it (and the chat model scan skips it).
 pub fn build_gguf_embedding(target: &Path) -> PathBuf {
-    build_gguf_inner(target, TinyDims::default(), &[("llama.pooling_type", "u32:1")], true)
+    build_gguf_inner(
+        target,
+        TinyDims::default(),
+        &[("llama.pooling_type", "u32:1")],
+        true,
+    )
 }
 
 fn build_gguf_inner(

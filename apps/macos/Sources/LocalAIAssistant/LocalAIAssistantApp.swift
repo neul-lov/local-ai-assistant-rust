@@ -95,6 +95,7 @@ final class WindowManager {
                 guard self.state.accountRequest != nil, self.state.boxSignIn != nil,
                       let step = self.state.logins?.window?.step, step != "working" else { return }
                 self.panel?.orderFrontRegardless()
+                self.chatShown(true)
             }
         }
     }
@@ -149,6 +150,7 @@ final class WindowManager {
     func toggleChat(under icon: NSRect? = nil) {
         if let panel, panel.isKeyWindow, Self.isInFront(panel) {
             panel.orderOut(nil)
+            chatShown(false)
         } else {
             showChat(under: icon)
         }
@@ -167,6 +169,12 @@ final class WindowManager {
             }
         }
         present(panel)
+        chatShown(true)
+    }
+
+    /// The core keeps its tiny model warm only while the chat is open.
+    private func chatShown(_ open: Bool) {
+        Task { [state] in await state.setChatOpen(open) }
     }
 
     /// Whether the user sees all of the window: it can be the key window behind another app's.
@@ -195,6 +203,9 @@ final class WindowManager {
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.contentViewController = NSHostingController(rootView: ChatPanelContent(state: state, windows: self))
         panel.setContentSize(NSSize(width: 420, height: 580))
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: panel, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.chatShown(false) }
+        }
         return panel
     }
 

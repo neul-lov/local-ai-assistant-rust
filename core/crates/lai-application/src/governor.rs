@@ -403,15 +403,13 @@ impl SystemGovernor {
             reasons: core.reasons.clone(),
             signals: core.signals.clone(),
             sampled_at: core.sampled_at,
-            pending: core
-                .hysteresis
-                .pending()
-                .filter(|_| enabled)
-                .map(|(toward, samples, needed)| GovernorPending {
+            pending: core.hysteresis.pending().filter(|_| enabled).map(
+                |(toward, samples, needed)| GovernorPending {
                     toward,
                     samples,
                     needed,
-                }),
+                },
+            ),
             source: self.source_name().to_string(),
             sample_interval_ms: self.inner.interval.as_millis() as i64,
             samples: core.samples,

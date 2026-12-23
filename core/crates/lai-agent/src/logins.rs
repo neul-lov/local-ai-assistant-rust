@@ -629,6 +629,11 @@ mod tests {
         assert!(of(".google.com", "https://accounts.google.com"));
         assert!(of(".shop.co.kr", "https://nid.shop.co.kr"));
         assert!(!of(".ads.co.kr", "https://nid.shop.co.kr"));
+        // On shared hosting one user's cookies are not another user's.
+        assert!(of(".alice.github.io", "https://alice.github.io"));
+        assert!(!of(".evil.github.io", "https://alice.github.io"));
+        assert!(of(".alice.pages.dev", "https://alice.pages.dev"));
+        assert!(!of(".evil.pages.dev", "https://alice.pages.dev"));
         assert!(!of("10.0.0.1", "http://127.0.0.1:8080"));
     }
 }

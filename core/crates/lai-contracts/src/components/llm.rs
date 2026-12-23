@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::components::model_runtime::ChatMessage;
+use crate::components::routing::RouteHint;
 use crate::errors::LaiResult;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -24,6 +25,8 @@ pub struct CompleteOptions {
     pub json_schema: Option<String>,
     pub max_tokens: Option<i64>,
     pub temperature: Option<f64>,
+    /// Whether the messages may go to a cloud model. Default: no.
+    pub route: RouteHint,
 }
 
 impl CompleteOptions {
@@ -50,4 +53,29 @@ pub trait LanguageModel: Send + Sync {
         messages: Vec<ChatMessage>,
         options: CompleteOptions,
     ) -> LaiResult<Completion>;
+}
+
+/// A token count without a tokenizer, used while no local model is loaded (the cloud's tokenizers
+/// are not available here). It is meant to be a little too high, so a prompt sized with it also
+/// fits the local model that may have to take over.
+pub fn approx_tokens(text: &str) -> i64 {
+    let (mut ascii, mut wide) = (0_i64, 0_i64);
+    for c in text.chars() {
+        if c.is_ascii() {
+            ascii += 1;
+        } else {
+            wide += 1; // Hangul, kana, Han: at most about one token each
+        }
+    }
+    // English averages about four characters a token, code and JSON about three.
+    (ascii + 2) / 3 + wide
+}
+
+/// [`approx_tokens`] of a chat prompt, with what a template adds per message.
+pub fn approx_prompt_tokens(messages: &[ChatMessage]) -> i64 {
+    messages
+        .iter()
+        .map(|m| approx_tokens(&m.content) + 6)
+        .sum::<i64>()
+        + 4
 }

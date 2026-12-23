@@ -180,9 +180,7 @@ impl Phase7Handlers {
             .map_err(|e| e.request_id(request.request_id))?;
         Ok(ServerEnvelope::response(
             request.request_id,
-            ServerMessage::AutomationPermissionResult(AutomationPermissionResultPayload {
-                state,
-            }),
+            ServerMessage::AutomationPermissionResult(AutomationPermissionResultPayload { state }),
         ))
     }
 }

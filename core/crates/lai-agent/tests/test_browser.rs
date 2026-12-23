@@ -1680,7 +1680,11 @@ async fn an_automatic_sign_in_asks_only_for_the_code_and_then_finishes() {
     let window = l.service.list().await.unwrap().window.unwrap();
     assert_eq!(window.step.as_deref(), Some("code"));
     assert!(l.service.answer(code(" ")).await.is_err());
-    assert!(l.service.answer(LoginsAnswerPayload::default()).await.is_err());
+    assert!(l
+        .service
+        .answer(LoginsAnswerPayload::default())
+        .await
+        .is_err());
     l.service.answer(code("135 792")).await.unwrap();
     assert_eq!(l.window.answers.lock().unwrap()[0]["code"], json!("135792"));
     assert!(!format!("{:?}", code("135792")).contains("135792"));

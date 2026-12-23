@@ -17,6 +17,7 @@ lai-agent.workspace = true
 lai-infra-ipc.workspace = true
 lai-infra-db.workspace = true
 lai-infra-models.workspace = true
+lai-infra-cloud.workspace = true
 lai-infra-browser.workspace = true
 lai-infra-screen.workspace = true
 lai-infra-accounts.workspace = true

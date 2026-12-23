@@ -93,7 +93,11 @@ fn parse_field(
         }
         let mut v = start;
         while v <= end {
-            let normalized = if sunday_as_seven && v == 7 { 0 } else { v as u8 };
+            let normalized = if sunday_as_seven && v == 7 {
+                0
+            } else {
+                v as u8
+            };
             if !values.contains(&normalized) {
                 values.push(normalized);
             }
@@ -319,7 +323,12 @@ mod tests {
         let c = cron("0 0 1 1 0");
         assert!(matches_naive(&c, "2026-01-01T00:00"));
         assert!(matches_naive(&c, "2026-01-01T00:00"));
-        assert!(cron("59 23 31 12 6").matches(&NaiveDate::from_ymd_opt(2026, 12, 31).unwrap().and_hms_opt(23, 59, 0).unwrap()));
+        assert!(cron("59 23 31 12 6").matches(
+            &NaiveDate::from_ymd_opt(2026, 12, 31)
+                .unwrap()
+                .and_hms_opt(23, 59, 0)
+                .unwrap()
+        ));
     }
 
     fn matches_naive(c: &CronSchedule, text: &str) -> bool {
@@ -338,7 +347,9 @@ mod tests {
         let next = c.next_after(ts("2026-12-21T00:00:00Z"), tz).unwrap();
         assert_eq!(next.to_wire(), "2026-12-22T00:00:00Z");
         // in another zone the same UTC instant is 10:00 KST: next is the next day
-        let next = c.next_after(ts("2026-12-21T00:00:00Z"), "UTC".parse().unwrap()).unwrap();
+        let next = c
+            .next_after(ts("2026-12-21T00:00:00Z"), "UTC".parse().unwrap())
+            .unwrap();
         assert_eq!(next.to_wire(), "2026-12-21T09:00:00Z");
     }
 
@@ -377,7 +388,8 @@ mod tests {
     #[test]
     fn trigger_next_occurrences() {
         let now = ts("2026-12-21T09:00:00Z");
-        let interval: TaskTrigger = serde_json::from_value(json!({"interval_seconds": 3600})).unwrap();
+        let interval: TaskTrigger =
+            serde_json::from_value(json!({"interval_seconds": 3600})).unwrap();
         assert_eq!(
             next_occurrence(&interval, now).unwrap().to_wire(),
             "2026-12-21T10:00:00Z"
@@ -389,12 +401,17 @@ mod tests {
             next_after_slot(&interval, slot, later).unwrap().to_wire(),
             "2026-12-21T13:00:00Z"
         );
-        let once: TaskTrigger = serde_json::from_value(json!({"run_at": "2026-12-21T10:00:00Z"})).unwrap();
-        assert_eq!(next_occurrence(&once, now).unwrap().to_wire(), "2026-12-21T10:00:00Z");
+        let once: TaskTrigger =
+            serde_json::from_value(json!({"run_at": "2026-12-21T10:00:00Z"})).unwrap();
+        assert_eq!(
+            next_occurrence(&once, now).unwrap().to_wire(),
+            "2026-12-21T10:00:00Z"
+        );
         assert!(next_occurrence(&once, ts("2026-12-21T10:00:00Z")).is_none());
         assert!(next_after_slot(&once, slot, later).is_none());
         let cron_trigger: TaskTrigger =
-            serde_json::from_value(json!({"cron": "0 9 * * 1-5", "timezone": "Asia/Seoul"})).unwrap();
+            serde_json::from_value(json!({"cron": "0 9 * * 1-5", "timezone": "Asia/Seoul"}))
+                .unwrap();
         // Friday 2026-12-18 09:00 KST -> Monday 2026-12-21 09:00 KST
         let next = next_occurrence(&cron_trigger, ts("2026-12-18T00:00:00Z")).unwrap();
         assert_eq!(next.to_wire(), "2026-12-21T00:00:00Z");

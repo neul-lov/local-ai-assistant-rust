@@ -155,8 +155,10 @@ public struct AgentRunPayload: WirePayload {
     public var sessionID: UUID?
     public var allowedTools: [String]?
     public var maxSteps: Int?
+    /// Keep the task on this Mac.
+    public var localOnly: Bool?
     enum CodingKeys: String, CodingKey, CaseIterable {
-        case goal, sessionID = "session_id", allowedTools = "allowed_tools", maxSteps = "max_steps"
+        case goal, sessionID = "session_id", allowedTools = "allowed_tools", maxSteps = "max_steps", localOnly = "local_only"
     }
     public static let wireKeys = Set(CodingKeys.allCases.map(\.rawValue))
     public init(goal: String, sessionID: UUID? = nil, allowedTools: [String]? = nil, maxSteps: Int? = nil) {

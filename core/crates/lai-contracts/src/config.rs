@@ -473,7 +473,12 @@ impl AutomationConfig {
             0.0,
             600.0,
         );
-        issues.int("idle_poll_millis", self.idle_poll_millis, Some(10), Some(5000));
+        issues.int(
+            "idle_poll_millis",
+            self.idle_poll_millis,
+            Some(10),
+            Some(5000),
+        );
     }
 }
 

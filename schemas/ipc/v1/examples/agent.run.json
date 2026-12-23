@@ -6,6 +6,7 @@
       "memory_search"
     ],
     "goal": "내가 좋아하는 커피를 기억해 두고, 지금 시간을 알려줘",
+    "local_only": false,
     "max_steps": 12,
     "session_id": "11111111-2222-4333-8444-555555555555"
   },

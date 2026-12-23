@@ -36,6 +36,13 @@ mkdir -p "$ROOT/dist"
 log="$ROOT/dist/verify-$(date +%Y%m%dT%H%M%S).log"
 : > "$log"
 darwin=0; [ "$(uname -s)" = Darwin ] && darwin=1
+# Linux CI runners have a small disk: the debug test build with full debug info, plus the release
+# bundle build, did not fit (the runner died with "No space left on device"). Line tables keep
+# backtraces readable and take less than half the space. Only on CI off macOS; a Mac build keeps
+# the full debug info.
+if [ "$darwin" = 0 ] && [ -n "${CI:-}" ]; then
+    export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}"
+fi
 python="${PYTHON:-}"
 if [ -z "$python" ]; then
     if [ -x "$ROOT/.venv/bin/python" ]; then python="$ROOT/.venv/bin/python"; else python="$(command -v python3 || true)"; fi

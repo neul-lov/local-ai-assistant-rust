@@ -372,7 +372,8 @@ fn registry() -> Vec<RegisteredSetting> {
         "model.default_id",
         T::Str,
         json!(""),
-        "Model loaded at startup when model.load_on_startup is on.",
+        "Default local model: loaded for requests that stay on this Mac (unless \
+         routing.worker_model_id names another), and at startup when model.load_on_startup is on.",
     );
     register(
         "model.load_on_startup",
@@ -427,8 +428,8 @@ fn registry() -> Vec<RegisteredSetting> {
     register(
         "inference.effort",
         T::Choice(crate::components::governor::EFFORT_LEVELS),
-        json!("high"),
-        "How hard the model works. Low and medium let the GPU and CPU rest between steps, so \
+        json!("very_low"),
+        "How hard the large local model works. Below high it lets the GPU and CPU rest between steps, so \
          replies use less computing power and arrive more slowly. The answers stay as good. \
          Applies at once, also to a running reply.",
     );
@@ -700,6 +701,89 @@ fn registry() -> Vec<RegisteredSetting> {
          scroll) through Accessibility. Each app needs your approval; sending, deleting, buying \
          and submitting need a fresh confirmation every time.",
     );
+    // --- hybrid model routing
+    register(
+        "routing.mode",
+        T::Choice(&["hybrid", "cloud_first", "local_only"]),
+        json!("hybrid"),
+        "Which model answers. hybrid: a free cloud model, with short small talk answered by the \
+         tiny local model. cloud_first: every request that is not private goes to the cloud. \
+         local_only: nothing goes to a cloud model, and a conversation held in this mode stays on \
+         this Mac after the mode changes. Requests about the screen, accounts or passwords, and \
+         conversations marked local-only, stay on this Mac in every mode.",
+    );
+    register(
+        "routing.cloud_provider",
+        T::Choice(&["groq", "openrouter", "gemini", "custom"]),
+        json!("groq"),
+        "Cloud provider (OpenAI-compatible API). Each has its own key, kept in the Keychain.",
+    );
+    register(
+        "routing.cloud_base_url",
+        T::Str,
+        json!(""),
+        "Base URL of a custom provider, e.g. https://example.com/v1 (https, or http on this Mac). \
+         Used only when the provider is custom.",
+    );
+    register(
+        "routing.cloud_model",
+        T::Str,
+        json!(""),
+        "Model name at the cloud provider. Empty: the provider's suggested free model.",
+    );
+    register(
+        "routing.cloud_connected",
+        T::Str,
+        json!(""),
+        "Providers a key was saved for (kept by the app, not meant to be edited). Without an entry \
+         here the Keychain is not asked.",
+    );
+    register(
+        "routing.cloud_timeout_seconds",
+        T::Int { min: 5, max: 120 },
+        json!(30),
+        "How long to wait for the cloud model's next piece of an answer before the local model \
+         takes over.",
+    );
+    register(
+        "routing.router_model_id",
+        T::Str,
+        json!(""),
+        "Tiny local model (0.8B to 1.5B, at most 1.2 GB) that sorts requests and writes chat \
+         titles while a chat is in use. Empty: fixed rules sort requests, chats get no title.",
+    );
+    register(
+        "routing.router_idle_minutes",
+        T::Int { min: 1, max: 240 },
+        json!(1),
+        "Unload the tiny model after this long without use. Closing the chat unloads it at once.",
+    );
+    register(
+        "routing.worker_model_id",
+        T::Str,
+        json!(""),
+        "Large local model, loaded only while a request needs it (private, offline, or the cloud \
+         limit is used up). Empty: model.default_id.",
+    );
+    register(
+        "routing.worker_idle_seconds",
+        T::Int { min: 0, max: 3600 },
+        json!(0),
+        "Keep a large local model that was loaded for a request this long after the work ends. \
+         0 unloads it at once.",
+    );
+    register(
+        "routing.loaded_idle_minutes",
+        T::Int { min: 0, max: 1440 },
+        json!(1),
+        "Unload a local model you loaded yourself after this long without use (0 = never).",
+    );
+    register(
+        "routing.auto_titles",
+        T::Bool,
+        json!(true),
+        "Let the tiny local model write a title for a new chat.",
+    );
     // --- agent
     register(
         "agent.max_steps",
@@ -883,7 +967,7 @@ mod tests {
             .iter()
             .map(|d| d.key.as_str())
             .collect();
-        assert_eq!(keys.len(), 69);
+        assert_eq!(keys.len(), 81);
         assert_eq!(keys[0], "ui.launch_at_login");
         assert_eq!(keys[keys.len() - 1], "ui.approval_disconnect_grace_seconds");
         for d in setting_definitions() {

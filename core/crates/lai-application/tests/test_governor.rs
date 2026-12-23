@@ -52,7 +52,7 @@ fn thermal(state: ThermalState) -> PressureSample {
 fn level_of(level: PressureLevel) -> PressureSample {
     match level {
         Nominal => calm(),
-        Reduced => memory(5.0),           // 16 % free
+        Reduced => memory(5.0), // 16 % free
         Constrained => thermal(ThermalState::Serious),
         Critical => PressureSample {
             memory_pressure: MemoryPressure::Critical,
@@ -117,7 +117,9 @@ fn rig(path: &Path, interval: Duration) -> Rig {
     );
     let changes = Arc::new(Mutex::new(Vec::new()));
     let seen = changes.clone();
-    governor.add_listener(Arc::new(move |from, to| seen.lock().unwrap().push((from, to))));
+    governor.add_listener(Arc::new(move |from, to| {
+        seen.lock().unwrap().push((from, to))
+    }));
     Rig {
         governor,
         source,
@@ -165,13 +167,24 @@ async fn escalates_one_level_at_a_time_after_three_samples_each() {
     assert_eq!(
         levels,
         vec![
-            Nominal, Nominal, Reduced, Reduced, Reduced, Constrained, Constrained, Constrained,
+            Nominal,
+            Nominal,
+            Reduced,
+            Reduced,
+            Reduced,
+            Constrained,
+            Constrained,
+            Constrained,
             Critical
         ]
     );
     assert_eq!(
         r.changes(),
-        vec![(Nominal, Reduced), (Reduced, Constrained), (Constrained, Critical)]
+        vec![
+            (Nominal, Reduced),
+            (Reduced, Constrained),
+            (Constrained, Critical)
+        ]
     );
 }
 
@@ -224,7 +237,12 @@ async fn every_pair_of_levels_is_reachable_directly() {
             let levels = r.step(n).await;
             assert_eq!(&levels[..n - 1], &vec![from; n - 1][..], "{from} -> {to}");
             assert_eq!(levels[n - 1], to, "{from} -> {to}");
-            let last = r.governor.state().await.last_transition.expect("transition");
+            let last = r
+                .governor
+                .state()
+                .await
+                .last_transition
+                .expect("transition");
             assert_eq!((last.from, last.to), (from, to));
         }
     }
@@ -243,7 +261,10 @@ async fn a_short_spike_does_not_escalate() {
 
     r.step(E - 1).await;
     let pending = r.governor.state().await.pending.expect("pending");
-    assert_eq!((pending.toward, pending.samples, pending.needed), (Critical, 2, 3));
+    assert_eq!(
+        (pending.toward, pending.samples, pending.needed),
+        (Critical, 2, 3)
+    );
     assert_eq!(r.step(E + 1).await, vec![Nominal; E + 1]);
     assert!(r.changes().is_empty());
     assert!(r.governor.state().await.pending.is_none());
@@ -290,8 +311,16 @@ async fn each_signal_drives_its_level() {
             "memory_pressure=warning",
         ),
         (thermal(ThermalState::Fair), Reduced, "thermal=fair"),
-        (thermal(ThermalState::Serious), Constrained, "thermal=serious"),
-        (thermal(ThermalState::Critical), Critical, "thermal=critical"),
+        (
+            thermal(ThermalState::Serious),
+            Constrained,
+            "thermal=serious",
+        ),
+        (
+            thermal(ThermalState::Critical),
+            Critical,
+            "thermal=critical",
+        ),
         (
             PressureSample {
                 cpu_load: 0.9,
@@ -351,7 +380,11 @@ async fn each_signal_drives_its_level() {
         let state = r.governor.state().await;
         assert_eq!(state.level, level, "{reason}");
         assert_eq!(state.sampled_level, Some(level), "{reason}");
-        assert!(state.reasons.iter().any(|x| x == reason), "{reason}: {:?}", state.reasons);
+        assert!(
+            state.reasons.iter().any(|x| x == reason),
+            "{reason}: {:?}",
+            state.reasons
+        );
         assert_eq!(state.signals, Some(sample));
         let last = state.last_transition.expect("transition");
         assert!(last.reasons.iter().any(|x| x == reason));
@@ -432,7 +465,10 @@ async fn turning_throttling_off_drops_to_nominal_and_on_starts_over() {
     for key in GOVERNED_KEYS {
         assert_eq!(r.governor.governed(key, &json!(7)), json!(7), "{key}");
     }
-    assert_eq!(r.governor.governed("memory.auto_consolidate", &json!(true)), json!(true));
+    assert_eq!(
+        r.governor.governed("memory.auto_consolidate", &json!(true)),
+        json!(true)
+    );
     let health = r.governor.check_health().await;
     assert_eq!(health.detail.as_deref(), Some("adaptive throttling off"));
 
@@ -490,10 +526,26 @@ async fn each_consumer_sees_its_governed_value_at_each_level() {
         r.step(E).await;
         assert_eq!(r.governor.level(), level);
         let read = r.governor.govern(user_settings);
-        assert_eq!(read("memory.context_token_budget"), json!(context), "{level}");
-        assert_eq!(read("memory.auto_consolidate"), json!(consolidate), "{level}");
-        assert_eq!(read("scheduler.max_concurrent_tasks"), json!(sched), "{level}");
-        assert_eq!(read("screen.capture_interval_seconds"), json!(screen), "{level}");
+        assert_eq!(
+            read("memory.context_token_budget"),
+            json!(context),
+            "{level}"
+        );
+        assert_eq!(
+            read("memory.auto_consolidate"),
+            json!(consolidate),
+            "{level}"
+        );
+        assert_eq!(
+            read("scheduler.max_concurrent_tasks"),
+            json!(sched),
+            "{level}"
+        );
+        assert_eq!(
+            read("screen.capture_interval_seconds"),
+            json!(screen),
+            "{level}"
+        );
         assert_eq!(read("browser.max_sessions"), json!(sessions), "{level}");
         assert_eq!(read("browser.memory_limit_mb"), json!(mb), "{level}");
         // The model memory cap is not governed: 15 GB at every level.
@@ -537,13 +589,20 @@ async fn the_component_loop_samples_on_its_interval_and_stops() {
     r.governor.start().await.unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while r.governor.level() != Constrained {
-        assert!(tokio::time::Instant::now() < deadline, "the loop did not escalate");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the loop did not escalate"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     r.governor.stop().await.unwrap();
     let after = r.governor.state().await.samples;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(r.governor.state().await.samples, after, "sampling went on after stop");
+    assert_eq!(
+        r.governor.state().await.samples,
+        after,
+        "sampling went on after stop"
+    );
     let state = r.governor.state().await;
     assert_eq!(state.source, "recorded");
     assert_eq!(state.sample_interval_ms, 20);
@@ -598,7 +657,11 @@ async fn a_source_that_keeps_failing_does_not_keep_the_old_level() {
     assert_eq!(state.level, Nominal);
     let last = state.last_transition.unwrap();
     assert_eq!((last.from, last.to), (Critical, Nominal));
-    assert!(last.reasons[0].contains("failed in a row"), "{:?}", last.reasons);
+    assert!(
+        last.reasons[0].contains("failed in a row"),
+        "{:?}",
+        last.reasons
+    );
     assert_eq!(r.changes().last(), Some(&(Critical, Nominal)));
     let audited = r.audit.of_type("resources.governor_level");
     assert_eq!(audited.last().unwrap().details["to"], "nominal");

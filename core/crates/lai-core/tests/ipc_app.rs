@@ -216,11 +216,12 @@ async fn memory_api_over_ipc() {
         .is_err());
 
     // context, agent and browser endpoints answer without a model
-    // (the context status needs the model's tokenizer)
+    // (the context status is estimated while no local model is loaded: the cloud may answer)
     let status = rpc(&client, "context.status", json!({"session_id": id}))
         .await
-        .unwrap_err();
-    assert_eq!(remote_code(status), "MODEL_NOT_LOADED");
+        .unwrap();
+    assert!(status["status"]["model_id"].is_null(), "{status}");
+    assert!(status["status"]["prompt_tokens"].as_i64().unwrap() > 0);
     let agents = rpc(&client, "agent.list", json!({})).await.unwrap();
     assert_eq!(agents["tasks"], json!([]));
     let tools: Vec<&str> = agents["tools"]

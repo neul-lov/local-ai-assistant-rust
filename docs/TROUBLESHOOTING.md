@@ -12,6 +12,10 @@ Start with the facts the core keeps: `~/Library/Application Support/LocalAIAssis
 | launchd restarts the core every 10 s | the core exits with an error (status 2: bad `config.toml`; 3: lock held) | `lai-core check-config`; stop the other core; see `core.log` |
 | Status 2 at start | invalid `config.toml` or `LAI_*` override | `lai-core check-config` prints the problem |
 | `MEMORY_CAP_EXCEEDED` when loading a model | the model, its context and the engine overhead do not fit the 15 GB budget (or a lower setting) | a smaller quantization, a shorter context, or unload the other model; the embedding worker gives way by itself |
+| "this request is private and stays on this Mac, but no local model is set up" | the message is about the screen, an account or a password, or the chat has a lock, and there is no local model | choose one in Settings › Model, or start a new chat for something else |
+| The chat shows "Answered on this Mac" though a cloud model is set up | offline, the free limit is used up, or the key was refused; the tooltip says which | wait (Settings › Model shows the state), or change the provider, model or key |
+| A model loaded from the menu is gone after a while | `routing.loaded_idle_minutes` unloads it when it is not used | set it to 0 to keep it |
+| Chats get no title | no tiny model is chosen | Settings › Model › Small model |
 | Answers get slower, background work pauses | the Resource Governor lowered the level (heat, memory, low battery) | dashboard › Resources shows the level and why; it returns to normal after 5 calm samples, and after 5 failed samples in a row |
 | Model load fails with a Python error | engines environment missing packages | development: `scripts/bootstrap.sh`; packaged: rebuild without `--no-venv`; or set `LAI_ENGINE_PYTHON` |
 | Screen capture says permission denied | Screen Recording not granted to the app that runs the core | grant it, then restart the core (see SETUP, Permissions) |
