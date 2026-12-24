@@ -113,6 +113,24 @@ if [ "$venv" = 1 ]; then
     # A regular (non-editable) install: the bundle must not point back into this checkout.
     "$contents/Resources/engines/venv/bin/python" -m pip install --quiet "$spec"
     find "$contents/Resources/engines/venv" -name '__pycache__' -type d -prune -exec rm -rf {} +
+    # llama-cpp-python installs its libraries twice, and in each place every one under three names.
+    # It loads those next to its own code.
+    for site in "$contents"/Resources/engines/venv/lib/python3*/site-packages; do
+        [ -f "$site/llama_cpp/lib/libllama.dylib" ] || continue
+        rm -rf "$site/lib/cmake" "$site/lib/pkgconfig"
+        rm -f "$site"/lib/libggml*.dylib "$site"/lib/libllama*.dylib "$site"/lib/libmtmd*.dylib
+        rmdir "$site/lib" 2>/dev/null || true
+        for real in "$site"/llama_cpp/lib/lib*.[0-9]*.[0-9]*.[0-9]*.dylib; do
+            [ -f "$real" ] || continue
+            name="$(basename "$real")"
+            base="${name%%.*}"
+            major="${name#"$base".}"
+            major="${major%%.*}"
+            for link in "$base.dylib" "$base.$major.dylib"; do
+                [ -f "$site/llama_cpp/lib/$link" ] && ln -sf "$name" "$site/llama_cpp/lib/$link"
+            done
+        done
+    done
 fi
 
 # Every bundle part must be where the app and the core look for it.

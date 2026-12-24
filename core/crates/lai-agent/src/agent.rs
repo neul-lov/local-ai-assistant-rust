@@ -73,7 +73,7 @@ const DECISION_TOKENS: i64 = 1024;
 
 pub const SYSTEM_PROMPT: &str = r#"You are the task agent of Local AI Assistant, running on the user's Mac.
 Work step by step. Each turn, reply with ONE JSON object and nothing else:
-{"thought": "<short reasoning>", "action": "call_tool" | "final_answer", "tool": "<tool name or empty>",
+{"thought": "<one short sentence>", "action": "call_tool" | "final_answer", "tool": "<tool name or empty>",
  "arguments": {<tool arguments>}, "answer": "<final answer for the user, or empty>"}
 
 Rules:
@@ -186,12 +186,13 @@ pub fn decision_schema(allowed: &[String]) -> String {
         "action".into(),
         serde_json::json!({"type": "string", "enum": ["call_tool", "final_answer"]}),
     );
-    properties.insert("arguments".into(), serde_json::json!({"type": "object"}));
-    properties.insert("answer".into(), serde_json::json!({"type": "string"}));
+    // Written in this order: a model that has not named the tool yet puts the name in the arguments.
     let mut tool = JsonMap::new();
     tool.insert("type".into(), "string".into());
     tool.insert("enum".into(), JsonValue::Array(tool_enum));
     properties.insert("tool".into(), JsonValue::Object(tool));
+    properties.insert("arguments".into(), serde_json::json!({"type": "object"}));
+    properties.insert("answer".into(), serde_json::json!({"type": "string"}));
     let mut schema = JsonMap::new();
     schema.insert("type".into(), "object".into());
     schema.insert("properties".into(), JsonValue::Object(properties));
@@ -1337,6 +1338,7 @@ impl Inner {
                 } else {
                     RouteHint::public()
                 },
+                fixed_system: true,
             };
             let decision = if let Some(decision) = run.decided.pop_front() {
                 decision
@@ -1895,7 +1897,7 @@ mod tests {
     fn schema_and_observation_text_match_python() {
         assert_eq!(
             decision_schema(&["calculator".to_string()]),
-            r#"{"type": "object", "properties": {"thought": {"type": "string"}, "action": {"type": "string", "enum": ["call_tool", "final_answer"]}, "arguments": {"type": "object"}, "answer": {"type": "string"}, "tool": {"type": "string", "enum": ["calculator", ""]}}, "required": ["thought", "action", "tool", "arguments", "answer"], "additionalProperties": false}"#
+            r#"{"type": "object", "properties": {"thought": {"type": "string"}, "action": {"type": "string", "enum": ["call_tool", "final_answer"]}, "tool": {"type": "string", "enum": ["calculator", ""]}, "arguments": {"type": "object"}, "answer": {"type": "string"}}, "required": ["thought", "action", "tool", "arguments", "answer"], "additionalProperties": false}"#
         );
         let ok = ToolOutcome::success("calculator", serde_json::json!({"value": 84}));
         assert_eq!(

@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
-from lai_engines.states import MIN_NEW_TOKENS, StateFiles
+from lai_engines.states import MIN_NEW_TOKENS, Saved, StateFiles
 
 CHATML_FALLBACK: Final[str] = (
     "{% for message in messages %}<|im_start|>{{ message['role'] }}\n{{ message['content'] }}"
@@ -438,7 +438,62 @@ class MlxEngine:
 LLAMA_DEFAULT_SEED: Final[int] = 0xFFFFFFFF
 
 
+class _GrammarSampler:
+    """A llama.cpp sampler chain whose choice must fit a grammar. The grammar judges all tokens only
+    when it refuses the one that was chosen (as llama.cpp's own programs do)."""
+
+    def __init__(self, llm: Any, chain: Any, grammar: Any) -> None:
+        from llama_cpp._internals import LlamaSampler
+
+        self._vocab_size = int(llm.n_vocab())
+        self._chain = chain
+        self._grammar = LlamaSampler()
+        self._grammar.add_grammar(llm._model, grammar)
+
+    def _choose(self, logits: Any, constrained: bool) -> int:
+        import llama_cpp
+        import numpy as np
+
+        size = self._vocab_size
+        data = (llama_cpp.llama_token_data * size)()
+        view = np.frombuffer(data, dtype=np.dtype([("id", np.int32), ("logit", np.float32), ("p", np.float32)]))
+        view["id"] = np.arange(size, dtype=np.int32)
+        view["logit"] = logits
+        found = llama_cpp.llama_token_data_array(data=data, size=size, selected=-1, sorted=False)
+        if constrained:
+            llama_cpp.llama_sampler_apply(self._grammar.sampler, ctypes.byref(found))
+        llama_cpp.llama_sampler_apply(self._chain.sampler, ctypes.byref(found))
+        return int(found.data[found.selected].id)
+
+    def _fits(self, token: int) -> bool:
+        import llama_cpp
+
+        data = (llama_cpp.llama_token_data * 1)(llama_cpp.llama_token_data(id=token, logit=1.0, p=0.0))
+        found = llama_cpp.llama_token_data_array(data=data, size=1, selected=-1, sorted=False)
+        llama_cpp.llama_sampler_apply(self._grammar.sampler, ctypes.byref(found))
+        return bool(data[0].logit == 1.0)
+
+    def sample(self, ctx: Any, idx: int = -1) -> int:
+        import llama_cpp
+        import numpy as np
+
+        logits = np.ctypeslib.as_array(llama_cpp.llama_get_logits_ith(ctx.ctx, idx), (self._vocab_size,))
+        token = self._choose(logits, constrained=False)
+        if not self._fits(token):
+            token = self._choose(logits, constrained=True)
+        self._chain.accept(token)
+        self._grammar.accept(token)
+        return token
+
+    def close(self) -> None:
+        self._chain.close()
+        self._grammar.close()
+
+
 class LlamaCppEngine:
+    #: Points kept to go back to; one takes some 50 MB with a 9B model.
+    MAX_MARKS: Final[int] = 2
+
     def __init__(self, path: str, context_length: int, options: LlamaCppOptions | None = None) -> None:
         from llama_cpp import Llama
         from llama_cpp.llama_chat_format import Jinja2ChatFormatter
@@ -471,6 +526,8 @@ class LlamaCppEngine:
         self.constrains_json = True
         self._throttle: Throttle | None = None
         self._model_tag = self._describe_model(path)
+        #: Points of the current prompt a model that cannot go back by itself can return to.
+        self._marks: list[tuple[int, Any]] = []
         self._install_throttle()
 
     def _describe_model(self, path: str) -> str:
@@ -547,9 +604,11 @@ class LlamaCppEngine:
         self._throttle = throttle
         if throttle is not None:
             throttle.resume()
-        if keep is not None and not self._read_with_state(prompt, keep, cancelled):
+        if not self._read_ahead(prompt, fitted, keep, cancelled):
             yield Finished("cancelled", len(prompt), 0)
             return
+        if grammar is not None:
+            self._check_grammar_last()
         for token in self._llm.generate(
             prompt,
             top_k=params.top_k,
@@ -597,50 +656,132 @@ class LlamaCppEngine:
             same += 1
         return min(same, len(prompt) - 1)
 
-    def _read_with_state(self, prompt: list[int], keep: Keep, cancelled: Callable[[], bool]) -> bool:
-        """Read the lasting part of ``prompt``, from a kept state where there is one, and keep the
-        result. ``generate`` then continues from it. False: cancelled."""
+    def _read_ahead(
+        self, prompt: list[int], messages: list[dict[str, str]], keep: Keep | None, cancelled: Callable[[], bool]
+    ) -> bool:
+        """Read ``prompt`` as far as later prompts will repeat it, going on from the furthest point
+        that is still known: in memory, or in a file (``keep``). ``generate`` then reads the rest.
+        False: cancelled."""
         import llama_cpp
 
         llm = self._llm
-        files = StateFiles(keep.directory, self._model_tag)
-        lasting = self._lasting_tokens(keep.messages, prompt)
-        saved = files.find(prompt)
-        in_memory = llm.n_tokens
-        if not (0 < in_memory <= lasting and llm.input_ids[:in_memory].tolist() == prompt[:in_memory]):
-            in_memory = 0
-        if saved is not None and saved.tokens > in_memory:
-            self._forget()
-            tokens = (llama_cpp.llama_token * saved.tokens)()
-            count = ctypes.c_size_t(0)
-            read = llama_cpp.llama_state_seq_load_file(
-                llm._ctx.ctx, os.fsencode(saved.path), 0, tokens, saved.tokens, ctypes.byref(count)
-            )
-            if read and list(tokens[: count.value]) == prompt[: saved.tokens]:
-                llm.input_ids[: saved.tokens] = tokens
-                llm.n_tokens = saved.tokens
-                files.used(saved)
-            else:
-                self._forget()
+        marks = self._can_mark()
+        if keep is None and not marks:
+            return True  # `generate` itself goes back to where the prompts differ
+        lasting = self._lasting_tokens(messages, prompt)
+        to_file = self._lasting_tokens(keep.messages, prompt) if keep is not None else 0
+        self._go_back(prompt)
+        files = saved = None
+        if keep is not None:
+            fixed = all(m["role"] == "system" for m in keep.messages)
+            files = StateFiles(keep.directory, self._model_tag, fixed=fixed)
+            saved = files.find(prompt)
+            if saved is not None and saved.tokens > llm.n_tokens and not self._load(saved, prompt):
                 files.discard(saved)
                 saved = None
-        elif in_memory == 0:
-            self._forget()
-        while llm.n_tokens < lasting:
-            if cancelled():
-                return False
-            llm.eval(prompt[llm.n_tokens : min(lasting, llm.n_tokens + llm.n_batch)])
-        if lasting - (saved.tokens if saved is not None else 0) >= MIN_NEW_TOKENS:
-            read_tokens = prompt[:lasting]
+            elif saved is not None:
+                files.used(saved)
+        for stop in sorted({to_file, lasting} if marks else {to_file}):
+            while llm.n_tokens < stop:
+                if cancelled():
+                    return False
+                llm.eval(prompt[llm.n_tokens : min(stop, llm.n_tokens + llm.n_batch)])
+            if llm.n_tokens != stop or stop == 0:
+                continue  # already past it
+            if files is not None and stop == to_file and stop - (saved.tokens if saved else 0) >= MIN_NEW_TOKENS:
+                read_tokens = prompt[:stop]
 
-            def write(path: str) -> bool:
-                data = (llama_cpp.llama_token * lasting)(*read_tokens)
-                return bool(llama_cpp.llama_state_seq_save_file(llm._ctx.ctx, os.fsencode(path), 0, data, lasting))
+                def write(path: str) -> bool:
+                    data = (llama_cpp.llama_token * len(read_tokens))(*read_tokens)
+                    return bool(
+                        llama_cpp.llama_state_seq_save_file(
+                            llm._ctx.ctx, os.fsencode(path), 0, data, len(read_tokens)
+                        )
+                    )
 
-            files.save(read_tokens, write, saved)
+                files.save(read_tokens, write, saved)
+            if marks:
+                self._mark()
         return True
 
+    def _can_mark(self) -> bool:
+        import llama_cpp
+
+        model = self._llm._model.model
+        return bool(llama_cpp.llama_model_is_recurrent(model) or llama_cpp.llama_model_is_hybrid(model))
+
+    def _mark(self) -> None:
+        """Remember this point: a copy of the part of the model's memory that has no history."""
+        import llama_cpp
+
+        at, ctx = self._llm.n_tokens, self._llm._ctx.ctx
+        if any(tokens == at for tokens, _ in self._marks):
+            return
+        flags = llama_cpp.LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY
+        size = llama_cpp.llama_state_seq_get_size_ext(ctx, 0, flags)
+        data = (ctypes.c_uint8 * size)()
+        if size and llama_cpp.llama_state_seq_get_data_ext(ctx, data, size, 0, flags) == size:
+            self._marks = [*self._marks[-(self.MAX_MARKS - 1) :], (at, data)]
+
+    def _go_back(self, prompt: list[int]) -> None:
+        """Leave in memory the longest beginning of ``prompt`` that can be gone on from."""
+        import llama_cpp
+
+        llm, ctx = self._llm, self._llm._ctx
+        same = 0
+        for a, b in zip(llm.input_ids[: llm.n_tokens].tolist(), prompt[:-1], strict=False):
+            if a != b:
+                break
+            same += 1
+        if 0 < llm.n_tokens == same:
+            return
+        self._marks = [mark for mark in self._marks if mark[0] <= same]
+        if self._marks:
+            at, data = self._marks[-1]
+            flags = llama_cpp.LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY
+            if llama_cpp.llama_state_seq_set_data_ext(ctx.ctx, data, len(data), 0, flags) and ctx.kv_cache_seq_rm(
+                0, at, -1
+            ):
+                llm.n_tokens = at
+                llm._requires_eval = True
+                return
+        elif not self._can_mark() and same and ctx.kv_cache_seq_rm(-1, same, -1):
+            llm.n_tokens = same
+            llm._requires_eval = True
+            return
+        self._forget()
+
+    def _load(self, saved: Saved, prompt: list[int]) -> bool:
+        import llama_cpp
+
+        llm = self._llm
+        self._forget()
+        tokens = (llama_cpp.llama_token * saved.tokens)()
+        count = ctypes.c_size_t(0)
+        read = llama_cpp.llama_state_seq_load_file(
+            llm._ctx.ctx, os.fsencode(saved.path), 0, tokens, saved.tokens, ctypes.byref(count)
+        )
+        if not read or list(tokens[: count.value]) != prompt[: saved.tokens]:
+            self._forget()
+            return False
+        llm.input_ids[: saved.tokens] = tokens
+        llm.n_tokens = saved.tokens
+        return True
+
+    def _check_grammar_last(self) -> None:
+        """Let the next ``generate`` pick each token first and ask the grammar about that one only:
+        asking about the whole vocabulary costs tens of milliseconds of CPU for every token."""
+        llm = self._llm
+        build = type(llm)._init_sampler
+
+        def once(*args: Any, grammar: Any = None, **kwargs: Any) -> Any:
+            del llm._init_sampler
+            return _GrammarSampler(llm, build(llm, *args, **kwargs), grammar)
+
+        llm._init_sampler = once
+
     def _forget(self) -> None:
+        self._marks = []
         self._llm._ctx.kv_cache_clear()  # type: ignore[no-untyped-call, unused-ignore]
         self._llm.reset()
 

@@ -1381,6 +1381,16 @@ async fn a_stored_chat_lets_the_large_model_keep_what_it_read() {
         .await
         .unwrap();
     assert!(last().keep.is_none());
+    // Instructions that are the same every time are kept alone, without the words that follow.
+    let mut options = CompleteOptions::new("someone", "a tool step");
+    options.fixed_system = true;
+    let prompt = vec![ChatMessage::system("rules"), ChatMessage::user("x")];
+    r.router.complete(prompt.clone(), options).await.unwrap();
+    assert_eq!(
+        last().keep.unwrap().messages,
+        [ChatMessage::system("rules")]
+    );
+    assert_eq!(last().messages, prompt);
     let generation = ChatModels::generate(
         &*r.router,
         vec![ChatMessage::system("s"), ChatMessage::user("explain trees")],

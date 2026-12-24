@@ -69,3 +69,19 @@ def test_nothing_is_written_when_it_must_not_be(tmp_path: Path, monkeypatch: pyt
     monkeypatch.setattr(states, "MIN_FREE_BYTES", 1 << 62)
     put(files, [5])
     assert files.find([5, 6]) is None
+
+
+def test_the_apps_instructions_and_chats_do_not_push_each_other_out(tmp_path: Path) -> None:
+    fixed, chats = StateFiles(str(tmp_path), "m", fixed=True), StateFiles(str(tmp_path), "m")
+
+    def write(path: str) -> bool:
+        Path(path).write_bytes(b"x")
+        return True
+
+    fixed.save([7] * 100, write, None)
+    for chat in range(6):
+        chats.save([chat] * 100, write, None)
+    assert fixed.find([7] * 101) is not None
+    assert chats.find([7] * 101) is None
+    assert chats.find([5] * 101) is not None and fixed.find([5] * 101) is None
+    assert len(list(tmp_path.iterdir())) == 5

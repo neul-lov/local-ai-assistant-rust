@@ -27,6 +27,9 @@ pub struct CompleteOptions {
     pub temperature: Option<f64>,
     /// Whether the messages may go to a cloud model. Default: no.
     pub route: RouteHint,
+    /// The system message is the app's own text, the same for every request of its kind and with
+    /// no words of the user: the large local model may keep what it read of it for the next one.
+    pub fixed_system: bool,
 }
 
 impl CompleteOptions {

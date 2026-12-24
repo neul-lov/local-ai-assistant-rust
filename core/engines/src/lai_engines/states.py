@@ -22,12 +22,15 @@ from typing import Final
 #: Chats whose state is kept, the most recently used ones, and what they may take together.
 KEEP_CHATS: Final[int] = 4
 KEEP_BYTES: Final[int] = 2 * 1024**3
+#: The same for instructions of the app that open many prompts (no words of the user).
+KEEP_FIXED: Final[int] = 3
 #: Leave the disk alone when it is nearly full.
 MIN_FREE_BYTES: Final[int] = 5 * 1024**3
 #: Fewer new tokens than this are read again sooner than written to disk.
 MIN_NEW_TOKENS: Final[int] = 64
 
 _SUFFIX: Final[str] = ".state"
+_FIXED_SUFFIX: Final[str] = ".fixed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,9 +42,11 @@ class Saved:
 class StateFiles:
     """The state files of one model and one set of load options in one directory."""
 
-    def __init__(self, directory: str, model_tag: str) -> None:
+    def __init__(self, directory: str, model_tag: str, fixed: bool = False) -> None:
         self._dir = Path(directory)
         self._tag = model_tag
+        self._suffix = _FIXED_SUFFIX if fixed else _SUFFIX
+        self._limit = KEEP_FIXED if fixed else KEEP_CHATS
 
     def _digest(self, tokens: list[int]) -> str:
         digest = hashlib.sha256(self._tag.encode("utf-8"))
@@ -55,8 +60,8 @@ class StateFiles:
         except OSError:
             return []
         for name in names:
-            parts = name.removesuffix(_SUFFIX).split("-")
-            if name.endswith(_SUFFIX) and len(parts) == 2 and parts[0].isdigit():
+            parts = name.removesuffix(self._suffix).split("-")
+            if name.endswith(self._suffix) and len(parts) == 2 and parts[0].isdigit():
                 found.append(Saved(self._dir / name, int(parts[0])))
         return found
 
@@ -69,7 +74,7 @@ class StateFiles:
 
     def save(self, tokens: list[int], write: Callable[[str], bool], replaces: Saved | None) -> None:
         """Write the state of ``tokens`` with ``write(path)``. ``replaces`` is the state it grew from."""
-        name = f"{len(tokens)}-{self._digest(tokens)}{_SUFFIX}"
+        name = f"{len(tokens)}-{self._digest(tokens)}{self._suffix}"
         partial = self._dir / f"{os.getpid()}.partial"
         try:
             for left in self._dir.glob("*.partial"):  # of a worker that was stopped while writing
@@ -108,5 +113,5 @@ class StateFiles:
         size = 0
         for index, (_, file_size, saved) in enumerate(newest):
             size += file_size
-            if index > 0 and (index >= KEEP_CHATS or size > KEEP_BYTES):
+            if index > 0 and (index >= self._limit or size > KEEP_BYTES):
                 saved.path.unlink(missing_ok=True)

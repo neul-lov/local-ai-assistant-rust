@@ -268,7 +268,17 @@ async fn list_tools_are_read_only_and_untrusted_without_approval() {
         .await
         .unwrap();
     assert!(apps.ok && apps.untrusted, "{apps:?}");
-    assert_eq!(apps.result["apps"][0]["bundle_id"], "com.apple.Notes");
+    let listed = apps.result["running"].as_array().unwrap().iter();
+    let listed: Vec<_> = listed
+        .chain(apps.result["not_running"].as_array().unwrap())
+        .map(|line| line.as_str().unwrap())
+        .collect();
+    assert!(
+        listed
+            .iter()
+            .any(|line| line.ends_with(" (com.apple.Notes)")),
+        "{listed:?}"
+    );
     let shortcuts = stack
         .tools
         .call("list_shortcuts", &json!({}), &mut c)

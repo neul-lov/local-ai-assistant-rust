@@ -366,6 +366,7 @@ impl ChatTools {
                     max_tokens: Some(24),
                     temperature: Some(0.0),
                     route: hint,
+                    fixed_system: true,
                 },
             )
             .await?;

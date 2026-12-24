@@ -747,7 +747,8 @@ impl HybridRouter {
             })
         });
         let mut messages = call.messages.clone();
-        if let Some(keep) = &keep {
+        // (A single message is fixed instructions, not a chat: they hold no notes.)
+        if let Some(keep) = keep.as_ref().filter(|keep| keep.messages.len() > 1) {
             let notes = messages
                 .first_mut()
                 .and_then(|system| take_message_notes(&mut system.content));
@@ -1068,6 +1069,7 @@ impl HybridRouter {
                     max_tokens: overrides.max_tokens,
                     temperature: overrides.temperature,
                     route: RouteHint::public(),
+                    fixed_system: false,
                 };
                 self.took(&self.cloud_route());
                 let answer = tokio::select! {
@@ -1543,6 +1545,9 @@ impl LanguageModel for HybridRouter {
         let hint = options.route.without_tiny();
         let mut call = self.call(messages, overrides, hint, &options.actor, &options.title);
         call.json_schema = options.json_schema;
+        if options.fixed_system {
+            call.lasting = call.messages.first().map(|system| vec![system.clone()]);
+        }
         self.complete_call(call).await
     }
 }
