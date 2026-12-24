@@ -33,6 +33,7 @@ from lai_engines.engines import (
     Engine,
     Finished,
     GenParams,
+    Keep,
     Throttle,
     open_embedder,
     open_engine,
@@ -170,7 +171,10 @@ class Worker:
         messages = [{"role": str(m["role"]), "content": str(m["content"])} for m in cmd["messages"]]
         schema = cmd.get("json_schema")
         json_schema = str(schema) if schema else None
-        state_dir = str(cmd["state_dir"]) if cmd.get("state_dir") else None
+        keep: Keep | None = None
+        if cmd.get("keep"):
+            lasting = [{"role": str(m["role"]), "content": str(m["content"])} for m in cmd["keep"]["messages"]]
+            keep = Keep(str(cmd["keep"]["dir"]), lasting)
         with self._pace_lock:
             self._pace[gen_id] = clamp_pace(cmd.get("pace_ms"))
             self._duty[gen_id] = clamp_duty(cmd.get("duty_percent"))
@@ -188,7 +192,7 @@ class Worker:
                     # asks for it, so waiting here suspends the engine itself (llama.cpp: no work
                     # at all; MLX: the one step it already queued finishes, then the GPU idles).
                     # The KV cache and the sampler state stay as they are.
-                    for event in engine.generate(messages, params, cancel.is_set, json_schema, throttle, state_dir):
+                    for event in engine.generate(messages, params, cancel.is_set, json_schema, throttle, keep):
                         if isinstance(event, Finished):
                             done: dict[str, Any] = {
                                 "ev": "done",

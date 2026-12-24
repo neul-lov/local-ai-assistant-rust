@@ -145,6 +145,15 @@ def mlx_options(raw: object) -> MlxOptions:
     return MlxOptions(**_checked_fields(raw, MlxOptions.__slots__))
 
 
+@dataclass(frozen=True, slots=True)
+class Keep:
+    """Keep what the model has read of a chat in ``directory`` (see :mod:`lai_engines.states`).
+    ``messages`` is the conversation up to the newest message, as later prompts will begin."""
+
+    directory: str
+    messages: list[dict[str, str]]
+
+
 @dataclass(slots=True)
 class Piece:
     text: str
@@ -172,7 +181,7 @@ class Engine(Protocol):
         cancelled: Callable[[], bool],
         json_schema: str | None = None,
         throttle: Throttle | None = None,
-        state_dir: str | None = None,
+        keep: Keep | None = None,
     ) -> Iterator[Event]: ...
 
     def count(self, messages: list[dict[str, str]]) -> int:
@@ -271,7 +280,7 @@ class MlxEngine:
         cancelled: Callable[[], bool],
         json_schema: str | None = None,
         throttle: Throttle | None = None,
-        state_dir: str | None = None,
+        keep: Keep | None = None,
     ) -> Iterator[Event]:
         """MLX has no grammar sampler: ``json_schema`` is not enforced here; callers validate."""
         from mlx_lm import stream_generate
@@ -427,7 +436,7 @@ class LlamaCppEngine:
         cancelled: Callable[[], bool],
         json_schema: str | None = None,
         throttle: Throttle | None = None,
-        state_dir: str | None = None,
+        keep: Keep | None = None,
     ) -> Iterator[Event]:
         """Token-level loop: the token budget is enforced on tokens (not on decoded text) and
         text is decoded incrementally, so invalid or partial UTF-8 can never stall the budget."""
@@ -452,7 +461,7 @@ class LlamaCppEngine:
         self._throttle = throttle
         if throttle is not None:
             throttle.resume()
-        if state_dir is not None and not self._read_with_state(fitted, prompt, state_dir, cancelled):
+        if keep is not None and not self._read_with_state(prompt, keep, cancelled):
             yield Finished("cancelled", len(prompt), 0)
             return
         for token in self._llm.generate(
@@ -485,12 +494,11 @@ class LlamaCppEngine:
         yield Finished(reason, len(prompt), produced)
 
     def _lasting_tokens(self, messages: list[dict[str, str]], prompt: list[int]) -> int:
-        """How much of ``prompt`` the next prompt of this chat will start with: everything before the
-        newest message. That message carries notes picked for it alone, and templates write the
-        newest turn differently from earlier ones. Measured on the template itself."""
+        """How much of ``prompt`` the next prompt of this chat, which goes on from ``messages``, will
+        start with. Measured on the template itself: templates write the newest turn differently
+        from earlier ones, and the last token of a text can depend on what follows it."""
         later = [
-            *messages[:-1],
-            {"role": "user", "content": "0"},
+            *messages,
             {"role": "assistant", "content": "0"},
             {"role": "user", "content": "0"},
         ]
@@ -503,16 +511,14 @@ class LlamaCppEngine:
             same += 1
         return min(same, len(prompt) - 1)
 
-    def _read_with_state(
-        self, messages: list[dict[str, str]], prompt: list[int], state_dir: str, cancelled: Callable[[], bool]
-    ) -> bool:
+    def _read_with_state(self, prompt: list[int], keep: Keep, cancelled: Callable[[], bool]) -> bool:
         """Read the lasting part of ``prompt``, from a kept state where there is one, and keep the
         result. ``generate`` then continues from it. False: cancelled."""
         import llama_cpp
 
         llm = self._llm
-        files = StateFiles(state_dir, self._model_tag)
-        lasting = self._lasting_tokens(messages, prompt)
+        files = StateFiles(keep.directory, self._model_tag)
+        lasting = self._lasting_tokens(keep.messages, prompt)
         saved = files.find(prompt)
         in_memory = llm.n_tokens
         if not (0 < in_memory <= lasting and llm.input_ids[:in_memory].tolist() == prompt[:in_memory]):
@@ -534,21 +540,18 @@ class LlamaCppEngine:
                 saved = None
         elif in_memory == 0:
             self._forget()
-        start = llm.n_tokens
         while llm.n_tokens < lasting:
             if cancelled():
                 return False
             llm.eval(prompt[llm.n_tokens : min(lasting, llm.n_tokens + llm.n_batch)])
-        kept = saved.tokens if saved is not None else 0
-        if lasting - max(start, kept) >= MIN_NEW_TOKENS or (saved is None and lasting >= MIN_NEW_TOKENS):
+        if lasting - (saved.tokens if saved is not None else 0) >= MIN_NEW_TOKENS:
             read_tokens = prompt[:lasting]
 
             def write(path: str) -> bool:
                 data = (llama_cpp.llama_token * lasting)(*read_tokens)
                 return bool(llama_cpp.llama_state_seq_save_file(llm._ctx.ctx, os.fsencode(path), 0, data, lasting))
 
-            chat = any(m["role"] != "system" for m in messages[:-1])
-            files.save(read_tokens, chat, write, saved)
+            files.save(read_tokens, write, saved)
         return True
 
     def _forget(self) -> None:

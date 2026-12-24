@@ -43,6 +43,7 @@ impl ChatModels for FakeModels {
     async fn generate(
         &self,
         messages: Vec<ChatMessage>,
+        _stored: Option<&str>,
         _overrides: Option<SamplingOverrides>,
         _actor: &str,
         _request_id: Option<Uuid>,

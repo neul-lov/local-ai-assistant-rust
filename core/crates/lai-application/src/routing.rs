@@ -37,7 +37,7 @@ use lai_contracts::components::llm::{
     approx_prompt_tokens, approx_tokens, CompleteOptions, Completion, LanguageModel,
 };
 use lai_contracts::components::model_runtime::{
-    ChatMessage, ChunkStream, FinishReason, GenerationChunk, SamplingOverrides,
+    ChatMessage, ChunkStream, FinishReason, GenerationChunk, KeepState, SamplingOverrides,
 };
 use lai_contracts::components::routing::{
     CloudFailure, CloudModel, CloudState, CloudStatus, Complexity, DecisionSource, RequestRouter,
@@ -50,7 +50,7 @@ use lai_contracts::tasks::{TaskKind, TaskState};
 use crate::chat_service::{ChatGeneration, ChatModels};
 use crate::cloud_account::{CloudAccount, SettingSource};
 use crate::content_safety::find_secret;
-use crate::context_manager::notes_to_last_message;
+use crate::context_manager::take_message_notes;
 use crate::model_service::{engine_off_error, IdleKind, ModelService, SlotHold};
 use crate::privacy::{private_reason, prompt_reason};
 use crate::tasks::{CancelCallback, TaskGuard, TaskRegistry, TrackOptions};
@@ -343,8 +343,9 @@ struct Call {
     tiny: bool,
     /// Why the cloud may not be used; `None`: it may.
     stay: Option<&'static str>,
-    /// A chat reply: the large local model keeps what it has read for the next message.
-    keep_state: bool,
+    /// What later prompts of this stored chat begin with: the large local model keeps what it has
+    /// read of it for the next message.
+    lasting: Option<Vec<ChatMessage>>,
 }
 
 /// Counts a running call for the status.
@@ -717,22 +718,28 @@ impl HybridRouter {
     }
 
     /// Where the large local model keeps what it has read of a chat (set once, at startup).
-    /// Without it, or while chats are not stored, nothing is kept.
+    /// Without it nothing is kept.
     pub fn set_state_dir(&self, source: StateDirSource) {
         let _ = self.state_dir.set(source);
     }
 
     async fn start_worker(&self, call: &Call) -> LaiResult<ChunkStream> {
         // Taken before the model loads: a chat deleted meanwhile takes its directory with it.
-        let state_dir = self
-            .state_dir
-            .get()
-            .filter(|_| call.keep_state)
-            .filter(|_| (self.settings)("memory.persist_chat").as_bool() == Some(true))
-            .and_then(|source| source());
+        let keep = call.lasting.as_ref().and_then(|lasting| {
+            Some(KeepState {
+                dir: self.state_dir.get()?()?,
+                messages: lasting.clone(),
+            })
+        });
         let mut messages = call.messages.clone();
-        if state_dir.is_some() {
-            notes_to_last_message(&mut messages);
+        if let Some(keep) = &keep {
+            let notes = messages
+                .first_mut()
+                .and_then(|system| take_message_notes(&mut system.content));
+            let newest = messages.get_mut(keep.messages.len() - 1);
+            if let (Some(notes), Some(newest)) = (notes, newest) {
+                newest.content = format!("{}\n\n{notes}", newest.content);
+            }
         }
         let hold = self.worker(&call.actor, call.stay).await?;
         let stream = self
@@ -745,7 +752,7 @@ impl HybridRouter {
                 call.request_id,
                 &call.title,
                 call.json_schema.clone(),
-                state_dir,
+                keep,
             )
             .await?;
         Ok(holding(stream, hold))
@@ -909,7 +916,7 @@ impl HybridRouter {
             title: title.to_string(),
             tiny: hint.target == RouteTier::TinyLocal,
             stay,
-            keep_state: false,
+            lasting: None,
         }
     }
 
@@ -1390,6 +1397,7 @@ impl ChatModels for HybridRouter {
     async fn generate(
         &self,
         messages: Vec<ChatMessage>,
+        stored: Option<&str>,
         overrides: Option<SamplingOverrides>,
         actor: &str,
         request_id: Option<Uuid>,
@@ -1398,7 +1406,16 @@ impl ChatModels for HybridRouter {
     ) -> LaiResult<ChatGeneration> {
         let mut call = self.call(messages, overrides.unwrap_or_default(), hint, actor, title);
         call.request_id = request_id;
-        call.keep_state = true;
+        call.lasting = stored.map(|text| {
+            let mut lasting = call.messages.clone();
+            if let Some(newest) = lasting.last_mut() {
+                newest.content = text.to_string();
+            }
+            if let Some(system) = lasting.first_mut() {
+                take_message_notes(&mut system.content);
+            }
+            lasting
+        });
         self.stream_call(call).await
     }
 

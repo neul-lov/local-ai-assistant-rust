@@ -77,9 +77,14 @@ pub trait ChatModels: Send + Sync {
     async fn title(&self, _user_text: &str) -> Option<String> {
         None
     }
+    /// `stored`: the newest message as later prompts of this conversation will show it, without what
+    /// was added for this reply. `None`: the conversation is not stored, so nothing of it may be
+    /// kept on disk.
+    #[allow(clippy::too_many_arguments)]
     async fn generate(
         &self,
         messages: Vec<ChatMessage>,
+        stored: Option<&str>,
         overrides: Option<SamplingOverrides>,
         actor: &str,
         request_id: Option<Uuid>,
@@ -756,7 +761,15 @@ impl ChatService {
         let streamed: LaiResult<Option<GenerationChunk>> = async {
             let generation = self
                 .models
-                .generate(messages, overrides, actor, request_id, &title, hint)
+                .generate(
+                    messages,
+                    persist.then_some(text),
+                    overrides,
+                    actor,
+                    request_id,
+                    &title,
+                    hint,
+                )
                 .await?;
             let taken = generation.route.clone();
             let mut chunks = generation.stream;

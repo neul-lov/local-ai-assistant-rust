@@ -52,7 +52,7 @@ use lai_contracts::base::{utc_now, Timestamp};
 use lai_contracts::components::governor::InferencePacing;
 use lai_contracts::components::model_runtime::{
     ChatMessage, ChunkStream, EngineExit, EngineHost, EngineHostFactory, EngineLoadSpec,
-    EngineOptions, FinishReason, GenerationChunk, GenerationRequest, InferenceParams,
+    EngineOptions, FinishReason, GenerationChunk, GenerationRequest, InferenceParams, KeepState,
     MemoryEstimate, ModelCatalog, ModelDescriptor, ModelState, ModelStatus, SamplingOverrides,
 };
 use lai_contracts::config::ModelsConfig;
@@ -1269,8 +1269,8 @@ impl ModelSlot {
         .await
     }
 
-    /// [`Self::generate`] for a conversation that goes on: the engine keeps what it has read in
-    /// `state_dir`, and starts from what it kept there before.
+    /// [`Self::generate`] for a conversation that goes on: the engine keeps what it has read,
+    /// and starts from what it kept before.
     #[allow(clippy::too_many_arguments)]
     pub async fn generate_keeping(
         &self,
@@ -1280,7 +1280,7 @@ impl ModelSlot {
         request_id: Option<Uuid>,
         title: &str,
         json_schema: Option<String>,
-        state_dir: Option<String>,
+        keep: Option<KeepState>,
     ) -> LaiResult<ChunkStream> {
         let resident_at_start = {
             let inner = self.inner();
@@ -1365,7 +1365,7 @@ impl ModelSlot {
             json_schema,
             pace_ms: pacing.token_pause_ms,
             duty_percent: pacing.duty_percent,
-            state_dir,
+            keep,
         };
         // The re-check and the registration are one step under the slot lock: a manual unload or
         // switch either finished before this and is seen here, or waits until the generation is

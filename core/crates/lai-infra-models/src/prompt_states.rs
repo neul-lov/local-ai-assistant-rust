@@ -137,7 +137,10 @@ mod tests {
         assert!(!root.exists()); // nothing is created before it is needed
         let dir = states.dir().unwrap();
         assert_eq!(states.dir().unwrap(), dir);
-        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         fs::write(dir.join("a.state"), b"x").unwrap();
 
         let states = PromptStates::new(root.clone());

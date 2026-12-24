@@ -944,7 +944,7 @@ impl EngineHost for SubprocessEngineHost {
                 "json_schema": request.json_schema,
                 "pace_ms": request.pace_ms.clamp(0, MAX_TOKEN_PAUSE_MS),
                 "duty_percent": request.duty_percent.clamp(1, 100),
-                "state_dir": request.state_dir,
+                "keep": request.keep,
             }))
             .await;
         if let Err(err) = sent {

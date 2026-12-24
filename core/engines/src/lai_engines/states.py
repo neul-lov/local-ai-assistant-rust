@@ -28,15 +28,12 @@ MIN_FREE_BYTES: Final[int] = 5 * 1024**3
 MIN_NEW_TOKENS: Final[int] = 64
 
 _SUFFIX: Final[str] = ".state"
-#: ``start``: the instructions every new chat begins with. ``chat``: a conversation.
-_KINDS: Final[tuple[str, str]] = ("start", "chat")
 
 
 @dataclass(frozen=True, slots=True)
 class Saved:
     path: Path
     tokens: int
-    chat: bool
 
 
 class StateFiles:
@@ -59,8 +56,8 @@ class StateFiles:
             return []
         for name in names:
             parts = name.removesuffix(_SUFFIX).split("-")
-            if name.endswith(_SUFFIX) and len(parts) == 3 and parts[0] in _KINDS and parts[1].isdigit():
-                found.append(Saved(self._dir / name, int(parts[1]), parts[0] == "chat"))
+            if name.endswith(_SUFFIX) and len(parts) == 2 and parts[0].isdigit():
+                found.append(Saved(self._dir / name, int(parts[0])))
         return found
 
     def find(self, prompt: list[int]) -> Saved | None:
@@ -70,9 +67,9 @@ class StateFiles:
                 return saved
         return None
 
-    def save(self, tokens: list[int], chat: bool, write: Callable[[str], bool], replaces: Saved | None) -> None:
+    def save(self, tokens: list[int], write: Callable[[str], bool], replaces: Saved | None) -> None:
         """Write the state of ``tokens`` with ``write(path)``. ``replaces`` is the state it grew from."""
-        name = f"{_KINDS[chat]}-{len(tokens)}-{self._digest(tokens)}{_SUFFIX}"
+        name = f"{len(tokens)}-{self._digest(tokens)}{_SUFFIX}"
         partial = self._dir / f"{os.getpid()}.partial"
         try:
             for left in self._dir.glob("*.partial"):  # of a worker that was stopped while writing
@@ -83,7 +80,7 @@ class StateFiles:
             if not write(str(partial)):
                 raise OSError("the engine could not write its state")
             os.replace(partial, self._dir / name)
-            if replaces is not None and replaces.chat and replaces.path.name != name:
+            if replaces is not None:
                 replaces.path.unlink(missing_ok=True)
             self._trim()
         except OSError as exc:
@@ -108,11 +105,8 @@ class StateFiles:
                 continue
             newest.append((stat.st_mtime_ns, stat.st_size, saved))
         newest.sort(key=lambda item: item[0], reverse=True)
-        chats = starts = size = 0
-        for _, file_size, saved in newest:
+        size = 0
+        for index, (_, file_size, saved) in enumerate(newest):
             size += file_size
-            chats += saved.chat
-            starts += not saved.chat
-            if chats > KEEP_CHATS or starts > 1 or size > KEEP_BYTES:
+            if index > 0 and (index >= KEEP_CHATS or size > KEEP_BYTES):
                 saved.path.unlink(missing_ok=True)
-                size -= file_size

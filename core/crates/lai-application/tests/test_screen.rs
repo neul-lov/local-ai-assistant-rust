@@ -1045,6 +1045,7 @@ impl lai_application::chat_service::ChatModels for FailThenReplyModels {
     async fn generate(
         &self,
         _messages: Vec<lai_contracts::components::model_runtime::ChatMessage>,
+        _stored: Option<&str>,
         _overrides: Option<lai_contracts::components::model_runtime::SamplingOverrides>,
         _actor: &str,
         _request_id: Option<uuid::Uuid>,

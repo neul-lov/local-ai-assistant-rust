@@ -1168,10 +1168,10 @@ async fn consolidation_recall_and_erasure_across_restart() {
     .await;
     assert_ne!(answer["session_id"], session_a);
     let prompt = prompts(&log).last().unwrap().clone();
+    let newest = prompt.last().unwrap(); // recalled memories follow the message they are for
     assert!(
-        prompt[0].contains("사용자의 고양이 이름은 나비다."),
-        "the memory reached the new conversation's prompt: {}",
-        prompt[0]
+        newest.contains("사용자의 고양이 이름은 나비다."),
+        "the memory reached the new conversation's prompt: {newest}"
     );
     assert!(
         !prompt[1..].iter().any(|m| m.contains(CAT)),

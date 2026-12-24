@@ -434,10 +434,20 @@ pub struct GenerationRequest {
     /// Share of the time the engine may work (percent, 100 = no limit; `inference.effort`).
     #[serde(default = "full_duty")]
     pub duty_percent: i64,
-    /// Where the engine may keep what it has read of this conversation for the next message, and
-    /// look for what it kept before. `None`: nothing is written to disk.
+    /// Keep what the engine has read of this conversation for the next message, and start from
+    /// what it kept before. `None`: nothing is written to disk.
     #[serde(default)]
-    pub state_dir: Option<String>,
+    pub keep: Option<KeepState>,
+}
+
+/// See [`GenerationRequest::keep`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeepState {
+    /// Where the engine's state files are.
+    pub dir: String,
+    /// The conversation up to the newest message, as later prompts will begin.
+    pub messages: Vec<ChatMessage>,
 }
 
 fn full_duty() -> i64 {

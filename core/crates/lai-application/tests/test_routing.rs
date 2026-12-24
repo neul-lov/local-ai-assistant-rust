@@ -875,6 +875,7 @@ async fn a_prompt_with_private_content_is_stopped_even_when_called_public() {
             &*r.router,
             messages,
             None,
+            None,
             "ui",
             None,
             "Reply",
@@ -1324,4 +1325,74 @@ async fn a_cloud_answer_can_be_stopped_and_ends_with_the_engine() {
     let (reply, _) = r.say(None, "hello").await;
     assert_eq!(reply.unwrap_err().details["reason"], "engine_off");
     assert_eq!(r.cloud.calls(), calls, "off means the cloud too");
+}
+
+#[tokio::test]
+async fn a_stored_chat_lets_the_large_model_keep_what_it_read() {
+    use lai_contracts::components::memory::{MemoryKind, MemoryProposal, Principal, PrincipalKind};
+    let r = rig();
+    r.world.reply(HEAVY, "Local answer.");
+    r.router
+        .set_state_dir(Arc::new(|| Some("/states".to_string())));
+    let user = Principal {
+        kind: PrincipalKind::User,
+        name: "ui".into(),
+        session_id: None,
+        task_id: None,
+    };
+    let mut p = MemoryProposal::new(MemoryKind::Procedural, "user", "답변은 짧게 써줘");
+    p.importance = 0.9;
+    r.memory.remember(p, user, "test").await.unwrap();
+    let s = r.new_session().await;
+    r.chat.mark_local_only(s).await.unwrap();
+    r.ask(Some(s), "답변은 어떻게 써?").await;
+    r.ask(Some(s), "답변을 다시 써줘").await;
+
+    let sent: Vec<_> = r.world.requests.lock().unwrap().clone();
+    let sent: Vec<_> = sent
+        .into_iter()
+        .filter(|(path, _)| path.contains(HEAVY))
+        .map(|(_, request)| request)
+        .collect();
+    assert_eq!(sent.len(), 2);
+    let keep: Vec<_> = sent.iter().map(|q| q.keep.clone().unwrap()).collect();
+    assert_eq!(keep[0].dir, "/states");
+    for (request, keep) in sent.iter().zip(&keep) {
+        // The recalled memories follow the message; what is kept does not contain them.
+        let newest = &request.messages.last().unwrap().content;
+        let stored = &keep.messages.last().unwrap().content;
+        assert!(newest.starts_with(stored.as_str()) && newest.contains("<memories>\n"));
+        assert!(!stored.contains("<memories>"));
+        assert!(!request.messages[0].content.contains("짧게 써줘"));
+        let before = request.messages.len() - 1;
+        assert_eq!(request.messages[..before], keep.messages[..before]);
+    }
+    // The second prompt begins with what was kept after the first.
+    let first = &keep[0].messages;
+    assert_eq!(sent[1].messages[..first.len()], first[..]);
+
+    // Other work, and chats that are not stored, leave nothing on disk.
+    let last = || r.world.requests.lock().unwrap().last().unwrap().1.clone();
+    r.router
+        .complete(
+            vec![ChatMessage::user("x")],
+            CompleteOptions::new("someone", "other work"),
+        )
+        .await
+        .unwrap();
+    assert!(last().keep.is_none());
+    let generation = ChatModels::generate(
+        &*r.router,
+        vec![ChatMessage::system("s"), ChatMessage::user("explain trees")],
+        None,
+        None,
+        "ui",
+        None,
+        "Reply",
+        RouteHint::default(),
+    )
+    .await
+    .unwrap();
+    generation.stream.collect::<Vec<_>>().await;
+    assert!(last().keep.is_none());
 }

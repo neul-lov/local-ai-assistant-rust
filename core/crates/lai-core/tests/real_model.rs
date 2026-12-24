@@ -258,3 +258,83 @@ async fn long_term_recall_agent_and_restart_with_qwen() {
     client.close().await;
     app.stop().await.unwrap();
 }
+
+/// Files under `<base>/prompt-states`, in whatever directory is in use.
+fn state_files(base: &Path) -> Vec<PathBuf> {
+    let list = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|found| found.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default()
+    };
+    list(&base.join("prompt-states"))
+        .iter()
+        .flat_map(|dir| list(dir))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a real model"]
+async fn a_chat_is_not_read_again_and_deleting_it_deletes_what_was_read() {
+    if std::env::var("LAI_REAL_MODEL").as_deref() != Ok("1") || !model_path().is_file() {
+        return;
+    }
+    let tmp = tempfile::Builder::new()
+        .prefix("lai")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let base = tmp.path().join("b");
+    let app = start(tmp.path()).await;
+    let client = connect(&app).await;
+    let id = model_id(&client).await;
+    let load = json!({"model_id": id, "params": params()});
+    rpc(
+        &client,
+        "settings.update",
+        json!({"values": {"chat.tools_enabled": false}}),
+    )
+    .await;
+    let session = rpc(&client, "chat.new_session", json!({})).await["session"]["id"].clone();
+    let texts = [
+        format!(
+            "{}이 계획에서 예산에 대한 내용만 한 문장으로 말해 줘.",
+            LONG.repeat(25)
+        ),
+        "검토 회의는 언제 열어?".to_string(),
+        "단계 순서를 다시 알려 줘.".to_string(),
+    ];
+    let mut waits = Vec::new();
+    for text in &texts {
+        rpc(&client, "model.load", load.clone()).await;
+        let started = Instant::now();
+        let reply = rpc(
+            &client,
+            "chat.send",
+            json!({"session_id": session, "text": text, "overrides": {"max_tokens": 1}}),
+        )
+        .await;
+        waits.push(started.elapsed());
+        log(format_args!(
+            "{:?} prompt={} files={} reply={}",
+            started.elapsed(),
+            reply["prompt_tokens"],
+            state_files(&base).len(),
+            reply["text"]
+        ));
+        rpc(&client, "model.unload", json!({})).await;
+        assert_eq!(state_files(&base).len(), 1);
+    }
+    assert!(
+        waits[1] * 2 < waits[0] && waits[2] * 2 < waits[0],
+        "{waits:?}"
+    );
+
+    rpc(
+        &client,
+        "memory.delete",
+        json!({"target": "session", "target_id": session}),
+    )
+    .await;
+    assert!(state_files(&base).is_empty());
+    client.close().await;
+    app.stop().await.unwrap();
+}

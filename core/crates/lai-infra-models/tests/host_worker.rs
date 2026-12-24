@@ -123,7 +123,7 @@ fn request(text: &str, max_tokens: i64) -> GenerationRequest {
         json_schema: None,
         pace_ms: 0,
         duty_percent: 100,
-        state_dir: None,
+        keep: None,
     }
 }
 

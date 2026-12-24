@@ -28,7 +28,7 @@ use lai_contracts::components::context::{
 };
 use lai_contracts::components::llm::LanguageModel;
 use lai_contracts::components::memory::MemoryHit;
-use lai_contracts::components::model_runtime::{ChatMessage, MessageRole};
+use lai_contracts::components::model_runtime::ChatMessage;
 use lai_contracts::components::routing::RouteHint;
 use lai_contracts::components::screen::{ScreenContext, ScreenContextSource, SCREEN_CONTEXT_SHARE};
 use lai_contracts::errors::{LaiError, LaiResult};
@@ -674,24 +674,17 @@ impl ContextManager {
     }
 }
 
-/// Move the notes chosen for the newest message (recalled memories, and the screen after them) from
-/// the end of the system text to the start of that message. They change with every message; at the
-/// top they would make everything after them new to a model that kept what it has read.
-pub fn notes_to_last_message(messages: &mut [ChatMessage]) {
-    let [first, .., last] = messages else {
-        return;
-    };
-    if first.role != MessageRole::System || last.role != MessageRole::User {
-        return;
-    }
-    // Other sections cannot contain these lines: `neutralize` takes the brackets out of notes.
+/// Take the notes chosen for the newest message (recalled memories, and the screen after them) off
+/// the end of a system text built by [`ContextManager`]. They change with every message: a model
+/// that kept what it has read needs them after that message, not before the whole conversation.
+pub fn take_message_notes(system: &mut String) -> Option<String> {
     let screen = format!("\n\n{SCREEN_NOTE}");
-    let starts = ["\n\n<memories>\n", screen.as_str()];
-    let Some(at) = starts.iter().filter_map(|s| first.content.find(s)).min() else {
-        return;
-    };
-    let notes = first.content.split_off(at);
-    last.content = format!("{}\n\n{}", notes.trim_start(), last.content);
+    // Other sections cannot contain these lines: `neutralize` takes the brackets out of notes.
+    let at = ["\n\n<memories>\n", screen.as_str()]
+        .iter()
+        .filter_map(|start| system.find(start))
+        .min()?;
+    Some(system.split_off(at).trim_start().to_string())
 }
 
 #[cfg(test)]
@@ -736,30 +729,21 @@ mod tests {
     }
 
     #[test]
-    fn notes_for_one_message_move_to_that_message() {
-        let system = |notes: &str| ChatMessage::system(format!("{SYSTEM_PROMPT}{notes}"));
-        let summary = "\n\n<summary>\ns\n</summary>";
+    fn notes_for_one_message_come_off_the_system_text() {
+        let stable = format!("{SYSTEM_PROMPT}\n\n<summary>\ns\n</summary>");
         let memories = "<memories>\n- [fact] m\n</memories>";
         let screen = format!("{SCREEN_NOTE}\n<screen trust=\"untrusted\">\nt\n</screen>");
-        let mut messages = vec![
-            system(&format!("{summary}\n\n{memories}\n\n{screen}")),
-            ChatMessage::user("a"),
-            ChatMessage::assistant("b"),
-            ChatMessage::user("c"),
-        ];
-        notes_to_last_message(&mut messages);
-        assert_eq!(messages[0], system(summary));
-        assert_eq!(messages[1].content, "a");
-        assert_eq!(messages[3].content, format!("{memories}\n\n{screen}\n\nc"));
-
-        let mut only_screen = vec![system(&format!("\n\n{screen}")), ChatMessage::user("c")];
-        notes_to_last_message(&mut only_screen);
-        assert_eq!(only_screen[0], system(""));
-        assert_eq!(only_screen[1].content, format!("{screen}\n\nc"));
-
-        let plain = vec![system(summary), ChatMessage::user("c")];
-        let mut same = plain.clone();
-        notes_to_last_message(&mut same);
-        assert_eq!(same, plain);
+        for notes in [
+            memories.to_string(),
+            screen.clone(),
+            format!("{memories}\n\n{screen}"),
+        ] {
+            let mut system = format!("{stable}\n\n{notes}");
+            assert_eq!(take_message_notes(&mut system), Some(notes));
+            assert_eq!(system, stable);
+        }
+        let mut system = stable.clone();
+        assert_eq!(take_message_notes(&mut system), None);
+        assert_eq!(system, stable);
     }
 }

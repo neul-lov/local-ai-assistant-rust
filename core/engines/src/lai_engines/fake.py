@@ -48,6 +48,7 @@ from lai_engines.engines import (
     Event,
     Finished,
     GenParams,
+    Keep,
     LlamaCppOptions,
     MlxOptions,
     Piece,
@@ -119,7 +120,7 @@ class FakeEngine:
         cancelled: Callable[[], bool],
         json_schema: str | None = None,
         throttle: Throttle | None = None,
-        state_dir: str | None = None,
+        keep: Keep | None = None,
     ) -> Iterator[Event]:
         spec = self._spec
         if spec.get("fail_generate"):

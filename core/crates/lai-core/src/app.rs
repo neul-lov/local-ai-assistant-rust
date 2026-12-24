@@ -80,8 +80,8 @@ use lai_infra_db::{
 };
 use lai_infra_ipc::UnixSocketIpcServer;
 use lai_infra_models::{
-    resolve_embedding_model, scan_embedding_models, EngineHostConfig, FilesystemModelCatalog, PromptStates,
-    SubprocessEngineHostFactory,
+    resolve_embedding_model, scan_embedding_models, EngineHostConfig, FilesystemModelCatalog,
+    PromptStates, SubprocessEngineHostFactory,
 };
 use lai_infra_screen::{
     HelperCommand, NativeAutomation, NativeKeychain, NativePressure, SubprocessHelperLauncher,
