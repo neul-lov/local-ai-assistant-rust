@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -41,6 +41,11 @@ use crate::routing::is_pleasantry;
 use crate::util::{round_to, truncate_chars};
 
 pub const HISTORY_LIMIT: i64 = 200;
+
+/// The shortest time between two pieces sent to the client. A fast model makes hundreds of pieces a
+/// second; each one sent wakes both processes and lays the chat out again. The first piece, and any
+/// that comes after a pause, goes out at once.
+const DELTA_EVERY: Duration = Duration::from_millis(40);
 
 fn retention_principal() -> Principal {
     Principal {
@@ -557,7 +562,8 @@ impl ChatService {
         Ok(plan)
     }
 
-    /// Generate a reply. `on_delta(session_id, index, text)` is awaited for every streamed piece.
+    /// Generate a reply. `on_delta(session_id, index, text)` is awaited for every piece sent: all the
+    /// text in order, at most one piece every [`DELTA_EVERY`].
     pub async fn send<F, Fut>(
         &self,
         session_id: Option<Uuid>,
@@ -777,7 +783,28 @@ impl ChatService {
             // (first output, or completion): a generation that fails before producing anything
             // leaves the capture for the next try (P5-L2).
             let mut screen_marked = false;
-            while let Some(chunk) = chunks.next().await {
+            // What the client has not been sent yet, and when the next piece may go out.
+            let mut unsent = String::new();
+            let mut due = tokio::time::Instant::now();
+            let mut index = 0;
+            loop {
+                let next = tokio::select! {
+                    biased;
+                    next = chunks.next() => next,
+                    _ = tokio::time::sleep_until(due), if !unsent.is_empty() => {
+                        due = tokio::time::Instant::now() + DELTA_EVERY;
+                        on_delta(session.id, index, std::mem::take(&mut unsent)).await?;
+                        index += 1;
+                        continue;
+                    }
+                };
+                let last = !matches!(&next, Some(Ok(chunk)) if !chunk.finished);
+                if last && !unsent.is_empty() {
+                    on_delta(session.id, index, std::mem::take(&mut unsent)).await?;
+                }
+                let Some(chunk) = next else {
+                    return Ok(None);
+                };
                 let chunk = chunk?;
                 if !screen_marked {
                     if let Some(made) = &plan {
@@ -789,10 +816,15 @@ impl ChatService {
                     route = Some(taken.lock().unwrap_or_else(|e| e.into_inner()).clone());
                     return Ok(Some(chunk));
                 }
-                partial.pieces.push(chunk.text.clone());
-                on_delta(session.id, partial.pieces.len() as i64 - 1, chunk.text).await?;
+                unsent.push_str(&chunk.text);
+                partial.pieces.push(chunk.text);
+                let now = tokio::time::Instant::now();
+                if now >= due && !unsent.is_empty() {
+                    due = now + DELTA_EVERY;
+                    on_delta(session.id, index, std::mem::take(&mut unsent)).await?;
+                    index += 1;
+                }
             }
-            Ok(None)
         }
         .await;
         partial.armed = false;

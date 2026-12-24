@@ -4,7 +4,7 @@
 //! [`TaskGuard`]: the task is listed until the guard is dropped.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
@@ -88,6 +88,7 @@ impl Drop for TaskGuard {
 #[derive(Default, Clone)]
 pub struct TaskRegistry {
     tasks: Tasks,
+    on_track: Arc<OnceLock<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl TaskRegistry {
@@ -116,10 +117,25 @@ impl TaskRegistry {
                 cancel: options.cancel,
             },
         );
+        if let Some(told) = self.on_track.get() {
+            told();
+        }
         TaskGuard {
             id: task_id,
             tasks: self.tasks.clone(),
         }
+    }
+
+    /// Called whenever a task was added (set once, while the core is put together).
+    pub fn set_on_track(&self, told: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.on_track.set(told);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
     }
 
     pub fn update(&self, task_id: Uuid, state: Option<TaskState>, detail: Option<&str>) {

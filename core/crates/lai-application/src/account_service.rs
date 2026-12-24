@@ -156,6 +156,8 @@ struct Inner {
     /// flight can never write a token or a row back after the account was unlinked.
     account_locks: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
     link_sweep_interval: Mutex<Duration>,
+    /// A link began to wait: the sweeper has something to do.
+    link_added: tokio::sync::Notify,
     sweep_task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -174,6 +176,7 @@ impl AccountService {
                 refreshing: tokio::sync::Mutex::new(()),
                 account_locks: Mutex::new(HashMap::new()),
                 link_sweep_interval: Mutex::new(LINK_SWEEP_INTERVAL),
+                link_added: tokio::sync::Notify::new(),
                 sweep_task: Mutex::new(None),
             }),
         }
@@ -208,6 +211,14 @@ impl AccountService {
             .entry(id)
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone()
+    }
+
+    fn no_links(&self) -> bool {
+        self.inner
+            .links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
     }
 
     fn prune_expired_links(&self) -> usize {
@@ -312,6 +323,7 @@ impl AccountService {
             }
             // Reserve the slot before awaiting the bind so concurrent calls cannot exceed the cap.
             links.insert(link_id, None);
+            self.inner.link_added.notify_one();
         }
         let callback = match self.inner.deps.loopback.bind().await {
             Ok(callback) => callback,
@@ -1009,10 +1021,13 @@ impl Component for AccountService {
             .unwrap_or_else(|e| e.into_inner());
         let service = self.clone();
         let task = tokio::spawn(async move {
-            let mut tick = tokio::time::interval(interval.max(Duration::from_millis(5)));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let interval = interval.max(Duration::from_millis(5));
             loop {
-                tick.tick().await;
+                // Links are rare: sleep until there is one.
+                while service.no_links() {
+                    service.inner.link_added.notified().await;
+                }
+                tokio::time::sleep(interval).await;
                 service.prune_expired_links();
             }
         });

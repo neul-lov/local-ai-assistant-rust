@@ -9,7 +9,9 @@ use rusqlite::params;
 use uuid::Uuid;
 
 use crate::database::SqliteDatabase;
-use crate::sql::{iso, iso_opt, parse_ts, parse_ts_opt, parse_uuid, transaction, SqlResultExt};
+use crate::sql::{
+    iso, iso_opt, parse_ts, parse_ts_opt, parse_uuid, transaction, CachedSql, SqlResultExt,
+};
 
 const COLUMNS: &str = "id, name, login_url, origin, username, has_password, agent_access, \
                        signed_in_at, last_used_at, created_at";
@@ -69,7 +71,7 @@ impl SqliteSiteLoginStore {
             .db
             .run(move |conn| {
                 let mut stmt = conn
-                    .prepare(&format!("SELECT {COLUMNS} FROM site_logins {clause}"))
+                    .prepare_cached(&format!("SELECT {COLUMNS} FROM site_logins {clause}"))
                     .db()?;
                 let rows = stmt
                     .query_map(rusqlite::params_from_iter(args.iter()), read_row)
@@ -102,7 +104,7 @@ impl SiteLoginStore for SqliteSiteLoginStore {
         self.db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         &format!(
                             "INSERT INTO site_logins ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                         ),
@@ -132,7 +134,7 @@ impl SiteLoginStore for SqliteSiteLoginStore {
             .run(move |conn| {
                 transaction(conn, |conn| {
                     let changed = conn
-                        .execute(
+                        .execute_cached(
                             "UPDATE site_logins SET name = ?, login_url = ?, origin = ?, username = ?, \
                              has_password = ?, agent_access = ?, signed_in_at = ?, last_used_at = ? \
                              WHERE id = ?",
@@ -160,7 +162,7 @@ impl SiteLoginStore for SqliteSiteLoginStore {
             .run(move |conn| {
                 transaction(conn, |conn| {
                     let n = conn
-                        .execute(
+                        .execute_cached(
                             "DELETE FROM site_logins WHERE id = ?",
                             params![id.to_string()],
                         )

@@ -8,6 +8,7 @@ latest message are kept); if the latest message alone does not fit, ``ContextOve
 import codecs
 import ctypes
 import os
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -239,6 +240,82 @@ THROTTLED_PROMPT_BATCH: Final[int] = 256
 # --------------------------------------------------------------------------- MLX
 
 
+class PromptCache:
+    """The MLX state of the last prompt, so that the next one is read only from where it differs.
+
+    An agent's next step is its last prompt plus one decision and one result, and a chat's next turn
+    is the last one plus two messages: without this the whole prompt is computed again every time.
+    (llama.cpp does the same by itself.) It holds no more than one prompt, which the model's memory
+    estimate already counts, and is given up after ``KEEP_SECONDS`` without use.
+    """
+
+    KEEP_SECONDS: Final[float] = 60.0
+    #: Not worth keeping track of less.
+    MIN_SHARED: Final[int] = 32
+
+    def __init__(self, model: Any, on_release: Callable[[], None] = lambda: None) -> None:
+        from mlx_lm.models import cache
+
+        self._api: Any = cache
+        self._model = model
+        self._on_release = on_release
+        self._lock = threading.Lock()
+        self._tokens: list[int] = []
+        self._layers: Any = None
+        self._timer: threading.Timer | None = None
+
+    def take(self, prompt: list[int]) -> tuple[Any, list[int]]:
+        """The layers to go on from and the part of ``prompt`` they do not hold yet (never empty).
+        They belong to the caller until ``keep``: a reply that fails leaves nothing behind."""
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            layers, tokens = self._layers, self._tokens
+            self._layers, self._tokens = None, []
+        shared = 0
+        for old, new in zip(tokens, prompt[:-1]):
+            if old != new:
+                break
+            shared += 1
+        if layers is not None and shared >= self.MIN_SHARED and self._cut(layers, shared):
+            return layers, prompt[shared:]
+        return self._api.make_prompt_cache(self._model), prompt
+
+    def keep(self, prompt: list[int], layers: Any) -> None:
+        """The reply to ``prompt`` is done: keep the state of the prompt, without the reply."""
+        if not self._cut(layers, len(prompt)):
+            return
+        timer = threading.Timer(self.KEEP_SECONDS, self.release)
+        timer.daemon = True
+        with self._lock:
+            self._layers, self._tokens, self._timer = layers, prompt, timer
+        timer.start()
+
+    def release(self) -> None:
+        with self._lock:
+            held = self._layers is not None
+            self._layers, self._tokens = None, []
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+        if held:
+            self._on_release()
+
+    def _cut(self, layers: Any, length: int) -> bool:
+        """Make ``layers`` hold exactly the first ``length`` tokens. False when this kind of model
+        cannot go back (its state is then simply not reused)."""
+        held = getattr(layers[0], "offset", None)
+        if not isinstance(held, int) or held < length:
+            return False
+        if held == length:
+            return True
+        if not self._api.can_trim_prompt_cache(layers):
+            return False
+        self._api.trim_prompt_cache(layers, held - length)
+        return bool(layers[0].offset == length)
+
+
 class MlxEngine:
     def __init__(
         self, path: str, context_length: int, memory_limit_bytes: int, options: MlxOptions | None = None
@@ -258,6 +335,7 @@ class MlxEngine:
         self.context_length = context_length
         self.constrains_json = False
         mx.eval(self._model.parameters())
+        self._prompts = PromptCache(self._model, mx.clear_cache)
 
     def count(self, messages: list[dict[str, str]]) -> int:
         return len(self._encode(messages))
@@ -315,12 +393,16 @@ class MlxEngine:
                 self._mx.synchronize(generation_stream)
                 throttle.rest()
 
+        # The repetition penalty looks at the prompt's tokens, so it needs all of them every time.
+        reuse = processors is None
+        layers, unread = self._prompts.take(prompt) if reuse else (None, prompt)
         if throttle is not None:
             throttle.resume()
         for response in stream_generate(
             self._model,
             self._tokenizer,
-            prompt,
+            unread,
+            prompt_cache=layers,
             max_tokens=max_tokens,
             sampler=sampler,
             logits_processors=processors,
@@ -337,10 +419,14 @@ class MlxEngine:
                 yield Piece(response.text)
             if response.finish_reason is not None:
                 reason = "stop" if response.finish_reason == "stop" else "length"
+        if reuse:
+            self._prompts.keep(prompt, layers)
         self._mx.clear_cache()
         yield Finished(reason, len(prompt), produced)
 
     def close(self) -> None:
+        self._prompts.release()
+        del self._prompts
         del self._model
         self._mx.clear_cache()
 

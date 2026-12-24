@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::database::SqliteDatabase;
 use crate::sql::{
-    iso, parse_enum, parse_ts, parse_uuid, parse_uuid_opt, transaction, SqlResultExt,
+    iso, parse_enum, parse_ts, parse_uuid, parse_uuid_opt, transaction, CachedSql, SqlResultExt,
 };
 
 const COLUMNS: &str =
@@ -96,7 +96,7 @@ impl NotificationOutbox for SqliteNotificationOutbox {
             .db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "INSERT INTO ui_notifications (uid, kind, level, title, body, approval_id, task_id, confirm, \
                          created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         params![
@@ -113,7 +113,7 @@ impl NotificationOutbox for SqliteNotificationOutbox {
                         ],
                     )
                     .db()?;
-                    conn.query_row(
+                    conn.query_row_cached(
                         &format!("SELECT {COLUMNS} FROM ui_notifications WHERE uid = ?"),
                         [&uid],
                         raw,
@@ -135,7 +135,7 @@ impl NotificationOutbox for SqliteNotificationOutbox {
             .db
             .run(move |conn| {
                 let mut stmt = conn
-                    .prepare(&format!(
+                    .prepare_cached(&format!(
                         "SELECT {COLUMNS} FROM ui_notifications WHERE acked_at IS NULL AND seq > ? AND expires_at > ? \
                          ORDER BY seq LIMIT ?"
                     ))
@@ -159,7 +159,7 @@ impl NotificationOutbox for SqliteNotificationOutbox {
             .run(move |conn| {
                 transaction(conn, |conn| {
                     let mut stmt = conn
-                        .prepare(
+                        .prepare_cached(
                             "UPDATE ui_notifications SET attempts = attempts + 1, \
                              delivered_at = COALESCE(delivered_at, ?) WHERE seq = ?",
                         )
@@ -185,7 +185,7 @@ impl NotificationOutbox for SqliteNotificationOutbox {
                     let mut total = 0i64;
                     for seq in seqs {
                         total += conn
-                            .execute(
+                            .execute_cached(
                                 "UPDATE ui_notifications SET acked_at = ? WHERE seq = ? AND acked_at IS NULL",
                                 params![ts, seq],
                             )
@@ -203,7 +203,7 @@ impl NotificationOutbox for SqliteNotificationOutbox {
                 transaction(conn, |conn| {
                     let seqs = {
                         let mut stmt = conn
-                            .prepare(
+                            .prepare_cached(
                                 "SELECT seq FROM ui_notifications WHERE approval_id = ? AND kind = 'approval_required' \
                                  AND acked_at IS NULL",
                             )
@@ -217,7 +217,7 @@ impl NotificationOutbox for SqliteNotificationOutbox {
                     };
                     let ts = iso(&now);
                     for seq in &seqs {
-                        conn.execute(
+                        conn.execute_cached(
                             "UPDATE ui_notifications SET acked_at = ? WHERE seq = ?",
                             params![ts, seq],
                         )
@@ -235,7 +235,7 @@ impl NotificationOutbox for SqliteNotificationOutbox {
             .run(move |conn| {
                 transaction(conn, |conn| {
                     Ok(conn
-                        .execute(
+                        .execute_cached(
                             "DELETE FROM ui_notifications WHERE (acked_at IS NOT NULL AND acked_at < ?) OR expires_at < ?",
                             params![cutoff, cutoff],
                         )
@@ -249,7 +249,7 @@ impl NotificationOutbox for SqliteNotificationOutbox {
         self.db
             .run(|conn| {
                 Ok(conn
-                    .query_row(
+                    .query_row_cached(
                         "SELECT seq FROM sqlite_sequence WHERE name = 'ui_notifications'",
                         [],
                         |r| r.get::<_, i64>(0),

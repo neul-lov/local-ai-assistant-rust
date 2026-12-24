@@ -102,6 +102,8 @@ pub struct ToolContext {
     pub requester: String,
     pub request_id: Option<Uuid>,
     pub tainted: bool,
+    /// The task stays on this Mac. A tool that sends the model's words elsewhere asks first.
+    pub local_only: bool,
     /// Called with true while waiting for the user's approval, false after.
     pub on_waiting: Option<WaitingCallback>,
     pub calls: HashMap<String, i64>,
@@ -141,6 +143,7 @@ impl ToolContext {
             requester: requester.into(),
             request_id: None,
             tainted: false,
+            local_only: false,
             on_waiting: None,
             calls: HashMap::new(),
             goal: String::new(),

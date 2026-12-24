@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::database::SqliteDatabase;
 use crate::sql::{
     iso, iso_opt, parse_enum, parse_ts, parse_ts_opt, parse_uuid, storage_error, transaction,
-    SqlResultExt,
+    CachedSql, SqlResultExt,
 };
 
 const COLUMNS: &str = "id, provider, email, display_name, scopes_json, keychain_service, status, \
@@ -83,7 +83,7 @@ impl SqliteAccountStore {
             .db
             .run(move |conn| {
                 let mut stmt = conn
-                    .prepare(&format!("SELECT {COLUMNS} FROM accounts {clause}"))
+                    .prepare_cached(&format!("SELECT {COLUMNS} FROM accounts {clause}"))
                     .db()?;
                 let rows = stmt
                     .query_map(rusqlite::params_from_iter(args.iter()), read_row)
@@ -138,7 +138,7 @@ impl AccountStore for SqliteAccountStore {
         self.db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "INSERT INTO accounts (id, provider, email, display_name, scopes_json, \
                          keychain_service, status, linked_at, last_refreshed_at, last_error) \
                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
@@ -179,7 +179,7 @@ impl AccountStore for SqliteAccountStore {
             .db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "UPDATE accounts SET email = ?, display_name = ?, scopes_json = ?, \
                          status = ?, last_refreshed_at = ?, last_error = ? WHERE id = ?",
                         params![
@@ -204,7 +204,7 @@ impl AccountStore for SqliteAccountStore {
             .db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute("DELETE FROM accounts WHERE id = ?", [id.to_string()])
+                    conn.execute_cached("DELETE FROM accounts WHERE id = ?", [id.to_string()])
                         .db()
                 })
             })

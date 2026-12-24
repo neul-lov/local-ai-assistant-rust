@@ -22,7 +22,7 @@ use uuid::Uuid;
 use crate::database::SqliteDatabase;
 use crate::sql::{
     is_constraint, iso, iso_opt, parse_enum, parse_json, parse_ts, parse_ts_opt, parse_uuid,
-    parse_uuid_opt, storage_error, transaction, SqlResultExt,
+    parse_uuid_opt, storage_error, transaction, CachedSql, SqlResultExt,
 };
 
 const TASK_COLUMNS: &str = "id, name, kind, trigger_json, arguments_json, retry_json, \
@@ -204,7 +204,7 @@ fn insert_task(conn: &rusqlite::Connection, t: &ScheduledTask) -> rusqlite::Resu
     let arguments = serde_json::to_string(&t.spec.arguments).unwrap_or_else(|_| "{}".into());
     let retry = serde_json::to_string(&t.spec.retry).unwrap_or_else(|_| "{}".into());
     let paused = is_paused(t);
-    conn.execute(
+    conn.execute_cached(
         "INSERT INTO scheduled_tasks (id, name, kind, trigger_json, arguments_json, retry_json, \
          max_runtime_seconds, priority, enabled, paused, expires_at, next_run_at, last_run_at, \
          status, attempts, last_error, run_count, idempotency_key, created_at, updated_at) \
@@ -240,7 +240,7 @@ fn update_task_row(conn: &rusqlite::Connection, t: &ScheduledTask) -> rusqlite::
     let retry = serde_json::to_string(&t.spec.retry).unwrap_or_else(|_| "{}".into());
     let paused = is_paused(t);
     let enabled = t.spec.enabled && !paused;
-    conn.execute(
+    conn.execute_cached(
         "UPDATE scheduled_tasks SET name = ?, kind = ?, trigger_json = ?, arguments_json = ?, \
          retry_json = ?, max_runtime_seconds = ?, priority = ?, enabled = ?, paused = ?, \
          expires_at = ?, next_run_at = ?, last_run_at = ?, status = ?, attempts = ?, \
@@ -270,7 +270,7 @@ fn update_task_row(conn: &rusqlite::Connection, t: &ScheduledTask) -> rusqlite::
 
 fn task_by_id(conn: &rusqlite::Connection, id: &str) -> LaiResult<Option<ScheduledTask>> {
     let row = conn
-        .query_row(
+        .query_row_cached(
             &format!("SELECT {TASK_COLUMNS} FROM scheduled_tasks WHERE id = ?"),
             [id],
             read_task_row,
@@ -282,7 +282,7 @@ fn task_by_id(conn: &rusqlite::Connection, id: &str) -> LaiResult<Option<Schedul
 
 fn run_by_id_raw(conn: &rusqlite::Connection, id: &str) -> LaiResult<Option<TaskRun>> {
     let row = conn
-        .query_row(
+        .query_row_cached(
             &format!("SELECT {RUN_COLUMNS} FROM scheduled_task_runs WHERE id = ?"),
             [id],
             read_run_row,
@@ -298,7 +298,7 @@ fn run_by_slot_raw(
     scheduled_for: &str,
 ) -> LaiResult<Option<TaskRun>> {
     let row = conn
-        .query_row(
+        .query_row_cached(
             &format!(
                 "SELECT {RUN_COLUMNS} FROM scheduled_task_runs WHERE task_id = ? AND scheduled_for = ?"
             ),
@@ -332,7 +332,7 @@ impl SchedulerStore for SqliteSchedulerStore {
                     Err(e) if is_constraint(&e) => {
                         if let Some(key) = &t.spec.idempotency_key {
                             let existing: Option<String> = conn
-                                .query_row(
+                                .query_row_cached(
                                     "SELECT id FROM scheduled_tasks WHERE idempotency_key = ?",
                                     [key],
                                     |r| r.get(0),
@@ -381,7 +381,7 @@ impl SchedulerStore for SqliteSchedulerStore {
             .db
             .run(|conn| {
                 let mut stmt = conn
-                    .prepare(&format!(
+                    .prepare_cached(&format!(
                         "SELECT {TASK_COLUMNS} FROM scheduled_tasks ORDER BY created_at, id"
                     ))
                     .db()?;
@@ -402,7 +402,7 @@ impl SchedulerStore for SqliteSchedulerStore {
             .db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute("DELETE FROM scheduled_tasks WHERE id = ?", [&id])
+                    conn.execute_cached("DELETE FROM scheduled_tasks WHERE id = ?", [&id])
                         .db()
                 })
             })
@@ -425,7 +425,7 @@ impl SchedulerStore for SqliteSchedulerStore {
             .run(move |conn| {
                 transaction(conn, |conn| {
                     let state: Option<(i64, i64, String)> = conn
-                        .query_row(
+                        .query_row_cached(
                             "SELECT enabled, paused, status FROM scheduled_tasks WHERE id = ?",
                             [&task_id],
                             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -441,7 +441,7 @@ impl SchedulerStore for SqliteSchedulerStore {
                     // A retry (after a backoff, a restart or sleep/wake) reuses the failed /
                     // interrupted row of this task: the same slot row, attempt + 1.
                     let pending: Option<String> = conn
-                        .query_row(
+                        .query_row_cached(
                             "SELECT id FROM scheduled_task_runs WHERE task_id = ? AND \
                              status IN ('failed', 'interrupted') AND attempt < ? \
                              ORDER BY scheduled_for DESC LIMIT 1",
@@ -452,7 +452,7 @@ impl SchedulerStore for SqliteSchedulerStore {
                         .db()?;
                     let run = if let Some(pending_id) = pending {
                         let updated = conn
-                            .execute(
+                            .execute_cached(
                                 "UPDATE scheduled_task_runs SET status = 'running', \
                                  attempt = attempt + 1, started_at = ?, finished_at = NULL, \
                                  error = NULL WHERE id = ? AND \
@@ -474,7 +474,7 @@ impl SchedulerStore for SqliteSchedulerStore {
                     } else {
                         // One slot, one row: a second insert for (task_id, scheduled_for) does nothing.
                         let inserted = conn
-                            .execute(
+                            .execute_cached(
                                 "INSERT INTO scheduled_task_runs (id, task_id, scheduled_for, \
                                  attempt, status, started_at, finished_at, error, result_json, \
                                  agent_task_id) VALUES (?, ?, ?, 1, 'running', ?, NULL, NULL, '{}', \
@@ -503,7 +503,7 @@ impl SchedulerStore for SqliteSchedulerStore {
                                 return Ok(None);
                             }
                             let updated = conn
-                                .execute(
+                                .execute_cached(
                                     "UPDATE scheduled_task_runs SET status = 'running', \
                                      attempt = attempt + 1, started_at = ?, finished_at = NULL, \
                                      error = NULL WHERE id = ? AND \
@@ -524,7 +524,7 @@ impl SchedulerStore for SqliteSchedulerStore {
                             }
                         }
                     };
-                    conn.execute(
+                    conn.execute_cached(
                         "UPDATE scheduled_tasks SET status = 'running', last_run_at = ?, \
                          attempts = ?, next_run_at = NULL, updated_at = ? WHERE id = ?",
                         params![now_s, run.attempt, now_s, task_id],
@@ -553,7 +553,7 @@ impl SchedulerStore for SqliteSchedulerStore {
             .run(move |conn| {
                 transaction(conn, |conn| {
                     let n = conn
-                        .execute(
+                        .execute_cached(
                             "INSERT INTO scheduled_task_runs (id, task_id, scheduled_for, attempt, \
                              status, started_at, finished_at, error, result_json, agent_task_id) \
                              VALUES (?, ?, ?, 1, 'skipped', ?, ?, ?, '{}', NULL) \
@@ -562,7 +562,7 @@ impl SchedulerStore for SqliteSchedulerStore {
                         )
                         .db()?;
                     if n == 1 {
-                        conn.execute(
+                        conn.execute_cached(
                             "UPDATE scheduled_tasks SET updated_at = ? WHERE id = ?",
                             params![now_s, task_id],
                         )
@@ -599,7 +599,7 @@ impl SchedulerStore for SqliteSchedulerStore {
             .db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "UPDATE scheduled_task_runs SET agent_task_id = ? WHERE id = ?",
                         params![agent, id],
                     )
@@ -629,7 +629,7 @@ impl SchedulerStore for SqliteSchedulerStore {
         self.db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "UPDATE scheduled_task_runs SET status = ?, finished_at = ?, error = ?, \
                          result_json = ? WHERE id = ?",
                         params![status.as_str(), now_s, error, result_s, id],
@@ -649,7 +649,7 @@ impl SchedulerStore for SqliteSchedulerStore {
                 transaction(conn, |conn| {
                     let ids: Vec<String> = {
                         let mut stmt = conn
-                            .prepare(
+                            .prepare_cached(
                                 "SELECT id FROM scheduled_task_runs WHERE status = 'running' \
                                  ORDER BY started_at, id",
                             )
@@ -661,13 +661,13 @@ impl SchedulerStore for SqliteSchedulerStore {
                             .db()?;
                         rows
                     };
-                    conn.execute(
+                    conn.execute_cached(
                         "UPDATE scheduled_task_runs SET status = 'interrupted', finished_at = ?, \
                          error = 'interrupted: the core restarted' WHERE status = 'running'",
                         params![now_s],
                     )
                     .db()?;
-                    conn.execute(
+                    conn.execute_cached(
                         "UPDATE scheduled_tasks SET status = 'interrupted', updated_at = ? \
                          WHERE status = 'running'",
                         params![now_s],
@@ -694,7 +694,7 @@ impl SchedulerStore for SqliteSchedulerStore {
             .run(move |conn| match filter {
                 Some(id) => {
                     let mut stmt = conn
-                        .prepare(&format!(
+                        .prepare_cached(&format!(
                             "SELECT {RUN_COLUMNS} FROM scheduled_task_runs WHERE task_id = ? \
                              ORDER BY started_at DESC, scheduled_for DESC, id DESC LIMIT ?"
                         ))
@@ -708,7 +708,7 @@ impl SchedulerStore for SqliteSchedulerStore {
                 }
                 None => {
                     let mut stmt = conn
-                        .prepare(&format!(
+                        .prepare_cached(&format!(
                             "SELECT {RUN_COLUMNS} FROM scheduled_task_runs \
                              ORDER BY started_at DESC, scheduled_for DESC, id DESC LIMIT ?"
                         ))

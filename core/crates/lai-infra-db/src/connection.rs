@@ -8,6 +8,10 @@ use lai_contracts::storage::PragmaReport;
 use lai_contracts::LaiError;
 use rusqlite::Connection;
 
+/// Compiled statements kept for the next use: about as many as one chat turn, an agent step and the
+/// app's lists use together (a few KB each).
+const STATEMENT_CACHE: usize = 64;
+
 /// Features of the SQLite build the core relies on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SqliteCapabilities {
@@ -68,6 +72,7 @@ pub fn open_connection(path: &Path, config: &DatabaseConfig) -> Result<Connectio
     let conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_millis(config.busy_timeout_ms.max(0) as u64))?;
     apply_pragmas(&conn, config)?;
+    conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
     Ok(conn)
 }
 

@@ -29,7 +29,7 @@ Exactly three actions exist (`AutomationActionId` is a closed enum):
 | Action | What it does | Approval | Permission |
 |---|---|---|---|
 | `open_app` | Opens an installed app by bundle id with `activates = false` (never takes focus) | `app.control` grant for `app:<bundle_id>` (the user sees the bundle id) | — |
-| `create_note` | Creates a note in Notes using **one fixed AppleScript template**; only the title and HTML body are substituted, escaped as string literals | `app.control` grant for `app:com.apple.Notes`; preview shows title and body (bounded to 2,000 chars with an explicit omission marker) | Apple Events → Notes |
+| `create_note` | Creates a note in Notes using **one fixed AppleScript template**; only the title and HTML body are substituted, escaped as string literals | `app.control` grant for `notes:create` (opening Notes does not cover it); preview shows title and body (bounded to 2,000 chars with an explicit omission marker) | Apple Events → Notes |
 | `run_shortcut` | Runs one named Shortcut via `/usr/bin/shortcuts run <name>` (argv, no shell; input goes through a 0600 temp file). Both pipes are drained concurrently into 64 KiB-capped buffers (excess is read and dropped so the child never blocks) and the child is terminated (SIGTERM, then SIGKILL) after a 55 s timeout (15 s for `shortcuts list`), before the core's request timeout | **confirm tier**: `confirm = true` on a fresh approval every run; `GrantScope::Once` only; no grant or session approval covers it | — |
 
 * **No arbitrary AppleScript / shell / JavaScript.** Unknown argument keys (e.g. a `script` field)

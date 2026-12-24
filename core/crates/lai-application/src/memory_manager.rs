@@ -110,6 +110,27 @@ pub struct MemoryManager {
     embedder: Option<Arc<dyn EmbeddingProvider>>,
     reranker: Option<Arc<dyn Reranker>>,
     on_erase: Option<Arc<dyn Fn() + Send + Sync>>,
+    last_query: Mutex<Option<EmbeddedQuery>>,
+}
+
+/// The question embedded last: (model, hash of the text) and its unit vector.
+type EmbeddedQuery = ((String, String), Vec<f64>);
+
+/// Sensitivity of `current` once `changes` are applied. It reads the whole memory, not only what was
+/// edited: a new value alone ("one a day") says nothing about what the memory is about.
+fn sensitivity_after(current: &MemoryRecord, changes: &MemoryChanges) -> Sensitivity {
+    let text = [
+        Some(current.subject.as_str()),
+        current.predicate.as_deref(),
+        changes.object.as_deref().or(current.object.as_deref()),
+        Some(changes.content.as_deref().unwrap_or(&current.content)),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ");
+    classify_sensitivity(&text)
 }
 
 impl MemoryManager {
@@ -121,6 +142,7 @@ impl MemoryManager {
             embedder: None,
             reranker: None,
             on_erase: None,
+            last_query: Mutex::new(None),
         }
     }
 
@@ -819,8 +841,12 @@ impl MemoryManager {
     ) -> LaiResult<MemoryWriteResult> {
         let (changed_by, why) = (principal.name.clone(), reason.to_string());
         let result = transact(self.store.as_ref(), move |tx| {
-            if tx.memory(uid)?.is_none() {
+            let Some(current) = tx.memory(uid)? else {
                 return Err(LaiError::not_found("memory not found").detail("uid", uid.to_string()));
+            };
+            let mut changes = changes;
+            if changes.content.is_some() || changes.object.is_some() {
+                changes.sensitivity = Some(sensitivity_after(&current, &changes));
             }
             let memory = tx.update_memory(uid, changes, &changed_by, &why)?;
             Ok(MemoryWriteResult {
@@ -894,9 +920,6 @@ impl MemoryManager {
         }
         if let Some(tags) = &tags {
             changes.tags = Some(casefold_tags(tags));
-        }
-        if !text.is_empty() {
-            changes.sensitivity = Some(classify_sensitivity(&text));
         }
         changes.validate()?;
         self.change(uid, principal, changes, reason, "memory.correct")
@@ -999,6 +1022,7 @@ impl MemoryManager {
                 "only the user can delete memories",
             ));
         }
+        *self.last_query.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let report = self
             .store
             .erase(target, target_id.clone(), &principal.name, reason, cutoff)
@@ -1130,11 +1154,18 @@ impl MemoryManager {
         let mut vector_rank: HashMap<Uuid, usize> = HashMap::new();
         let mut vector_order: Vec<Uuid> = Vec::new();
         if self.active_embedder().is_some() {
-            match self.vector_ranks(&q.text).await {
+            // Walk the ranking in pool-sized chunks and keep the first `pool` candidates the query may
+            // see, so filtered-out vectors never crowd out allowed ones.
+            let want = pool.max(0) as usize;
+            let ranked = self
+                .vector_ranks(
+                    &q.text,
+                    &q.statuses,
+                    want.max(1).saturating_mul(VECTOR_CHUNKS_MAX),
+                )
+                .await;
+            match ranked {
                 Ok(ranked) => {
-                    // Walk the ranking in pool-sized chunks and keep the first `pool` candidates
-                    // the query may see, so filtered-out vectors never crowd out allowed ones.
-                    let want = pool.max(0) as usize;
                     for chunk in ranked.chunks(want.max(1)).take(VECTOR_CHUNKS_MAX) {
                         if vector_order.len() >= want {
                             break;
@@ -1350,33 +1381,41 @@ impl MemoryManager {
         Ok(())
     }
 
-    /// The memories nearest to `text`, best first (at most `limit`).
-    /// Every stored vector of the active model, most similar first.
-    async fn vector_ranks(&self, text: &str) -> LaiResult<Vec<Uuid>> {
+    /// The memories nearest to `text` by the active model, best first (at most `limit`).
+    async fn vector_ranks(
+        &self,
+        text: &str,
+        statuses: &[MemoryStatus],
+        limit: usize,
+    ) -> LaiResult<Vec<Uuid>> {
         let Some(embedder) = self.active_embedder() else {
             return Ok(Vec::new());
         };
-        let query_vector = embedder.embed_query(text.to_string()).await?;
-        let norm = norm_or_one(&query_vector);
-        let q: Vec<f64> = query_vector.iter().map(|x| x / norm).collect();
-        let mut scored: Vec<(f64, Uuid)> = Vec::new();
-        for (uid, blob) in self.store.embeddings(&embedder.model_name()).await? {
-            let vec = unpack_f32(&blob)?;
-            if vec.len() != q.len() {
-                // Written by an earlier model with the same id but another size: re-embedded by
-                // the next reindex, never compared.
-                continue;
-            }
-            let dot: f64 = q.iter().zip(&vec).map(|(a, b)| a * b).sum();
-            scored.push((dot, uid));
+        let model = embedder.model_name();
+        // Embedding the question may start a worker and load a model of hundreds of MB.
+        if !self.store.has_embeddings(&model, statuses.to_vec()).await? {
+            return Ok(Vec::new());
         }
-        // sorted(reverse=True) over (score, uid) tuples.
-        scored.sort_by(|a, b| {
-            b.0.partial_cmp(&a.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(b.1.cmp(&a.1))
-        });
-        Ok(scored.into_iter().map(|(_, uid)| uid).collect())
+        // One turn asks for the same text again when its prompt is built again.
+        let key = (model.clone(), content_sha256(text));
+        let kept = {
+            let last = self.last_query.lock().unwrap_or_else(|e| e.into_inner());
+            last.as_ref()
+                .filter(|(k, _)| *k == key)
+                .map(|(_, vector)| vector.clone())
+        };
+        let query = match kept {
+            Some(vector) => vector,
+            None => {
+                let raw = embedder.embed_query(text.to_string()).await?;
+                let norm = norm_or_one(&raw);
+                let vector: Vec<f64> = raw.iter().map(|x| x / norm).collect();
+                *self.last_query.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((key, vector.clone()));
+                vector
+            }
+        };
+        self.store.nearest(&model, query, limit).await
     }
 }
 

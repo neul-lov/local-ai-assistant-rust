@@ -672,7 +672,8 @@ fn registry() -> Vec<RegisteredSetting> {
         "web.search_enabled",
         T::Bool,
         json!(true),
-        "Let the assistant search the web. Search queries leave this Mac and go to the provider.",
+        "Let the assistant search the web. Search queries leave this Mac and go to the provider; \
+         a chat that stays on this Mac asks first.",
     );
     register(
         "web.search_provider",

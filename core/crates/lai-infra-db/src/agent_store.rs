@@ -15,7 +15,7 @@ use crate::database::SqliteDatabase;
 use crate::pyjson::{dumps, Dumps};
 use crate::sql::{
     marks, now_iso, parse_enum, parse_json, parse_ts, parse_ts_opt, parse_uuid, parse_uuid_opt,
-    transaction, Params, SqlResultExt,
+    transaction, CachedSql, Params, SqlResultExt,
 };
 
 const TASK_COLS: &str =
@@ -97,7 +97,7 @@ fn task(row: TaskRow) -> LaiResult<AgentTaskRecord> {
 }
 
 fn find(conn: &Connection, task_id: Uuid) -> LaiResult<Option<AgentTaskRecord>> {
-    conn.query_row(
+    conn.query_row_cached(
         &format!("SELECT {TASK_COLS} FROM agent_tasks WHERE id = ?"),
         [task_id.to_string()],
         task_row,
@@ -153,7 +153,7 @@ impl AgentStore for SqliteAgentStore {
             .run(move |conn| {
                 let now = now_iso();
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "INSERT INTO agent_tasks (id, session_id, goal, status, allowed_tools, max_steps, requested_by, \
                          created_at, updated_at, scheduler_run_id) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
                         params![
@@ -184,7 +184,7 @@ impl AgentStore for SqliteAgentStore {
         let found: Option<String> = self
             .db
             .run(move |conn| {
-                conn.query_row(
+                conn.query_row_cached(
                     "SELECT id FROM agent_tasks WHERE scheduler_run_id = ?",
                     [run],
                     |r| r.get(0),
@@ -203,7 +203,7 @@ impl AgentStore for SqliteAgentStore {
                     return Ok(None);
                 };
                 let mut stmt = conn
-                    .prepare(
+                    .prepare_cached(
                         "SELECT seq, phase, status, tool, arguments, output, error_code, started_at, finished_at \
                          FROM agent_steps WHERE task_id = ? ORDER BY seq",
                     )
@@ -267,7 +267,7 @@ impl AgentStore for SqliteAgentStore {
                 }
                 sql.push_str(" ORDER BY updated_at DESC LIMIT ?");
                 p.int(limit);
-                let mut stmt = conn.prepare(&sql).db()?;
+                let mut stmt = conn.prepare_cached(&sql).db()?;
                 let rows = stmt
                     .query_map(p.as_params(), task_row)
                     .db()?
@@ -289,7 +289,7 @@ impl AgentStore for SqliteAgentStore {
                 let now = now_iso();
                 transaction(conn, |conn| {
                     let row: Option<String> = conn
-                        .query_row(
+                        .query_row_cached(
                             "SELECT status FROM agent_tasks WHERE id = ?",
                             [task_id.to_string()],
                             |r| r.get(0),
@@ -303,7 +303,7 @@ impl AgentStore for SqliteAgentStore {
                             let error = change.error.as_deref().filter(|e| !e.is_empty()).map(|e| {
                                 e.chars().take(2000).collect::<String>()
                             });
-                            conn.execute(
+                            conn.execute_cached(
                                 "UPDATE agent_tasks SET status = ?, answer = coalesce(?, answer), error_code = ?, error = ?, \
                                  resume_count = resume_count + ?, updated_at = ?, \
                                  finished_at = CASE WHEN ? IN ('cancelled', 'succeeded', 'failed') THEN ? ELSE NULL END \
@@ -334,7 +334,7 @@ impl AgentStore for SqliteAgentStore {
         self.db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "UPDATE agent_tasks SET tainted = 1, updated_at = ? WHERE id = ?",
                         params![now_iso(), task_id.to_string()],
                     )
@@ -350,7 +350,7 @@ impl AgentStore for SqliteAgentStore {
         self.db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "UPDATE agent_tasks SET local_only = 1 WHERE id = ? AND local_only = 0",
                         [task_id.to_string()],
                     )
@@ -377,13 +377,13 @@ impl AgentStore for SqliteAgentStore {
                 let now = now_iso();
                 transaction(conn, |conn| {
                     let seq: i64 = conn
-                        .query_row(
+                        .query_row_cached(
                             "SELECT coalesce(max(seq), 0) + 1 FROM agent_steps WHERE task_id = ?",
                             [task_id.to_string()],
                             |r| r.get(0),
                         )
                         .db()?;
-                    conn.execute(
+                    conn.execute_cached(
                         "INSERT INTO agent_steps (task_id, seq, phase, status, tool, arguments, started_at) \
                          VALUES (?, ?, ?, 'started', ?, ?, ?)",
                         params![
@@ -402,7 +402,7 @@ impl AgentStore for SqliteAgentStore {
                         _ => None,
                     };
                     if let Some(counter) = counter {
-                        conn.execute(
+                        conn.execute_cached(
                             &format!(
                                 "UPDATE agent_tasks SET {counter} = {counter} + 1, updated_at = ? WHERE id = ?"
                             ),
@@ -427,7 +427,7 @@ impl AgentStore for SqliteAgentStore {
         self.db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "UPDATE agent_steps SET status = ?, output = ?, error_code = ?, finished_at = ? \
                          WHERE task_id = ? AND seq = ?",
                         params![
@@ -452,14 +452,14 @@ impl AgentStore for SqliteAgentStore {
                 let now = now_iso();
                 transaction(conn, |conn| {
                     let steps = conn
-                        .execute(
+                        .execute_cached(
                             "UPDATE agent_steps SET status = 'unknown_outcome', finished_at = ?, error_code = 'INTERRUPTED' \
                              WHERE status = 'started'",
                             [&now],
                         )
                         .db()? as i64;
                     let tasks = conn
-                        .execute(
+                        .execute_cached(
                             "UPDATE agent_tasks SET status = 'interrupted', updated_at = ? \
                              WHERE status IN ('queued', 'running', 'waiting_approval')",
                             [&now],

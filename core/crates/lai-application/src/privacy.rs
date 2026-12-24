@@ -16,7 +16,7 @@ use lai_contracts::components::model_runtime::{ChatMessage, MessageRole};
 
 use lai_contracts::components::memory::Sensitivity;
 
-use crate::content_safety::{classify_sensitivity, find_secret, has_contact};
+use crate::content_safety::{classify_sensitivity, find_secret, find_secret_of, has_contact};
 
 /// Tools whose use makes a task private: they show the screen, work in the user's accounts, or
 /// may do so.
@@ -157,7 +157,7 @@ const SURE_SECRETS: &[&str] = &[
 pub fn prompt_reason(messages: &[ChatMessage]) -> Option<&'static str> {
     for message in messages {
         let text = &message.content;
-        if find_secret(text).is_some_and(|kind| SURE_SECRETS.contains(&kind)) {
+        if find_secret_of(text, |kind| SURE_SECRETS.contains(&kind)).is_some() {
             return Some("credential");
         }
         if message.role == MessageRole::Assistant {
@@ -179,6 +179,25 @@ pub fn prompt_reason(messages: &[ChatMessage]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_like_password_does_not_hide_a_number_from_the_last_gate() {
+        for text in [
+            "password is required for login. 900101-1234567",
+            "비밀번호 규칙 안내. 카드 4111 1111 1111 1111로 결제",
+            "계좌번호 110-123-456789, 900101-1234567이야",
+        ] {
+            assert_eq!(
+                prompt_reason(&[ChatMessage::system(text)]),
+                Some("credential"),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            prompt_reason(&[ChatMessage::system("password is required for login")]),
+            None
+        );
+    }
 
     #[test]
     fn requests_about_the_screen_accounts_or_secrets_are_private() {

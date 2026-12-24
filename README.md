@@ -22,6 +22,7 @@ Later improvements (inference pacing between steps, screen context for agents, b
 monitoring, seeds) are in [docs/IMPROVEMENTS_REPORT.md](docs/IMPROVEMENTS_REPORT.md).
 Answers come from a free cloud model by default, private work and fallbacks from local models that are
 loaded only when needed: [docs/ROUTING_REPORT.md](docs/ROUTING_REPORT.md).
+Resource use and speed, with numbers and how to measure them: [docs/OPTIMIZATION_REPORT.md](docs/OPTIMIZATION_REPORT.md).
 Differences from the Python core are listed in [docs/PORTING.md](docs/PORTING.md).
 
 ## Layout

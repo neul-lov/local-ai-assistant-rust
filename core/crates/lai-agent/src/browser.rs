@@ -90,6 +90,7 @@ pub fn navigation_retry_delay(retry: u32) -> Duration {
         .min(RETRY_DELAY_MAX)
 }
 pub const HOUSEKEEPING_SECONDS: f64 = 15.0;
+const NO_BROWSER_CHECK: Duration = Duration::from_secs(600);
 pub const MIB: i64 = 1024 * 1024;
 /// How many finished download ids are remembered so each one is audited only once.
 const AUDITED_DOWNLOAD_IDS: usize = 4096;
@@ -314,6 +315,8 @@ struct Inner {
     backend: String,
     config_enabled: bool,
     host: Mutex<Option<Arc<dyn BrowserWorkerHost>>>,
+    /// The browser started: housekeeping has something to do.
+    started: Arc<tokio::sync::Notify>,
     start_lock: tokio::sync::Mutex<()>,
     /// Serializes session admission and closing: the cap check, shedding, `open` in the worker
     /// and the "empty → stop the worker" decision. Without it two concurrent `open_session`
@@ -359,6 +362,7 @@ impl BrowserManager {
                 sessions: Mutex::new(HashMap::new()),
                 policy_key: Mutex::new(None),
                 audited_downloads: Mutex::new(HashSet::new()),
+                started: Arc::default(),
                 housekeeping: Mutex::new(None),
                 last_measured: Mutex::new((None, 0)),
                 stopping: std::sync::atomic::AtomicBool::new(false),
@@ -452,10 +456,15 @@ impl BrowserManager {
         &self,
         host: Option<Arc<dyn BrowserWorkerHost>>,
     ) -> Option<Arc<dyn BrowserWorkerHost>> {
-        std::mem::replace(
+        let starts = host.is_some();
+        let old = std::mem::replace(
             &mut *self.inner.host.lock().unwrap_or_else(|e| e.into_inner()),
             host,
-        )
+        );
+        if starts {
+            self.inner.started.notify_one();
+        }
+        old
     }
 
     fn session_map(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, SessionRef>> {
@@ -1276,6 +1285,13 @@ async fn housekeeping_loop(manager: Weak<Inner>) {
             return;
         };
         let manager = BrowserManager { inner };
+        if manager.host().is_none() && manager.session_map().is_empty() {
+            // No browser: sleep until one starts (now and then, see whether the manager is gone).
+            let started = manager.inner.started.clone();
+            drop(manager);
+            let _ = tokio::time::timeout(NO_BROWSER_CHECK, started.notified()).await;
+            continue;
+        }
         if AssertUnwindSafe(manager.housekeeping())
             .catch_unwind()
             .await

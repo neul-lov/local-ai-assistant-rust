@@ -38,7 +38,7 @@ use lai_application::context_manager::ContextManager;
 use lai_application::dispatcher::RequestRouter;
 use lai_application::embedding::{EmbeddingConfig, EmbeddingService};
 use lai_application::embedding_reindex::{EmbeddingReindexer, ReindexConfig};
-use lai_application::governor::{RecordedPressureSource, SystemGovernor};
+use lai_application::governor::{RecordedPressureSource, SystemGovernor, IDLE_INTERVALS};
 use lai_application::handlers::SystemHandlers;
 use lai_application::lifecycle::{AuditLifecycleMarker, LifecycleManager};
 use lai_application::memory::ModelMemoryGovernor;
@@ -441,6 +441,13 @@ impl CoreApplication {
                     pids
                 }),
             );
+            // Nothing to throttle while no model or browser is up and no task runs.
+            let (ms, emb, running) = (model_service.clone(), embeddings.clone(), tasks.clone());
+            system_governor.set_busy_source(Arc::new(move || {
+                !running.is_empty() || !ms.worker_pids().is_empty() || emb.status().pid.is_some()
+            }));
+            let sg = system_governor.clone();
+            tasks.set_on_track(Arc::new(move || sg.work_started()));
         }
         let reindexer = {
             let ms = model_service.clone();
@@ -893,7 +900,7 @@ impl CoreApplication {
             GovernorSourceKind::Native => Some(Arc::new(NativePressure::with_resolver(
                 Self::helper_resolver(),
                 Some(settings.screen_helper_log_path()),
-                lai_infra_screen::pressure::PRESSURE_IDLE.max(interval * 3),
+                lai_infra_screen::pressure::PRESSURE_IDLE.max(interval * (IDLE_INTERVALS + 3)),
             ))),
             GovernorSourceKind::Recorded => settings
                 .governor
@@ -1097,9 +1104,13 @@ impl CoreApplication {
     /// hand (old context still in use); the next long turn of the conversation finishes them too.
     async fn recovery_loop(self: Arc<Self>) {
         loop {
+            // Looked at first: with nothing to finish there is nothing to wait for.
+            let open = self.context_store.open_runs().await;
+            if open.as_ref().is_ok_and(Vec::is_empty) {
+                return;
+            }
             if self.can_recover().await {
-                match self.context_store.open_runs().await {
-                    Ok(runs) if runs.is_empty() => return,
+                match open {
                     Ok(_) => match self.consolidation.resume_open().await {
                         Ok(reports) => {
                             for report in reports {

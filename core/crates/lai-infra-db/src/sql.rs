@@ -84,6 +84,32 @@ impl<T> SqlResultExt<T> for rusqlite::Result<T> {
     }
 }
 
+/// `execute` and `query_row` that keep the compiled statement for the next call (rusqlite's own
+/// compile the SQL text again every time, which costs more than running most of these statements).
+/// Bound values are cleared when a statement goes back to the cache.
+pub trait CachedSql {
+    fn execute_cached<P: rusqlite::Params>(&self, sql: &str, params: P) -> rusqlite::Result<usize>;
+
+    fn query_row_cached<T, P, F>(&self, sql: &str, params: P, f: F) -> rusqlite::Result<T>
+    where
+        P: rusqlite::Params,
+        F: FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>;
+}
+
+impl CachedSql for Connection {
+    fn execute_cached<P: rusqlite::Params>(&self, sql: &str, params: P) -> rusqlite::Result<usize> {
+        self.prepare_cached(sql)?.execute(params)
+    }
+
+    fn query_row_cached<T, P, F>(&self, sql: &str, params: P, f: F) -> rusqlite::Result<T>
+    where
+        P: rusqlite::Params,
+        F: FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    {
+        self.prepare_cached(sql)?.query_row(params, f)
+    }
+}
+
 /// The SQLite primary result code of an error, if it came from SQLite.
 pub fn sqlite_code(err: &rusqlite::Error) -> Option<ErrorCode> {
     match err {

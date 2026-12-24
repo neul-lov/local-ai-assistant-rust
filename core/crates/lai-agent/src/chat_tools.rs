@@ -27,6 +27,7 @@ use lai_contracts::components::routing::{RouteHint, WorkHold};
 use lai_contracts::errors::LaiResult;
 use lai_contracts::{json_map, JsonMap, JsonValue};
 
+use lai_application::content_safety::neutralize;
 use lai_application::routing::only_steers;
 
 use crate::agent::{AgentService, StartOptions, StepCallback, TaskCallback};
@@ -480,7 +481,8 @@ impl ChatTools {
                 format!("FAILED: {}", truncate_chars(error, 300))
             };
             let args = truncate_chars(&compact(&step.arguments), 300);
-            let block = format!("[{tool} {args}]\n{body}");
+            // Web pages, mail and app text: nothing in them may end this section or open a turn.
+            let block = neutralize(&format!("[{tool} {args}]\n{body}"));
             used += block.chars().count();
             if used > MAX_RESULTS_CHARS {
                 blocks.push("[more results were left out]".into());
@@ -509,7 +511,7 @@ impl ChatTools {
                  Answer the message above as well as you can, and say briefly that the tools gave nothing{}.",
                 task.error
                     .as_deref()
-                    .map(|e| format!(" ({})", truncate_chars(e, 200)))
+                    .map(|e| format!(" ({})", neutralize(&truncate_chars(e, 200))))
                     .unwrap_or_default(),
                 if status == "cancelled" { " because the user stopped them" } else { "" }
             )

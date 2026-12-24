@@ -15,7 +15,7 @@ use crate::database::SqliteDatabase;
 use crate::pyjson::{dumps, Dumps};
 use crate::sql::{
     db_error, is_constraint, now_iso, parse_enum, parse_json, parse_ts, parse_uuid, transaction,
-    Params, SqlResultExt,
+    CachedSql, Params, SqlResultExt,
 };
 
 const RUN_COLS: &str =
@@ -62,7 +62,7 @@ fn query_runs(
     sql: &str,
     params: &Params,
 ) -> LaiResult<Vec<ConsolidationRunInfo>> {
-    let mut stmt = conn.prepare(sql).db()?;
+    let mut stmt = conn.prepare_cached(sql).db()?;
     let rows = stmt
         .query_map(params.as_params(), run_row)
         .db()?
@@ -106,7 +106,7 @@ fn run_by_id(conn: &Connection, run_id: &str) -> LaiResult<Option<ConsolidationR
 
 fn active_generation(conn: &Connection, session_id: &str) -> LaiResult<i64> {
     let row: Option<i64> = conn
-        .query_row(
+        .query_row_cached(
             "SELECT generation FROM context_generations WHERE session_id = ? AND state = 'active'",
             [session_id],
             |r| r.get(0),
@@ -117,14 +117,14 @@ fn active_generation(conn: &Connection, session_id: &str) -> LaiResult<i64> {
         return Ok(generation);
     }
     let last: i64 = conn
-        .query_row(
+        .query_row_cached(
             "SELECT coalesce(max(generation), 0) FROM context_generations WHERE session_id = ?",
             [session_id],
             |r| r.get(0),
         )
         .db()?;
     let generation = last + 1;
-    conn.execute(
+    conn.execute_cached(
         "INSERT INTO context_generations (session_id, generation, state, opened_at) VALUES (?, ?, 'active', ?)",
         params![session_id, generation, now_iso()],
     )
@@ -163,7 +163,7 @@ fn summary_query(
     sql: &str,
     params: &Params,
 ) -> LaiResult<Option<SummaryRecord>> {
-    conn.query_row(sql, params.as_params(), |r| {
+    conn.query_row_cached(sql, params.as_params(), |r| {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
     })
     .optional()
@@ -177,7 +177,7 @@ fn handoff_query(
     sql: &str,
     params: &Params,
 ) -> LaiResult<Option<HandoffRecord>> {
-    conn.query_row(sql, params.as_params(), |r| {
+    conn.query_row_cached(sql, params.as_params(), |r| {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
     })
     .optional()
@@ -187,7 +187,7 @@ fn handoff_query(
 }
 
 fn live_items(conn: &Connection, sql: &str, params: &Params) -> LaiResult<Vec<LiveItem>> {
-    let mut stmt = conn.prepare(sql).db()?;
+    let mut stmt = conn.prepare_cached(sql).db()?;
     let rows = stmt
         .query_map(params.as_params(), |r| {
             Ok(LiveItem {
@@ -225,9 +225,11 @@ impl ContextStore for SqliteContextStore {
                 transaction(conn, |conn| {
                     let sid = session_id.to_string();
                     let found = conn
-                        .query_row("SELECT 1 FROM memory_sessions WHERE id = ?", [&sid], |_| {
-                            Ok(())
-                        })
+                        .query_row_cached(
+                            "SELECT 1 FROM memory_sessions WHERE id = ?",
+                            [&sid],
+                            |_| Ok(()),
+                        )
                         .optional()
                         .db()?;
                     if found.is_none() {
@@ -383,7 +385,7 @@ impl ContextStore for SqliteContextStore {
             .run(move |conn| {
                 let now = now_iso();
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "INSERT INTO consolidation_runs (id, session_id, generation, trigger, stage, retire_to_item, \
                          tokens_before, created_at, updated_at) VALUES (?, ?, ?, ?, 'started', ?, ?, ?, ?)",
                         params![
@@ -438,7 +440,7 @@ impl ContextStore for SqliteContextStore {
                 }
                 p.text(run_id.to_string());
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         &format!(
                             "UPDATE consolidation_runs SET {} WHERE id = ?",
                             sets.join(", ")
@@ -460,7 +462,7 @@ impl ContextStore for SqliteContextStore {
             .run(move |conn| {
                 transaction(conn, |conn| {
                     let row: Option<(String, i64, i64, String)> = conn
-                        .query_row(
+                        .query_row_cached(
                             "SELECT session_id, generation, retire_to_item, stage FROM consolidation_runs WHERE id = ?",
                             [run_id.to_string()],
                             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -479,20 +481,20 @@ impl ContextStore for SqliteContextStore {
                             .detail("stage", stage));
                     }
                     let retired = conn
-                        .execute(
+                        .execute_cached(
                             "UPDATE memory_items SET rolled_over = 1 WHERE session_id = ? AND id <= ? AND rolled_over = 0",
                             params![session_id, retire_to],
                         )
                         .db()? as i64;
                     let now = now_iso();
-                    conn.execute(
+                    conn.execute_cached(
                         "UPDATE context_generations SET state = 'closed', closed_at = ?, closed_by_run = ? \
                          WHERE session_id = ? AND generation = ? AND state = 'active'",
                         params![now, run_id.to_string(), session_id, generation],
                     )
                     .db()?;
                     let opened = active_generation(conn, &session_id)?;
-                    conn.execute(
+                    conn.execute_cached(
                         "UPDATE consolidation_runs SET stage = 'completed', updated_at = ? WHERE id = ?",
                         params![now, run_id.to_string()],
                     )
@@ -508,7 +510,7 @@ impl ContextStore for SqliteContextStore {
         self.db
             .run(move |conn| {
                 transaction(conn, |conn| {
-                    conn.execute(
+                    conn.execute_cached(
                         "UPDATE consolidation_runs SET stage = 'failed', error = ?, updated_at = ? WHERE id = ? \
                          AND stage <> 'completed'",
                         params![error, now_iso(), run_id.to_string()],

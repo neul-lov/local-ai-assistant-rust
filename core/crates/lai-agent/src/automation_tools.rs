@@ -4,7 +4,7 @@
 //! |---|---|---|
 //! | `list_apps`, `list_shortcuts` | none (read-only) | results are untrusted data |
 //! | `open_app` | `app.control` grant for `app:<bundle_id>` | opens the app without activating it |
-//! | `create_note` | `app.control` grant for `app:com.apple.Notes` | preview shows title and body |
+//! | `create_note` | `app.control` grant for `notes:create` (opening Notes does not cover it) | preview shows title and body |
 //! | `run_shortcut` | **confirm tier**: fresh `confirm=true` approval every time, never a grant | preview shows name and input |
 //!
 //! There is no shell, script or synthetic-input tool: `run_shortcut` runs one named Shortcut via
@@ -30,7 +30,8 @@ pub const OPEN_APP_SCHEMA: &str = r##"{"additionalProperties": false, "propertie
 pub const CREATE_NOTE_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"title": {"maxLength": 200, "minLength": 1, "title": "Title", "type": "string"}, "body": {"default": "", "maxLength": 10000, "title": "Body", "type": "string"}}, "required": ["title"], "title": "CreateNoteArgs", "type": "object"}"##;
 pub const RUN_SHORTCUT_SCHEMA: &str = r##"{"additionalProperties": false, "properties": {"name": {"maxLength": 128, "minLength": 1, "title": "Name", "type": "string"}, "input": {"anyOf": [{"maxLength": 4000, "type": "string"}, {"type": "null"}], "default": null, "title": "Input"}}, "required": ["name"], "title": "RunShortcutArgs", "type": "object"}"##;
 
-const NOTES_RESOURCE: &str = "app:com.apple.Notes";
+/// Its own grant: "always allow" for opening Notes must not let notes be written unseen.
+const NOTES_RESOURCE: &str = "notes:create";
 /// Preview budget: the whole schema-allowed title and body / input always fits, so the user sees
 /// exactly what they approve (the registry's own limit for approval previews).
 const PREVIEW_MAX_CHARS: usize = crate::tools::MAX_PREVIEW_CHARS;
