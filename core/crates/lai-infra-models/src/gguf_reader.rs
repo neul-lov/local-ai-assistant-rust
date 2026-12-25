@@ -289,10 +289,12 @@ pub fn read_gguf_header_from<R: Read + Seek>(inner: R) -> Result<GgufHeader, Ggu
 
 /// What tells one state of a file from another: device, inode, size and modification time.
 type FileStamp = (u64, u64, u64, i64, i64);
+/// A header read from the file, with the stamp of the file it was read from.
+type CachedHeader = (FileStamp, Arc<GgufHeader>);
 
 /// Headers already read. Model files are gigabytes and hardly ever change, while the resource
 /// governor and every model listing ask for their headers again and again.
-static HEADERS: LazyLock<Mutex<HashMap<PathBuf, (FileStamp, Arc<GgufHeader>)>>> =
+static HEADERS: LazyLock<Mutex<HashMap<PathBuf, CachedHeader>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 const MAX_CACHED_HEADERS: usize = 64;
 

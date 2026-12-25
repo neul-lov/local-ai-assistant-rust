@@ -48,6 +48,11 @@ tasks and memories are all marked local-only by the migration**: they were writt
   ("always allow" covers later ones). In other chats `web.search_enabled` is the consent.
 * The tiny model is not asked for its opinion when `privacy::private_reason` already keeps the request on this
   Mac; the rules alone decide it.
+* A request the tiny model could not sort (timeout or failure, `not_sorted`) stays on this Mac for that turn
+  only: the conversation is not marked local-only, and the message is sorted again before a later turn may
+  reach the cloud.
+* A general how-to about a sensitive subject ("월급 실수령액 계산하는 법", "병원 진료 예약 양식") is not
+  private; the same words about the user or someone close to them are.
 
 ## Memory on this Mac
 

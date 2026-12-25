@@ -528,6 +528,92 @@ async fn the_tiny_model_sorts_requests_and_its_failure_keeps_them_here() {
     assert_eq!(broken.world.loads_of(TINY), 1, "no second try right away");
 }
 
+#[tokio::test]
+async fn an_unsorted_turn_stays_local_without_locking_the_conversation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let r = rig_with_tiny(TOOL_WORK, &[]);
+    let count = Arc::new(AtomicUsize::new(0));
+    r.world.reply_with(TINY, move |request| {
+        if request.json_schema.is_some() {
+            // The first sort fails (unreadable answer); every later one works.
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                "I think it is fine".to_string()
+            } else {
+                TOOL_WORK.to_string()
+            }
+        } else if request.messages[0].content.contains("title") {
+            "\"Rust 배우기\"".to_string()
+        } else {
+            "안녕하세요!".to_string()
+        }
+    });
+    r.world.reply(HEAVY, "Local answer.");
+
+    let first = r.ask(None, "Explain hash maps").await;
+    assert_eq!(first.text, "Local answer.");
+    assert_eq!(first.route.unwrap().tier, RouteTier::HeavyLocal);
+    assert_eq!(r.cloud.calls(), 0, "the unsorted turn stays on this Mac");
+    assert!(
+        !r.local_only(first.session_id).await,
+        "one failed sort does not lock the conversation for good"
+    );
+    r.router.chat_presence(false).await;
+
+    // The next turn is sorted again, and the earlier message is sorted too: the cloud may answer.
+    let second = r.ask(Some(first.session_id), "What is a stack?").await;
+    assert_eq!(second.text, CLOUD_ANSWER);
+    assert_eq!(second.route.unwrap().tier, RouteTier::CloudFree);
+    assert_eq!(r.cloud.calls(), 1);
+    assert!(!r.local_only(first.session_id).await);
+    assert!(r.cloud.all_text().contains("Explain hash maps"));
+}
+
+#[tokio::test]
+async fn an_earlier_unsorted_turn_is_sorted_again_before_the_cloud_sees_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let r = rig_with_tiny(TOOL_WORK, &[]);
+    let count = Arc::new(AtomicUsize::new(0));
+    r.world.reply_with(TINY, move |request| {
+        if request.json_schema.is_some() {
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                return "I think it is fine".to_string();
+            }
+            let asked = request
+                .messages
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<String>();
+            if asked.contains("전 남자친구") {
+                PRIVATE.to_string()
+            } else {
+                TOOL_WORK.to_string()
+            }
+        } else if request.messages[0].content.contains("title") {
+            "\"Rust 배우기\"".to_string()
+        } else {
+            "안녕하세요!".to_string()
+        }
+    });
+    r.world.reply(HEAVY, "Local answer.");
+
+    let first = r.ask(None, "전 남자친구한테 뭐라고 하지").await;
+    assert_eq!(first.route.unwrap().tier, RouteTier::HeavyLocal);
+    assert_eq!(r.cloud.calls(), 0);
+    assert!(!r.local_only(first.session_id).await);
+    r.router.chat_presence(false).await;
+
+    // The follow-up is public, but the message left unsorted earlier is now judged private.
+    let second = r.ask(Some(first.session_id), "서울 날씨").await;
+    assert_eq!(second.text, "Local answer.");
+    assert_eq!(second.route.unwrap().tier, RouteTier::HeavyLocal);
+    assert_eq!(
+        r.cloud.calls(),
+        0,
+        "nothing of the unsorted turn reaches the cloud"
+    );
+    assert!(r.local_only(first.session_id).await);
+}
+
 #[test]
 fn only_pleasantries_go_to_the_tiny_model() {
     let tier = |text| combine(RoutingMode::Hybrid, text, false, parse_opinion(SMALL_TALK)).target;
