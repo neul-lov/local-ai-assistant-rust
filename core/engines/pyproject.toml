@@ -35,5 +35,5 @@ warn_unreachable = true
 
 # The engines are optional, platform-specific and untyped; they are imported lazily on load.
 [[tool.mypy.overrides]]
-module = ["mlx", "mlx.*", "mlx_lm", "mlx_lm.*", "llama_cpp", "llama_cpp.*"]
+module = ["mlx", "mlx.*", "mlx_lm", "mlx_lm.*", "llama_cpp", "llama_cpp.*", "numpy", "numpy.*"]
 ignore_missing_imports = true

@@ -9,6 +9,12 @@ from lai_engines import states
 from lai_engines.states import StateFiles
 
 
+@pytest.fixture(autouse=True)
+def enough_disk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing is kept on a nearly full disk: the tests must not depend on the machine they run on."""
+    monkeypatch.setattr(states, "MIN_FREE_BYTES", 0)
+
+
 def put(files: StateFiles, tokens: list[int], text: bytes = b"state", replaces: states.Saved | None = None) -> None:
     def write(path: str) -> bool:
         Path(path).write_bytes(text)
